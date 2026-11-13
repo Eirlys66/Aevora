@@ -22,7 +22,6 @@
   li { padding:9px 0; border-bottom:1px dashed var(--line); font-size:15px; }
   li:last-child { border-bottom:none; }
   li span { color:var(--dim); font-size:13.5px; display:block; }
-  li span.old { color:#9a7b4f; }
   .big { display:inline-block; margin:2px 8px 0 0; padding:10px 18px; border:1px solid var(--accent);
          border-radius:3px; font-size:14.5px; }
   .shot { display:block; margin:4px 0 10px; border:1px solid var(--line); border-radius:3px; overflow:hidden; }
@@ -52,15 +51,13 @@
   <h2>文档</h2>
   <ul>
     <li><a href="docs/architecture.html">系统架构</a><span>进程与存储 · 工作区 · 写入链 · 认知线 · 上下文装配 · 召回 v2 · 三层工具 · 六循环 · 关键数字。对应 schema v121。</span></li>
-    <li><a href="docs/01-platform.html">01 · 平台说明</a><span class="old">进程模型、模块划分 · 较早一版</span></li>
-    <li><a href="docs/02-data-model.html">02 · 数据模型</a><span class="old">表结构与不变量 · 较早一版</span></li>
-    <li><a href="docs/provenance.html">PROVENANCE</a><span class="old">上游参考与同源度审计 · 较早一版</span></li>
+    <li><a href="docs/provenance.html">PROVENANCE</a><span>上游参考、许可证与同源度审计</span></li>
     <li><a href="https://github.com/Eirlys66/Aevora/blob/main/NOTICE.md">NOTICE</a><span>上游许可证与接触情况 · 在 GitHub 上阅读</span></li>
     <li><a href="https://github.com/Eirlys66/Aevora/blob/main/README.md">README</a><span>项目介绍、模块组成、参考项目与致谢 · 在 GitHub 上阅读</span></li>
   </ul>
 
   <div class="note">
-    架构文档已按当前实现（schema v121）重写过；01 / 02 / PROVENANCE 三页仍是较早一版，正在重写。两边打架的时候，以架构文档和代码为准。
+    架构文档按当前实现（schema v121）重写过。旧的「01 平台说明」「02 数据模型」两页是按 v16 写的，已经过时并从站点撤下，现状以架构文档和代码为准。PROVENANCE 记的是上游许可证与接触情况，不随版本失效，继续留着。
   </div>
 
   <h2>先说清楚</h2>
