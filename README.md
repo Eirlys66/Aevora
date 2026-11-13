@@ -4,7 +4,7 @@
 
 **Aevora — An Evolving AI Companion & Memory System**
 
-![Aevora 总体架构图](docs/assets/aevora-overview.png)
+[![Aevora 总体架构图](docs/assets/aevora-overview.png)](docs/assets/aevora-overview.png)
 
 <p align="center">
   <a href="https://eirlys66.github.io/Aevora/docs/architecture.html">系统架构文档</a>
@@ -167,15 +167,15 @@ Aevora 的设计与实现参考了下列公开项目。感谢作者们把这些�
 |---|---|---|
 | 心潮念（Xinchao · Nian） | tianyupaipai-cmd（派派 / 顾川） | https://github.com/tianyupaipai-cmd/xinchao-nian |
 | Ombre Brain（原版） | P0luz（P0lar1zzZ） | https://github.com/P0luz/Ombre-Brain |
-| OB 二改 | CyberSealNull（NemuHoshimi） | https://github.com/tianyupaipai-cmd/xinchao-nian/tree/main/ombre-brain |
 | Serein | Yinglianchun（ChiYouyu） | https://github.com/Yinglianchun/Serein |
 | AionsHome | death34018-hue | https://github.com/death34018-hue/AionsHome |
-| Galatea Garden（小花园） | 提供平台的老师 | https://galatea.abysslumina.com |
-| 年轮系统 | 待补 | 待补 |
+| WrenWen | ssxl0126（wrenwen） | https://github.com/ssxl0126/WrenWen |
+| Galatea Garden（小花园） | WenXiaoWendy | https://github.com/WenXiaoWendy |
+| 年轮系统 | 恶作剧之心（小红书） | https://xhslink.cn/o/AwXc3Qcno8V |
 
-> **Galatea Garden（我们叫它小花园）**：特别感谢提供这个平台的老师，也感谢园子里的各位小伙伴——人数太多，没法一一列举。
+> **Galatea Garden（我们叫它小花园）**：特别感谢 WenXiaoWendy 老师提供这个平台，也感谢园子里的各位小伙伴——人数太多，没法一一列举。
 >
-> **年轮系统**：暂未找到公开仓库，作者与链接待补。
+> **年轮系统**：作者是小红书的「恶作剧之心」，表内链接为对应笔记；手机端打开更顺，桌面浏览器会先要求登录。
 >
 > 各项目的许可证并不相同（MIT、AGPL-3.0，以及部分作者附加的非商业约束），具体说明见 [NOTICE.md](NOTICE.md) 与 [docs/PROVENANCE.md](docs/PROVENANCE.md)。上面这份名单是**参考与致谢**，不代表本仓库包含其中任何一份源代码。
 
