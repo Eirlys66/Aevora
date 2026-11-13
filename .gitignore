@@ -19,9 +19,23 @@ artifacts/
 projects/*
 !projects/.gitkeep
 
+# 数据库与日志：data/ 之外也要挡住，防止调试时在别处留下的库文件被误提交
+*.db
+*.sqlite
+*.sqlite3
+*-wal
+*-shm
+*-journal
+*.log
+logs/
+*.bak
+
 # 环境与密钥（本项目首版不持有任何真实凭据）
 .env
 .env.local
+.env.*
+# 环境变量模板要进版本库，别被上面的通配规则吃掉
+!.env.example
 *.pem
 
 # 编辑器 / 系统
