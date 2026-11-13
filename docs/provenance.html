@@ -72,16 +72,23 @@
 <p>本仓库代码主要由 AI 助手生成，作者提出设计意图与需求。设计与实现<strong>参考了若干公开项目的思路</strong>。</p>
 <p>这份文件记录一次针对「本仓库是否含有上游代码片段」的技术审计，方法、数据与结论都在下面，供任何审阅者复核。</p>
 <blockquote>
-<p><strong>适用范围</strong>：审计对象是随后会加入本仓库的代码库。此刻仓库里只有设计文档，还没有代码——所以这份记录是<strong>提前</strong>做的，等代码进来时它就是基线，不需要从头再补。</p>
+<p><strong>适用范围（本版）</strong></p>
+<ul>
+<li><strong>审计对象</strong>：GitHub <code>main</code> 的源码快照，commit <strong><code>ae77ac6</code></strong>（2026-11-14 首次公开）。</li>
+<li><strong>覆盖范围</strong>：该快照下全部 <code>.py</code> / <code>.ts</code> / <code>.tsx</code> 文件，共 208 个、76,977 行；其中满足下方纳入条件、实际参与比对的 198 个，合计 792,731 个 token。</li>
+<li><strong>排除范围</strong>：<code>node_modules</code>、<code>dist</code>、<code>build</code>、<code>assets</code>、<code>vendor</code>、<code>.venv</code>、<code>__pycache__</code>、备份目录与二进制文件；不足 300 token 的文件不参与比对。</li>
+<li><strong>审计时间</strong>：2026-11-14。</li>
+<li><strong>上一版（2026-10-26）不适用于本快照</strong>：那次审计的是当时尚未公开的开发版本，没有记录基线 commit SHA，也没有覆盖本次公开新增的文件，只能作为方法延续，<strong>不能当作本次快照的审查证明</strong>。</li>
+</ul>
 </blockquote>
-<p>审计日期：2026-10-26</p>
 <hr />
 <h2 id="_1">一、方法</h2>
 <p>把本仓库全部 <code>.py</code> / <code>.ts</code> / <code>.tsx</code> 源码，与下列上游仓库的全部源码做<strong>token 级 6-gram 片段比对</strong>。</p>
 <ul>
-<li>相似度指标：<code>containment = |交集| / min(|A|, |B|)</code>，按<strong>较短文件</strong>计算——比 Jaccard 更适合发现「小文件被整体搬进大文件」。</li>
-<li>过滤：只纳入 ≥300 token 的文件；单文件上限 400 KB；跳过 <code>node_modules</code>、<code>dist</code>、<code>assets</code> 等目录；剔除纯注释行。</li>
-<li>对同源度最高的若干对，额外计算<strong>最长连续重合 token 段</strong>——这是区分「语言惯用写法」与「实质复制」的关键：抄代码会出现 200+ token 的连续块，巧合只会有十几个 token。</li>
+<li><strong>分词</strong>：标识符、数字、标点各自成 token；剔除纯注释行（<code>#</code>、<code>//</code>、<code>/*</code> 开头）与空行。</li>
+<li><strong>相似度指标</strong>：<code>containment = |交集| / min(|A|, |B|)</code>，按<strong>较短文件</strong>计算——比 Jaccard 更适合发现「小文件被整体搬进大文件」。</li>
+<li><strong>过滤</strong>：只纳入 ≥300 token 的文件；单文件上限 400 KB；跳过 <code>node_modules</code>、<code>dist</code>、<code>build</code>、<code>assets</code>、<code>vendor</code>、<code>.venv</code>、<code>__pycache__</code> 与备份目录。</li>
+<li><strong>核对方式</strong>：先用倒排索引算出全部交集数，再对同源度 ≥0.08 的配对计算<strong>最长连续重合 token 段</strong>——这是区分「语言惯用写法」与「实质复制」的关键：抄代码会出现 200+ token 的连续块，巧合只会有十几个到几十个 token。</li>
 </ul>
 <h2 id="_2">二、上游项目与许可证</h2>
 <table>
@@ -90,6 +97,7 @@
 <th>项目</th>
 <th>地址</th>
 <th>许可证</th>
+<th>比对所用副本</th>
 </tr>
 </thead>
 <tbody>
@@ -97,21 +105,25 @@
 <td>Serein</td>
 <td>github.com/Yinglianchun/Serein</td>
 <td>MIT © 2026 ChiYouyu</td>
+<td>2026-10-23 解压快照，349 个源码文件</td>
 </tr>
 <tr>
 <td>Ombre Brain</td>
 <td>github.com/P0luz/Ombre-Brain</td>
 <td>MIT © 2026 P0lar1zzZ</td>
+<td>2026-10-18 解压快照，400 个源码文件</td>
 </tr>
 <tr>
 <td>AionsHome</td>
 <td>github.com/death34018-hue/AionsHome</td>
 <td>MIT © 2026 death34018-hue</td>
+<td>2026-10-17 解压快照，440 个源码文件</td>
 </tr>
 <tr>
 <td>心潮念</td>
 <td>github.com/tianyupaipai-cmd/xinchao-nian</td>
 <td>顶层 AGPL-3.0；<code>xinchao/</code> 与 <code>bridge/</code> 为 MIT；<code>ombre-brain/</code> 为 MIT ＋ 二改者附加的非商业约束</td>
+<td>2026-10-18 解压快照，142 个源码文件</td>
 </tr>
 </tbody>
 </table>
@@ -122,75 +134,96 @@
 <th>上游</th>
 <th>最高同源度</th>
 <th>超过 0.15 的配对数</th>
+<th>最长连续重合</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td>Serein</td>
-<td>0.211</td>
-<td>4</td>
+<td>0.168</td>
+<td>1</td>
+<td>24 token</td>
 </tr>
 <tr>
 <td>Ombre Brain</td>
-<td>0.126</td>
+<td>0.138</td>
 <td>0</td>
+<td>37 token</td>
 </tr>
 <tr>
 <td>AionsHome</td>
-<td>0.109</td>
+<td>0.116</td>
 <td>0</td>
+<td>23 token</td>
 </tr>
 <tr>
 <td>心潮念</td>
-<td>0.104</td>
+<td>0.090</td>
 <td>0</td>
+<td>31 token</td>
 </tr>
 </tbody>
 </table>
-<p>同源度最高的三对，最长连续重合段及内容如下：</p>
+<p>各上游同源度最高的一对：</p>
 <table>
 <thead>
 <tr>
 <th>本仓库文件</th>
 <th>上游文件</th>
-<th>最长连续重合</th>
-<th>内容</th>
+<th>同源度</th>
+<th>最长重合</th>
+<th>重合内容</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td>frontend/src/components/AccessGate.tsx</td>
-<td>Serein web/src/pages/BasementPage.jsx</td>
-<td>16 token</td>
-<td><code>const [error, setError] = useState("")</code></td>
-</tr>
-<tr>
 <td>backend/app/services/daily_memories.py</td>
-<td>Serein src/serein/adapters/bridge.py</td>
-<td>26 token</td>
+<td>Serein <code>src/serein/adapters/bridge.py</code></td>
+<td>0.168</td>
+<td>24 token</td>
 <td><code>"role": row["role"], "created_at": row["created_at"]</code></td>
 </tr>
 <tr>
-<td>backend/app/services/daily_self_awareness.py</td>
-<td>Serein src/serein/compat/germany/narrative_writer_sources.py</td>
+<td>scripts/update_round.py</td>
+<td>Ombre Brain <code>tools/debug_decision.py</code></td>
+<td>0.138</td>
 <td>20 token</td>
-<td><code>-&gt; dict[str, Any]:</code> / <code>.encode("utf-8")).hexdigest()</code></td>
+<td><code>def build_parser() -&gt; argparse.ArgumentParser: parser = argparse.ArgumentParser(description="</code></td>
+</tr>
+<tr>
+<td>backend/app/services/daily.py</td>
+<td>AionsHome <code>aion-chat/message_dedup.py</code></td>
+<td>0.116</td>
+<td>21 token</td>
+<td><code>ensure_ascii=False, sort_keys=True, separators=(",", ":")</code></td>
+</tr>
+<tr>
+<td>sandbox/run.py</td>
+<td>心潮念 <code>ombre-brain/.../code_fingerprint.py</code></td>
+<td>0.090</td>
+<td>28 token</td>
+<td><code>def main(argv: list[str] | None = None) -&gt; int: parser = argparse.ArgumentParser</code></td>
 </tr>
 </tbody>
 </table>
-<p>三段均为语言惯用写法，不构成实质复制。</p>
+<p>全库最长的连续重合段是 37 个 token，出现在 <code>backend/tests/test_drafter_config.py</code> 与 Ombre Brain <code>tests/mcp_llm_stub.py</code> 之间，内容为一段 <code>http.server</code> 的响应样板：</p>
+<pre><code>self.send_response(200)
+self.send_header("Content-Type", "application/json")</code></pre>
+<p>这类代码在任何用 <code>http.server</code> 写测试桩的地方都会出现，不含业务逻辑。</p>
+<p>四段最长重合之外，其余命中同样集中在固定写法上：类型标注（<code>-&gt; list[dict[str, Any]]</code>）、参数解析（<code>parser.add_argument("--json", action="store_true", ...)</code>）、JSON 序列化参数、<code>hashlib.sha256(...).hexdigest()</code>、SQL 单行查询。<strong>没有出现业务分支、状态机、提示词或数据模型的成段重合。</strong></p>
 <h2 id="_4">四、结论</h2>
-<p><strong>在「接触成立」的前提下（见第六节），没有发现上游代码被复制进本仓库的证据。</strong></p>
+<p><strong>在「接触成立」的前提下（见第六节），本次审计没有发现上游代码被复制进 <code>ae77ac6</code> 的证据。</strong></p>
 <ul>
-<li>文本层面：最高同源度 0.211，最长连续重合 26 个 token，且内容为语言惯用写法。</li>
+<li>文本层面：最高同源度 0.168，最长连续重合 37 个 token，内容均为语言惯用写法。</li>
 <li>结构层面：与四个上游的表名无任何领域性重合（仅 <code>events</code> / <code>jobs</code> / <code>messages</code> / <code>tasks</code> 这类通用词）；共享标识符全部为 FastAPI / Pydantic / SQLite 框架词汇；记忆模型分属两套不同范式——上游为「桶管理＋衰减＋投影」，本仓库为「不可变版本＋来源引用＋事件流」。</li>
 </ul>
 <p>这句话不等于「证明不存在」。本方法有明确盲区，见下节。任何据此作出的判断都应当与盲区一起阅读。</p>
 <h2 id="_5">五、方法局限</h2>
 <ol>
 <li><strong>识别不了重写</strong>：把函数改写一遍实现同样算法，相似度会很低。本方法只能排除「文本相似」，不能排除「逻辑相似」。</li>
-<li><strong>抓不到短片段</strong>：不足 300 token 的文件不纳入比对。</li>
+<li><strong>抓不到短片段</strong>：不足 300 token 的文件不纳入比对，其中可能藏着短函数。</li>
 <li><strong>不评估结构相似</strong>：接口顺序、模块划分、流程编排这一层的相似（SSO）属于法律判断，不是文本比对能回答的。</li>
+<li><strong>上游副本没有版本号</strong>：四次比对使用的是开发服务器上的解压快照（时间见第二节），不是 git 克隆，<strong>无法给出对应的上游 commit SHA</strong>。若上游在此之后改动，本次结论只对上述快照成立。</li>
 <li><strong>只比对上述四个上游</strong>，未覆盖其他可能存在影响的来源。</li>
 </ol>
 <h2 id="_6">六、参考方式与接触情况</h2>
