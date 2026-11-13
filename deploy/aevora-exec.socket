@@ -1,0 +1,14 @@
+[Unit]
+Description=Aevora restricted execution socket
+
+[Socket]
+ListenStream=/run/aevora-exec.sock
+SocketUser=root
+SocketGroup=aevora
+SocketMode=0660
+Accept=yes
+MaxConnections=32
+RemoveOnStop=true
+
+[Install]
+WantedBy=sockets.target

@@ -1,0 +1,35 @@
+[Unit]
+Description=Aevora Worker（后台整理循环）
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=aevora
+Group=aevora
+WorkingDirectory=/opt/aevora/backend
+# 单独一份环境文件，`-` 前缀允许缺失（本单元不跑 API，不需要 AEVORA_API_TOKEN）。
+EnvironmentFile=-/opt/aevora/data/aevora-worker.env
+Environment=AEVORA_ROOT=/opt/aevora
+Environment=PYTHONDONTWRITEBYTECODE=1
+# 空闲整理（v115）默认关闭；要开就在 worker.env 里写 AEVORA_DISTILL_IDLE=1。
+# 其余循环也各自有开关，本单元只负责"把已有的循环跑起来"。
+ExecStart=/opt/aevora/backend/.venv/bin/python -m worker.main --poll-seconds 5
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+KillSignal=SIGTERM
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=aevora-worker
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ReadWritePaths=/opt/aevora/data /opt/aevora/projects /opt/aevora/artifacts
+
+[Install]
+WantedBy=default.target

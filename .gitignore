@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.venv*
+.pytest_cache/
+.mypy_cache/
+
+# Node
+node_modules/
+frontend/dist/
+npm-debug.log*
+*.tsbuildinfo
+
+# 运行期数据：数据库、产物、用户项目目录都不进版本库
+data/
+artifacts/
+projects/*
+!projects/.gitkeep
+
+# 环境与密钥（本项目首版不持有任何真实凭据）
+.env
+.env.local
+*.pem
+
+# 编辑器 / 系统
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+.vscode/
+
+# 部署前备份：含库文件、环境变量、模型档案（明文凭据），绝不入库
+backups/

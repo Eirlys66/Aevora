@@ -1,0 +1,7 @@
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+pydantic==2.10.4
+python-dateutil==2.9.0.post0
+# multipart/form-data 解析（产物上传用）；FastAPI 的 File/Form 依赖它
+python-multipart==0.0.20
+Pillow==13.0.0  # 相册缩略图（失败降级返回原件）

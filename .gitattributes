@@ -1,4 +1,5 @@
-# 统一行尾，避免「改一行」显示成整篇重写
+# 统一按 LF 存进仓库：Windows 上写出的 CRLF 在提交时自动归一。
+# 不加这条的话，改一行也会显示成整篇全删全加。
 * text=auto eol=lf
 *.png binary
 *.jpg binary

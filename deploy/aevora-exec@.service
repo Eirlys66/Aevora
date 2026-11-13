@@ -1,0 +1,21 @@
+[Unit]
+Description=Aevora restricted execution request
+
+[Service]
+Type=exec
+User=root
+Group=root
+ExecStart=/usr/bin/python3 -I /usr/local/lib/aevora/exec_broker.py
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ProtectKernelTunables=true
+ProtectKernelModules=true
+UMask=0077
+TasksMax=32
+MemoryMax=96M
+RuntimeMaxSec=1850

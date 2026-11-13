@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+# aevora-exec —— 日常区执行器唯一特权入口（root 拥有，调用方为 aevora）
+#
+# 设计约束（参见 docs/reference/工具与执行器.md）：
+#   1. 身份写死：--uid/--gid 固定 aevora-runner，调用方无法指定；
+#   2. systemd 属性固定；credential/probe 仅由受限 broker 提供；
+#   3. 根固定 /srv/aevora-env，broker 先核两级目录与所有者；
+#   4. 超时兜底：timeout 杀掉客户端后仍强制 systemctl stop，回收整个进程树；
+#   5. stdin 关闭：命令不能从调用方读数据，避免把交互式等待变成挂死。
+#
+# 仅由 root-owned socket broker 调用；发布时移除旧 sudoers。
+
+set -euo pipefail
+
+RUNNER_USER="aevora-runner"
+EXEC_ROOT="/srv/aevora-env"
+TASK_ID=""
+ENV_DIR=""
+CWD=""
+TIMEOUT="300"
+COMMAND=""
+CREDENTIAL=""
+PROBE_PORT="0"
+
+usage() {
+  echo "usage: aevora-exec --task-id ID --env DIR [--cwd DIR] [--timeout SEC] -- COMMAND" >&2
+  exit 64
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --task-id) TASK_ID="${2-}"; shift 2 ;;
+    --env)     ENV_DIR="${2-}"; shift 2 ;;
+    --cwd)     CWD="${2-}"; shift 2 ;;
+    --timeout) TIMEOUT="${2-}"; shift 2 ;;
+    --credential) CREDENTIAL="${2-}"; shift 2 ;;
+    --probe-port) PROBE_PORT="${2-}"; shift 2 ;;
+    --)        shift; COMMAND="${1-}"; break ;;
+    *)         echo "aevora-exec: 不接受参数 $1" >&2; exit 64 ;;
+  esac
+done
+
+[[ -n "$TASK_ID" ]] || usage
+[[ -n "$ENV_DIR" ]] || usage
+[[ -n "$COMMAND" ]] || usage
+[[ "$TASK_ID" =~ ^[A-Za-z0-9_-]{1,64}$ ]] || { echo "aevora-exec: task-id 非法" >&2; exit 64; }
+[[ "$TIMEOUT" =~ ^[0-9]{1,5}$ ]] || { echo "aevora-exec: timeout 非法" >&2; exit 64; }
+(( TIMEOUT >= 1 && TIMEOUT <= 1800 )) || { echo "aevora-exec: timeout 超出 1..1800" >&2; exit 64; }
+
+[[ "$PROBE_PORT" =~ ^[0-9]{1,5}$ ]] && (( PROBE_PORT <= 65535 )) || { echo "probe port invalid" >&2; exit 64; }
+
+id "$RUNNER_USER" >/dev/null 2>&1 || { echo "aevora-exec: 用户 $RUNNER_USER 不存在" >&2; exit 69; }
+
+ENV_REAL="$(realpath -m -- "$ENV_DIR")"
+case "$ENV_REAL/" in
+  "$EXEC_ROOT"/*) ;;
+  *) echo "aevora-exec: 环境目录不在 $EXEC_ROOT 之下" >&2; exit 64 ;;
+esac
+[[ -d "$ENV_REAL" ]] || { echo "aevora-exec: 环境目录不存在" >&2; exit 66; }
+
+CWD_REAL="$ENV_REAL"
+if [[ -n "$CWD" ]]; then
+  CWD_REAL="$(realpath -m -- "$CWD")"
+  case "$CWD_REAL/" in
+    "$ENV_REAL"/*) ;;
+    *) echo "aevora-exec: 工作目录越出环境" >&2; exit 64 ;;
+  esac
+  [[ -d "$CWD_REAL" ]] || { echo "aevora-exec: 工作目录不存在" >&2; exit 66; }
+fi
+
+UNIT="aevora-exec-${TASK_ID}"
+
+cleanup() {
+  systemctl stop "$UNIT" >/dev/null 2>&1 || true
+  systemctl reset-failed "$UNIT" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+START_EPOCH=$(date +%s)
+
+# --pipe 让 stdout/stderr 同步回到调用方；--collect 保证失败单元不残留。
+# 命令经环境变量传入，不拼进 shell 字符串，避免二次解析。
+#
+# 超时由两层负责：内层 RuntimeMaxSec 让 systemd 按 cgroup 杀掉整个进程树
+# （外层 timeout 杀不掉 --wait 的客户端，客户端只是在等管道 EOF，实测会一直
+# 等到命令自己结束）；外层 timeout 只兜底「systemd-run 自己卡住」这一种情形。
+credential_args=()
+if [[ -n "$CREDENTIAL" ]]; then
+  [[ "$CREDENTIAL" =~ ^/proc/$PPID/fd/[0-9]+$ ]] || { echo "credential path invalid" >&2; exit 64; }
+  credential_args=(-p "LoadCredential=stdio:$CREDENTIAL")
+fi
+# Host resolv.conf often points at 127.0.0.53; the localhost firewall must not
+# silently break public DNS. Bind the host's upstream resolver configuration
+# only into this unit, never allow the host API address through the firewall.
+dns_args=()
+if [[ -f /run/systemd/resolve/resolv.conf ]]; then
+  dns_args=(-p "BindReadOnlyPaths=/run/systemd/resolve/resolv.conf:/etc/resolv.conf")
+fi
+status=0
+timeout --signal=TERM --kill-after=10 "$((TIMEOUT + 20))" \
+systemd-run --collect --wait --pipe --quiet \
+  --uid="$RUNNER_USER" --gid="$RUNNER_USER" \
+  -p RuntimeMaxSec="${TIMEOUT}s" \
+  -p TimeoutStopSec=5s \
+  -p NoNewPrivileges=yes \
+  -p CapabilityBoundingSet= \
+  -p MemoryMax=512M \
+  -p TasksMax=128 \
+  -p CPUQuota=50% \
+  -p KillMode=control-group \
+  -p PrivateTmp=yes \
+  -p UMask=0007 \
+  -p IPAddressDeny=localhost \
+  "${credential_args[@]}" \
+  "${dns_args[@]}" \
+  --unit="$UNIT" \
+  --description="aevora exec $TASK_ID" \
+  --setenv=HOME="$ENV_REAL" \
+  --setenv=AEVORA_EXEC_CMD="$COMMAND" \
+  --setenv=AEVORA_EXEC_CWD="$CWD_REAL" \
+  --setenv=AEVORA_EXEC_PROBE_PORT="$PROBE_PORT" \
+  unshare --user --map-root-user --mount --pid --fork --mount-proc \
+    /bin/bash -euc '
+      mount --make-rprivate /
+      mount -t tmpfs -o nosuid,nodev,noexec none /opt
+      mount -t tmpfs -o nosuid,nodev,noexec none /home
+      mount -t tmpfs -o nosuid,nodev,noexec none /root
+      # Bind this session aside, hide all siblings, then restore only this one.
+      anchor=$(mktemp -d /tmp/aevora-session.XXXXXXXX)
+      mount --bind "$HOME" "$anchor"
+      mount -t tmpfs -o nosuid,nodev,mode=0755 none /srv/aevora-env
+      mkdir -p "$HOME"
+      mount --bind "$anchor" "$HOME"
+      umount "$anchor"
+      rmdir "$anchor"
+      cd "$HOME" || exit 1
+      cd "$AEVORA_EXEC_CWD" || exit 1
+      if [[ "$AEVORA_EXEC_PROBE_PORT" != 0 ]]; then
+        /usr/bin/python3 -c "import socket,sys,errno; s=socket.socket(); s.settimeout(0.1); code=s.connect_ex((\"127.0.0.1\",int(sys.argv[1]))); sys.exit(0 if code in (errno.EPERM,errno.EACCES,errno.EAGAIN,errno.ETIMEDOUT) else 78)" "$AEVORA_EXEC_PROBE_PORT"
+      fi
+      # Namespace setup needs admin capabilities; the untrusted payload does
+      # not. Drop them before exec so it cannot undo the /proc/session masks.
+      exec setpriv --bounding-set=-all --inh-caps=-all --ambient-caps=-all \
+        --no-new-privs /bin/bash -c "$AEVORA_EXEC_CMD"
+    ' </dev/null || status=$?
+elapsed=$(( $(date +%s) - START_EPOCH ))
+# 124 是给调用方的约定：这不是命令自己返回失败，而是被超时终止。
+# 上层据此回「超时并已回收进程树」，而不是让模型以为命令跑完了。
+if [[ $status -ne 0 ]] && (( elapsed >= TIMEOUT )); then
+  echo "aevora-exec: 命令超过 ${TIMEOUT} 秒，已终止整个进程树" >&2
+  exit 124
+fi
+exit "$status"
