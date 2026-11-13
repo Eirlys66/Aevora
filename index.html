@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Aevora · 一个人的自用项目</title>
+<title>Aevora · 设计与架构文档</title>
 <style>
   :root { --fg:#1a1a1a; --dim:#6b6b6b; --line:#e3e3e3; --bg:#fbfbfa; --accent:#8a6d3b; --soft:#f3f1ec; }
   * { box-sizing: border-box; }
@@ -12,9 +12,9 @@
   main { max-width:720px; margin:0 auto; }
   h1 { font-size:30px; margin:0 0 6px; letter-spacing:.5px; }
   .lede { color:var(--dim); margin:0 0 26px; font-size:15px; }
+  .lede b { color:var(--fg); font-weight:600; }
   h2 { font-size:15px; letter-spacing:1px; color:var(--dim); font-weight:600;
        margin:38px 0 12px; padding-bottom:8px; border-bottom:1px solid var(--line); }
-  h3 { font-size:15px; margin:20px 0 6px; }
   p { margin:10px 0; }
   a { color:var(--accent); text-decoration:none; }
   a:hover { text-decoration:underline; }
@@ -22,16 +22,15 @@
   li { padding:9px 0; border-bottom:1px dashed var(--line); font-size:15px; }
   li:last-child { border-bottom:none; }
   li span { color:var(--dim); font-size:13.5px; display:block; }
-  table { width:100%; border-collapse:collapse; font-size:14.5px; margin:6px 0 4px; }
-  th, td { text-align:left; padding:7px 10px; border-bottom:1px solid var(--line); vertical-align:top; }
-  th { color:var(--dim); font-weight:600; width:96px; }
-  pre { background:var(--soft); padding:14px 16px; border-radius:3px; overflow-x:auto;
-        font:13px/1.7 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; margin:12px 0; }
+  li span.old { color:#9a7b4f; }
   .big { display:inline-block; margin:2px 8px 0 0; padding:10px 18px; border:1px solid var(--accent);
          border-radius:3px; font-size:14.5px; }
+  .shot { display:block; margin:4px 0 10px; border:1px solid var(--line); border-radius:3px; overflow:hidden; }
+  .shot img { display:block; width:100%; height:auto; }
+  .cap { color:#40403c; font-size:14px; margin:0 0 4px; }
+  .cap span { color:var(--dim); font-size:13.5px; }
   .note { background:var(--soft); border-left:3px solid var(--accent); padding:10px 14px;
           font-size:14px; color:#40403c; margin:14px 0; }
-  .num { color:var(--fg); font-weight:600; }
   footer { margin-top:44px; padding-top:16px; border-top:1px solid var(--line);
            color:var(--dim); font-size:13px; }
 </style>
@@ -40,69 +39,38 @@
 <main>
 
   <h1>Aevora</h1>
-  <p class="lede">一个人的自用项目。公开只是为了分享和留个备份。</p>
+  <p class="lede">一套跑在单机上的个人 AI 系统：<b>日常区</b>管对话与长期记忆，<b>工作区</b>管项目与受控执行，两者共用一份底座。<br>
+  自用项目，公开只为分享和留个备份。</p>
 
-  <a class="big" href="docs/architecture.html">看架构图 →</a>
-  <a class="big" href="https://github.com/Eirlys66/Aevora/blob/main/README.md">README →</a>
+  <a class="big" href="docs/architecture.html">系统架构 →</a>
+  <a class="big" href="https://github.com/Eirlys66/Aevora">GitHub 仓库 →</a>
 
-  <h2>这是什么</h2>
-  <p>一套跑在单机上的个人 AI 平台，两个领域共用一套底座。</p>
-
-  <h3>工作区</h3>
-  <p>项目 → 任务 → 讨论／起草 → 版本化提案 → 确认 → 授权与作业同事务入库 → 执行 → 产物 → 人工核实。
-  模型只能提议，不能自己动手。提案一换版本，旧授权立刻失效。</p>
-
-  <h3>日常区</h3>
-  <p>一套分层记忆：</p>
-<pre>T0   原始对话
- ↓  批次蒸馏
-T1   一批一份记忆 revision
- ↓  材料池（只登记 T1 revision）
-主题摘要（版本化）
-
-T3 认知条目      T4 核心记忆（有限常驻 + 延迟评估）</pre>
-  <p>四层各自独立存储、独立修订，不互相冒充。召回不是全表扫描：正文拆成段落建索引，关键词与向量两路检索，名次融合后精排，再过版本复核与位置去重，最后按<b>真实 payload 预算</b>装进上下文——装不下就换下一名，不硬塞、不截半句。</p>
-
-  <h3>工具</h3>
-  <p>三条通道：记忆工具、外部工具包（远程 MCP ／ 本地 stdio）、命令执行。授权绑定到工具的具体版本与参数摘要。</p>
-
-  <h3>技术</h3>
-  <p>Python + FastAPI，手写 SQL + SQLite／WAL，React + TypeScript + Vite，一个独立 Worker。
-  没有消息队列，也没有独立向量数据库——索引是派生数据，丢了可以重建。</p>
-  <p>有意思的部分都在<b>约束</b>上：什么时候允许模型动手、记忆凭什么算数、后台循环怎么互不打架、失败之后怎么收尾。</p>
-
-  <h2>规模</h2>
-  <table>
-    <tr><th>数据结构</th><td><span class="num">79</span> 张表</td></tr>
-    <tr><th>后端</th><td><span class="num">51</span> 个服务模块，约 <span class="num">3.7</span> 万行 Python</td></tr>
-    <tr><th>接口</th><td><span class="num">114</span> 个路由，前缀 <code>/api</code></td></tr>
-    <tr><th>前端</th><td><span class="num">17</span> 个面板组件</td></tr>
-    <tr><th>进程</th><td>API + Worker 两个，共用一份 SQLite／WAL</td></tr>
-    <tr><th>后台</th><td>六条循环：空闲整理、材料判定、候选主题综合、更新覆盖、更新综合、召回索引</td></tr>
-  </table>
-  <p style="color:var(--dim);font-size:13.5px;">只是给个比例感，不代表能力完备程度。</p>
-
-  <h2>请先读这段</h2>
-  <ul>
-    <li><b>自用分享，不承诺维护。</b><span>不保证回 issue、不处理 PR、不提供支持、没有路线图。需要用时才改。</span></li>
-    <li><b>按现状提供（AS IS）。</b><span>不附带任何明示或暗示的担保。</span></li>
-    <li><b>没写完。</b><span>文档写的是设计意图，不是能力清单。能做什么以代码为准。</span></li>
-    <li><b>单机自用工具。</b><span>设计前提是「一台只有你自己的机器」，不适合直接搬到公网。</span></li>
-    <li><b>没有你的数据，也没有别人的。</b><span>仓库只放设计与文档，不含真实对话、记忆内容或凭证。</span></li>
-  </ul>
+  <h2>总体架构</h2>
+  <a class="shot" href="docs/architecture.html"><img src="docs/assets/aevora-overview.png" alt="Aevora 总体架构信息图"></a>
+  <p class="cap">压成一句话：模型只能提议、不能自己动手；记忆有来源和版本；索引是派生数据，丢了能重建。<span>点图进十节详解。</span></p>
 
   <h2>文档</h2>
   <ul>
-    <li><a href="docs/architecture.html">日常区记忆架构图</a><span>分层、写入链、召回链、关键数字</span></li>
-    <li><a href="docs/01-platform.html">01 · 平台说明</a><span>进程模型、模块划分</span></li>
-    <li><a href="docs/02-data-model.html">02 · 数据模型</a><span>表结构与不变量</span></li>
-    <li><a href="docs/provenance.html">PROVENANCE</a><span>上游参考与同源度审计</span></li>
+    <li><a href="docs/architecture.html">系统架构</a><span>进程与存储 · 工作区 · 写入链 · 认知线 · 上下文装配 · 召回 v2 · 三层工具 · 六循环 · 关键数字。对应 schema v121。</span></li>
+    <li><a href="docs/01-platform.html">01 · 平台说明</a><span class="old">进程模型、模块划分 · 较早一版</span></li>
+    <li><a href="docs/02-data-model.html">02 · 数据模型</a><span class="old">表结构与不变量 · 较早一版</span></li>
+    <li><a href="docs/provenance.html">PROVENANCE</a><span class="old">上游参考与同源度审计 · 较早一版</span></li>
     <li><a href="https://github.com/Eirlys66/Aevora/blob/main/NOTICE.md">NOTICE</a><span>上游许可证与接触情况 · 在 GitHub 上阅读</span></li>
+    <li><a href="https://github.com/Eirlys66/Aevora/blob/main/README.md">README</a><span>项目介绍、模块组成、参考项目与致谢 · 在 GitHub 上阅读</span></li>
   </ul>
 
   <div class="note">
-    这三份页面对应的是较早一版实现，正在按当前版本重写。系统的现状以上面的说明为准。
+    架构文档已按当前实现（schema v121）重写过；01 / 02 / PROVENANCE 三页仍是较早一版，正在重写。两边打架的时候，以架构文档和代码为准。
   </div>
+
+  <h2>先说清楚</h2>
+  <ul>
+    <li><b>自用分享，不承诺维护。</b><span>不保证回 issue、不处理 PR、不给支持、没有路线图。</span></li>
+    <li><b>按现状提供（AS IS）。</b><span>不附带任何明示或暗示的担保。</span></li>
+    <li><b>没写完。</b><span>文档写的是设计意图，不是能力清单。能做什么以代码为准。</span></li>
+    <li><b>单机自用工具。</b><span>设计前提是「一台只有你自己的机器」，不适合直接搬到公网。</span></li>
+    <li><b>仓库里没有你的数据，也没有别人的。</b><span>只放设计与文档，不含真实对话、记忆内容或凭证。</span></li>
+  </ul>
 
   <footer>
     自用分享 · 不承诺维护 · AS IS · MIT<br>
