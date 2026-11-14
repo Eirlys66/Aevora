@@ -1,0 +1,95 @@
+/* Shared material and type; the two illustrated landing pages retain their own CSS. */
+body { accent-color: var(--ui-primary); }
+:where(button,input,select,textarea) { font-family: inherit; }
+::selection { background: var(--ui-selection); color: var(--ui-ink); }
+:where(button,a,input,select,textarea,summary):focus-visible { outline: 2px solid var(--ui-focus); outline-offset: 3px; }
+:where(input,select,textarea) { caret-color: var(--ui-primary); }
+input[type='checkbox'], input[type='radio'] { accent-color: var(--ui-primary); }
+.topbar { background: linear-gradient(100deg,var(--ui-panel),var(--ui-base)); border-bottom-color: var(--ui-line); }
+.brand-home { font: 24px Georgia,serif; font-weight: 400; color: var(--ui-ink); }
+.area-nav { padding: 4px; gap: 3px; border: 1px solid var(--ui-line-soft); border-radius: 99px; }
+.area-nav button { min-height: 36px; border-radius: 99px; }
+.area-nav button.active { background: var(--ui-selection); color: var(--ui-ink); }
+.col-head { padding: 16px 14px; background: linear-gradient(110deg,var(--ui-panel),var(--ui-base)); }
+.col-title { font: 16px var(--ui-serif); font-weight: 400; letter-spacing: .035em; }
+.item { min-height: 44px; border-radius: 12px; padding: 10px 12px; }
+.item.active { background: var(--ui-selection); }
+.btn, .daily-primary, .daily-secondary, .daily-side-actions button { border-radius: 99px; min-height: 38px; padding: 8px 14px; font-weight: 400; transition: background .18s,border-color .18s; }
+.btn.tiny { min-height: 32px; padding: 5px 10px; }
+.btn.primary, .daily-primary { color: var(--ui-primary-ink); box-shadow: inset 0 1px 0 #ffffff16; }
+.btn.primary:hover:not(:disabled) { background: var(--ui-primary-hover); }
+.btn:disabled, .daily-secondary:disabled { opacity: .5; cursor: default; }
+.btn:not(.primary):hover:not(:disabled), .daily-secondary:hover:not(:disabled), .daily-side-actions button:hover:not(:disabled) { background: var(--ui-selection); border-color: var(--ui-focus); }
+input, textarea, select, .daily-select, .daily-form input:not([type='checkbox']), .daily-form textarea { border-radius: 11px; background: var(--ui-field); color: var(--ui-ink); border-color: var(--ui-line); }
+input::placeholder, textarea::placeholder { color: var(--ui-quiet); opacity: 1; }
+input:focus-visible, textarea:focus-visible, select:focus-visible, .daily-form input:focus-visible, .daily-form textarea:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: 2px; }
+.check input, .daily-check input { width: 17px; height: 17px; flex: none; }
+.daily-shell { background: var(--ui-base); }
+.daily-sidebar { min-width: 0; background: var(--ui-panel); }
+.daily-side-head strong { font: 21px var(--ui-serif); font-weight: 400; }
+.daily-icon-btn { border-radius: 50%; }
+.daily-chat-head { background: linear-gradient(100deg,var(--ui-panel),var(--ui-base)); }
+.daily-chat-head strong { font: 19px var(--ui-serif); font-weight: 400; }
+.daily-avatar { background: var(--ui-selection); color: var(--ui-primary); border-radius: 50%; }
+.daily-message.user .daily-avatar { background: var(--ui-info-bg); color: var(--ui-info); }
+.daily-message.user .daily-message-content { display: inline-block; padding: 12px 16px; border-radius: 18px 18px 18px 5px; background: var(--ui-panel); border: 1px solid var(--ui-line-soft); }
+.daily-message-content { line-height: 1.9; }
+.daily-composer { border-color: var(--ui-line); border-radius: 22px; background: var(--ui-panel); box-shadow: var(--ui-shadow); }
+.daily-composer textarea { background: transparent; }
+.daily-composer-foot { gap: 12px; flex-wrap: wrap; }
+.daily-welcome-mark { color: var(--ui-primary); background: var(--ui-selection); border-color: var(--ui-line); border-radius: 20px; }
+.daily-welcome h2 { font: 25px var(--ui-serif); font-weight: 400; }
+.modal, .daily-modal, .daily-album-lightbox, .access-gate form { border-radius: 26px; border-color: var(--ui-edge); background: var(--ui-panel); box-shadow: var(--ui-shadow); }
+.modal { padding: 25px; max-height: calc(100dvh - 32px); overflow: auto; }
+.modal h2, .daily-modal h2, .access-gate h1 { font: 24px var(--ui-serif); font-weight: 400; letter-spacing: .065em; }
+.daily-modal > header { padding: 20px 22px; background: linear-gradient(100deg,var(--ui-panel),var(--ui-base)); }
+.daily-form { padding: 22px; gap: 16px; }
+.daily-form label { color: var(--ui-ink); font-size: 13px; }
+.daily-form h3 { font: 19px var(--ui-serif); font-weight: 400; }
+.daily-profile-card, .daily-material-judge, .daily-material-judgement, .daily-material-stats > div, .proposal-form, .draft-note, .probe-result { border-radius: 18px; }
+.daily-profile-card { padding: 18px; }
+.modal-actions, .daily-modal-actions, .field-row { flex-wrap: wrap; }
+.field-row input { min-width: 120px; }
+.model-form { gap: 18px; }
+.model-form .field { gap: 8px; }
+.model-source { background: var(--ui-base); padding: 14px; border-radius: 16px; }
+.access-gate { background: radial-gradient(ellipse at 80% 0%,var(--ui-selection),transparent 60%),var(--ui-base); }
+.access-gate form { gap: 18px; padding: 30px; }
+.daily-mode-modal { max-height: calc(100dvh - 32px); overflow: auto; }
+.daily-modal-params { flex-wrap: wrap; }
+.daily-album-lightbox { color: var(--ui-ink); }
+.daily-album-origin { white-space: nowrap; flex: none; }
+.daily-album-origin.user_upload { background: var(--ui-info-bg); color: var(--ui-info); }
+.daily-album-origin.model_generated { background: var(--ui-selection); color: var(--ui-primary); }
+.toast { background: var(--ui-error-bg); color: var(--ui-error); border-color: var(--ui-error-line); border-radius: 18px; }
+@media(max-width:680px) {
+  .topbar { gap: 7px; }
+  .brand-home { font-size: 22px; }
+  .topbar > .muted { width: 100%; }
+  .area-nav button { min-height: 36px; padding: 6px 8px; }
+  .daily-shell { grid-template-columns: minmax(0,1fr); }
+  .daily-sidebar { max-height: 222px; }
+  /* Keep the action strip in flow, so it cannot cover the back button. */
+  .daily-side-actions { position: static; width: auto; flex: none; flex-wrap: nowrap; overflow-x: auto; padding: 7px 0 2px; margin-top: 6px; scrollbar-width: thin; }
+  .daily-side-actions button { flex: 0 0 auto; min-height: 40px; padding: 8px 12px; }
+  .daily-conversation-list { max-height: 74px; }
+  .daily-chat-head { padding: 12px 14px; gap: 8px; align-items: flex-start; flex-wrap: wrap; }
+  .daily-chat-head > div { min-width: 0; }
+  .daily-chat-head .daily-profile-actions { flex-wrap: wrap; }
+  .daily-message { gap: 9px; }
+  .daily-messages { padding: 18px 12px; }
+  .daily-form { padding: 17px; }
+  .daily-modal > header { padding: 17px; }
+  .modal { padding: 20px 17px; }
+  .daily-modal-backdrop, .modal-backdrop { padding: 12px; }
+  .modal-actions { gap: 8px; }
+  .modal-actions .btn { white-space: normal; }
+  .daily-mode-modal { width: 100%; }
+  .daily-album-filters .daily-select { min-width: 0; width: 100%; }
+  .field-row { align-items: stretch; }
+  .field-row .btn { white-space: normal; }
+  .access-gate input, .daily-form input:not([type='checkbox']), .daily-form textarea, .model-form input, .model-form select, .composer textarea, .daily-composer textarea { font-size: 16px; }
+}
+@media(prefers-reduced-motion:reduce) {
+  .app .btn, .app .daily-primary, .app .daily-secondary, .app .daily-side-actions button { transition: none; }
+}

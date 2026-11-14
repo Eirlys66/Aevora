@@ -17,6 +17,17 @@
 
 概念、方法、架构不受版权保护——这是版权法的基本原则，也是这份说明的前提。上述借鉴都停留在这一层。
 
+### 随仓库分发的第三方素材
+
+界面上使用的两款字体是第三方作品，均为 **SIL Open Font License 1.1**，许可证全文随文件放在同一目录，未做修改，仅按页面实际用字做了字符子集：
+
+| 字体 | 用途 | 许可证文件 |
+|---|---|---|
+| Noto Serif SC | 欢迎页固定文案、日常区标题 | `frontend/public/welcome/FONT-LICENSE.txt`、`frontend/public/daily-home/OFL.txt` |
+| Noto Sans SC | 通用界面正文与表单 | `frontend/public/ui/OFL.txt`、`frontend/public/ui/OFL-sans.txt` |
+
+欢迎页与日常主界面的插画、底图、行星与字标均为 AI 生成或作者自绘，不含第三方图库素材。每份素材的来源、尺寸、哈希与生成提示词记在同目录的 `README.md`、`generation-prompts.json` 与 `sources.json` 中。
+
 ## 二、关于心潮念那份 AGPL
 
 这个仓库的许可证构成比较复杂，值得单独说明，因为很多人会在这里误判：

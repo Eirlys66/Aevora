@@ -159,6 +159,7 @@ class EventPage(BaseModel):
 
 # ───────────────────────────── 日常区 ─────────────────────────────
 class DailyPersonaCreate(BaseModel):
+    home_card: Literal["soren", "astar"] | None = None
     label: str = Field(min_length=1, max_length=120)
     ai_persona: str = Field(default="", max_length=12000)
     user_persona: str = Field(default="", max_length=12000)
@@ -175,6 +176,10 @@ class DailyPersonaCreate(BaseModel):
         if sum(len(text) for text in value.values()) > 12000 or any(len(key) > 80 for key in value):
             raise ValueError("世界书分节总长度不得超过 12000 个字符")
         return value
+
+
+class DailyHomeCardBind(BaseModel):
+    persona_id: str = Field(min_length=1, max_length=80)
 
 
 class DailyPersonaUpdate(BaseModel):

@@ -593,23 +593,36 @@ def list_personas(settings: Settings) -> list[dict[str, Any]]:
 
 
 def create_persona(settings: Settings, data: dict[str, Any]) -> dict[str, Any]:
+    from . import daily_home
+
+    home_card = data.get("home_card")
+    if home_card is not None:
+        daily_home.validate_card(home_card)
     if not data["label"].strip():
         raise InvalidRequest("人格显示名称不能为空")
     now, ident = utcnow_iso(), new_id("persona")
     conn = connect(settings.db_path)
     try:
         with tx(conn):
-            conn.execute(
-                "INSERT INTO daily_personas (id,label,ai_persona,user_persona,ai_persona_sections,user_persona_sections,ai_persona_resident,user_persona_resident,system_prompt,prompt_enabled,created_at,updated_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                (ident, data["label"].strip(), _compile_sections(data["ai_persona_sections"]) or data["ai_persona"],
-                 _compile_sections(data["user_persona_sections"]) or data["user_persona"],
-                 json.dumps(data["ai_persona_sections"], ensure_ascii=False), json.dumps(data["user_persona_sections"], ensure_ascii=False),
-                 json.dumps(_normalize_resident_flags(data["ai_persona_sections"], data.get("ai_persona_resident", {}))),
-                 json.dumps(_normalize_resident_flags(data["user_persona_sections"], data.get("user_persona_resident", {}))),
-                 data["system_prompt"], int(data["prompt_enabled"]),
-                 now, now),
-            )
+            existing_id = None
+            if home_card is not None:
+                existing_id = daily_home.bindings(conn)[home_card]
+                if existing_id:
+                    ident = existing_id
+            if not existing_id:
+                conn.execute(
+                    "INSERT INTO daily_personas (id,label,ai_persona,user_persona,ai_persona_sections,user_persona_sections,ai_persona_resident,user_persona_resident,system_prompt,prompt_enabled,created_at,updated_at) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (ident, data["label"].strip(), _compile_sections(data["ai_persona_sections"]) or data["ai_persona"],
+                     _compile_sections(data["user_persona_sections"]) or data["user_persona"],
+                     json.dumps(data["ai_persona_sections"], ensure_ascii=False), json.dumps(data["user_persona_sections"], ensure_ascii=False),
+                     json.dumps(_normalize_resident_flags(data["ai_persona_sections"], data.get("ai_persona_resident", {}))),
+                     json.dumps(_normalize_resident_flags(data["user_persona_sections"], data.get("user_persona_resident", {}))),
+                     data["system_prompt"], int(data["prompt_enabled"]),
+                     now, now),
+                )
+                if home_card is not None:
+                    daily_home.claim(conn, home_card, ident)
         created = _persona(conn.execute("SELECT * FROM daily_personas WHERE id=?", (ident,)).fetchone())
     finally:
         conn.close()

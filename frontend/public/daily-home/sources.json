@@ -1,0 +1,70 @@
+[
+  {
+    "file": "soren-character.webp",
+    "source": "session-artifacts/aevora-daily-soren-assets/soren-character.png",
+    "source_sha256": "86099a95b2ac0a03723232e89294fbb6a3a9f48bbefc27e84b3b7df28863596d",
+    "dimensions": [
+      1024,
+      1536
+    ],
+    "webp_quality": 94,
+    "bytes": 318170
+  },
+  {
+    "file": "soren-card-background.webp",
+    "source": "session-artifacts/aevora-daily-soren-assets/soren-card-background.png",
+    "source_sha256": "fb685aa51c8d5d91c7e80d750b15fef3e6cac8008c60136f9561873aa9a5e6a3",
+    "dimensions": [
+      1774,
+      887
+    ],
+    "webp_quality": 92,
+    "bytes": 63252
+  },
+  {
+    "file": "astar-character.webp",
+    "source": "session-artifacts/aevora-daily-astar-assets/astar-character.png",
+    "source_sha256": "4602072c376f1f03c2b55948191b8cb439fc5d5abccbb6a9c8053f16e9cab540",
+    "dimensions": [
+      1024,
+      1536
+    ],
+    "webp_quality": 94,
+    "bytes": 223810
+  },
+  {
+    "file": "astar-card-background.webp",
+    "source": "session-artifacts/aevora-daily-astar-assets/astar-card-background.png",
+    "source_sha256": "6b2861c6c474a88adf28d6f10e90a2e397102d87f635e38eabe70b56ffa2c1cd",
+    "dimensions": [
+      1774,
+      887
+    ],
+    "webp_quality": 92,
+    "bytes": 49492
+  },
+  {
+    "file": "soren-snowdrop.webp",
+    "source": "session-artifacts/aevora-daily-soren-assets/soren-snowdrop.png",
+    "dimensions": [
+      220,
+      293
+    ],
+    "webp_quality": 94
+  },
+  {
+    "name": "background-dark",
+    "file": "background-dark.webp",
+    "source": "session-artifacts/aevora-dark-backgrounds/daily-home-dark-v1.png",
+    "source_sha256": "e38c3319e5d3cccb733df7a784302b1760d594ae323843af42d597b933e3c7a2",
+    "dimensions": [
+      941,
+      1672
+    ],
+    "method": "Independent new-image generation, no image inputs; user approved this original night artwork.",
+    "prompt": "Use case: stylized-concept.\nAsset type: Aevora Daily persona home, standalone dark-theme background artwork. ONE vertical 9:16 portrait background, preferably 1440 x 2560 or highest available portrait resolution, full bleed. Not a user interface mockup, not a contact sheet.\nPrimary request: Paint a completely NEW original nighttime interior atmosphere from scratch, called \"Moonlit Window\". There are NO input images. Do NOT edit, recolor, darken or trace a light-mode image. Compose a true night scene with its own natural reflected lighting.\nVisual family: sophisticated, gentle, low-saturation semi-realistic painterly illustration for Aevora. Harmonize with a midnight-blue #1b1d30 and smoky-purple #292a40 dark interface. Pearl-silver moonlight, muted lavender-grey and the faintest warm cream accent. Soft and welcoming with readable dark midtones, not black or cold-horror darkness. Match the restraint and delicacy of an elegant celestial welcome background.\nScene and framing: The suggestion of a quiet room at night, not a full furnished room. Along the outer upper RIGHT edge, a slim elegant window frame reveals a little blue-violet night sky and several tiny distant stars. The window occupies only the upper-right 20–25% of the canvas. A fine translucent gauze curtain hangs inward along the top-right edge, gently curving, its folds lit with subtle silver-lavender moonlight, NOT bright white. A hint of muted warm lamplight comes from outside the lower-left frame; do not show a lamp. A delicate out-of-focus leafy branch shadow touches the far top-left edge. Very small restrained pale snowdrop-like botanical sprigs sit at the extreme lower corners, almost silhouettes with a few dim pearl petals. A shallow wisp of translucent bluish mist hugs the very bottom. A single hair-thin pale champagne-silver arc quietly connects the bottom edge without a bright flare.\nComposition for future overlays: The center and left-middle MUST be generous calm negative space for a heading and two large portrait cards to be added later. About 75% of the image should remain smooth, delicately graded smoky indigo and grey-purple. Specifically x=10–87%, y=18–88% must have no window mullions, furniture, objects, sharp shadows or big stars. Top-center title zone also calm and dark. Environmental features are peripheral, NEVER outlined card-shaped gaps. Create believable diffused moonlit depth through gentle soft gradients, not flat fill. Make the right edge detailed enough to feel like a real intimate night window, while the rest remains quietly atmospheric.\nSurface and light: airiness, fine soft painted texture, luminous translucent cloth, subtle tonal changes, restrained bloom, slight warmth at bottom-left. Clear elegant contours at the window and very soft contours elsewhere.\nText: NONE. No words, Aevora logo, characters, portraits, animals, UI cards, buttons, page labels, decorative frame, phone, watermark or collage.\nAvoid: a galaxy wallpaper instead of a room, giant moon in the middle, electric blue, teal neon, bright yellow illumination, dense stars, saturated purple, daylight sky, white fog, crushed black, harsh beams crossing the center, cluttered furniture, heavy velvet curtains, exaggerated lens flare.",
+    "webp_lossless": true,
+    "bytes": 1028464,
+    "sha256": "c5a951144f035699ea59eb9fff6b03812f09aa35aa213ad29f54d0ccd6afafc3"
+  }
+]

@@ -1,0 +1,164 @@
+@font-face {
+  font-family: AevoraUISans;
+  src: url('/ui/sans.ttf') format('truetype');
+  font-weight: 400;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: AevoraUISerif;
+  src: url('/ui/serif.ttf') format('truetype');
+  font-weight: 400;
+  font-display: swap;
+}
+
+/* Shared tokens also drive legacy surfaces; illustrated covers keep their own palette. */
+:root {
+  --ui-base: #f2edf5;
+  --ui-panel: #fbf8fa;
+  --ui-field: #f2edf4;
+  --ui-ink: #51495f;
+  --ui-muted: #74657f;
+  --ui-quiet: #75667f;
+  --ui-primary: #79658c;
+  --ui-primary-ink: #fff;
+  --ui-primary-hover: #6c587e;
+  --ui-line: #d2c6dc;
+  --ui-edge: #ffffffd9;
+  --ui-gold: #b9a17b;
+  --ui-focus: #8c779f;
+  --ui-symbol-bg: #e6ddeb;
+  --ui-symbol: #9e87b0;
+  --ui-success: #526c5e;
+  --ui-success-bg: #e7eee8;
+  --ui-error: #945268;
+  --ui-error-bg: #f3e4e9;
+  --ui-shadow: 0 18px 64px -20px #78618440;
+  --ui-backdrop: #332e4369;
+  --ui-serif: AevoraUISerif, 'Songti SC', 'Noto Serif CJK SC', serif;
+  --ui-scheme: light;
+  --ui-panel-alt: #e9e2ef;
+  --ui-line-soft: #e1d8e7;
+  --ui-selection: #e5dbea;
+  --ui-info: #66567e;
+  --ui-info-bg: #eae3f0;
+  --ui-success-line: #b8cbbc;
+  --ui-warning: #806b47;
+  --ui-warning-bg: #f1e9da;
+  --ui-warning-line: #d7c6a7;
+  --ui-error-line: #d2adb9;
+  --ui-high: #945268;
+  color-scheme: light;
+}
+
+.aevora-ui {
+  color-scheme: var(--ui-scheme);
+  color: var(--ui-ink);
+  font-family: AevoraUISans, system-ui, -apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  font-size: 14px;
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+}
+
+:root[data-aevora-theme='dark'] {
+  --ui-base: #1b1d30;
+  --ui-panel: #292a40;
+  --ui-field: #222436;
+  --ui-ink: #eee8f0;
+  --ui-muted: #b6adc4;
+  --ui-quiet: #a59ab5;
+  --ui-primary: #b9a4ce;
+  --ui-primary-ink: #282236;
+  --ui-primary-hover: #c8b5da;
+  --ui-line: #b7a5d02e;
+  --ui-edge: #e4d4f12e;
+  --ui-gold: #c5b18f;
+  --ui-focus: #c3abd7;
+  --ui-symbol-bg: #3b364c;
+  --ui-symbol: #c7b1da;
+  --ui-success: #abc9b8;
+  --ui-success-bg: #34473f;
+  --ui-error: #deb0bf;
+  --ui-error-bg: #503a49;
+  --ui-shadow: 0 18px 64px -20px #0f102066;
+  --ui-backdrop: #0d0e1b99;
+  --ui-scheme: dark;
+  --ui-panel-alt: #323047;
+  --ui-line-soft: #b7a5d01c;
+  --ui-selection: #40394f;
+  --ui-info: #c5b5df;
+  --ui-info-bg: #373149;
+  --ui-success-line: #5a7d69;
+  --ui-warning: #d6c19a;
+  --ui-warning-bg: #494435;
+  --ui-warning-line: #87775b;
+  --ui-error-line: #896473;
+  --ui-high: #deb0bf;
+  color-scheme: dark;
+}
+
+.aevora-ui :where(button, input, select) { font: inherit; }
+.aevora-ui :where(button, input, select):focus-visible { outline: 2px solid var(--ui-focus); outline-offset: 3px; }
+.aevora-ui button { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+.aevora-visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+.aevora-dialog {
+  position: fixed;
+  inset: 0;
+  width: min(680px, calc(100% - 40px));
+  max-width: none;
+  max-height: min(900px, calc(100dvh - 48px));
+  padding: 0;
+  margin: auto;
+  border: 1px solid var(--ui-edge);
+  border-radius: 30px;
+  background: var(--ui-base);
+  box-shadow: var(--ui-shadow);
+  overflow: hidden;
+}
+.aevora-dialog[open] { display: flex; flex-direction: column; }
+.aevora-dialog::backdrop { background: var(--ui-backdrop); }
+.aevora-dialog-heading { position: relative; isolation: isolate; flex: none; padding: 27px 28px 20px; border-bottom: 1px solid var(--ui-line); }
+.aevora-dialog-atmosphere { position: absolute; inset: 0; z-index: -1; pointer-events: none; background: linear-gradient(100deg, #fbf8fac4, #f2edf540), url('/daily-home/background.webp') center 20% / cover; opacity: .45; }
+[data-aevora-theme='dark'] .aevora-dialog-atmosphere { opacity: .10; filter: grayscale(1); }
+.aevora-heading-row { display: flex; align-items: center; gap: 13px; }
+.aevora-heading-symbol { flex: none; color: var(--ui-gold); font: 33px Georgia, serif; line-height: 1; }
+.aevora-heading-row > div { flex: 1; min-width: 0; }
+.aevora-eyebrow { display: block; color: var(--ui-quiet); font: 9px Georgia, serif; letter-spacing: .16em; }
+.aevora-heading-row h2 { color: var(--ui-ink); font: 26px var(--ui-serif); font-weight: 400; letter-spacing: .10em; margin: 4px 0 0; }
+.aevora-dialog-heading > p { color: var(--ui-muted); font-size: 12px; margin: 15px 0 0; line-height: 1.8; }
+.aevora-icon-button { display: grid; place-items: center; width: 44px; height: 44px; flex: none; padding: 10px; border: 1px solid var(--ui-line); border-radius: 50%; background: var(--ui-panel); color: var(--ui-muted); transition: background .18s, border-color .18s; }
+.aevora-icon-button svg, .aevora-select-wrap svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; }
+.aevora-dialog-content { flex: 1; min-height: 0; padding: 22px 28px 25px; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--ui-line) transparent; }
+.aevora-panel { border: 1px solid var(--ui-edge); border-radius: 22px; background: var(--ui-panel); box-shadow: 0 5px 18px -14px #62507135, inset 0 1px 0 #ffffff0a; }
+.aevora-field { display: flex; flex-direction: column; gap: 8px; min-width: 0; color: var(--ui-ink); font-size: 13px; }
+.aevora-field :where(input, select) { width: 100%; min-width: 0; height: 44px; padding: 0 12px; border: 1px solid var(--ui-line); border-radius: 11px; background: var(--ui-field); color: var(--ui-ink); font-size: 14px; transition: border-color .18s, background .18s; }
+.aevora-field input::placeholder { color: var(--ui-quiet); opacity: 1; }
+.aevora-field small { color: var(--ui-muted); font-size: 11px; line-height: 1.7; }
+.aevora-select-wrap { position: relative; display: block; }
+.aevora-select-wrap select { appearance: none; padding-right: 37px; text-overflow: ellipsis; }
+.aevora-select-wrap svg { pointer-events: none; position: absolute; right: 12px; top: 13px; width: 17px; height: 17px; color: var(--ui-muted); }
+.aevora-check { display: flex; align-items: center; gap: 9px; min-height: 44px; color: var(--ui-muted); font-size: 12px; cursor: pointer; }
+.aevora-check input { width: 17px; height: 17px; margin: 0; accent-color: var(--ui-primary); }
+.aevora-button { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 10px 18px; border: 1px solid transparent; border-radius: 99px; font-size: 13px; line-height: 1.5; text-align: center; transition: background .18s, border-color .18s, transform .18s; }
+.aevora-button.is-primary { background: var(--ui-primary); color: var(--ui-primary-ink); box-shadow: inset 0 1px 0 #ffffff16; }
+.aevora-button.is-secondary { border-color: var(--ui-line); color: var(--ui-muted); background: transparent; }
+.aevora-ui :where(button, input, select):disabled { cursor: default; opacity: .5; }
+.aevora-ui button:active:not(:disabled) { transform: translateY(1px); }
+.aevora-notice { margin: 0; border-radius: 10px; color: var(--ui-muted); font-size: 12px; line-height: 1.8; overflow-wrap: anywhere; }
+.aevora-notice.is-error { padding: 10px 12px; color: var(--ui-error); background: var(--ui-error-bg); }
+.aevora-notice.is-success { padding: 10px 12px; color: var(--ui-success); background: var(--ui-success-bg); }
+@media (hover: hover) and (pointer: fine) {
+  .aevora-button.is-primary:hover:not(:disabled) { background: var(--ui-primary-hover); }
+  .aevora-button.is-secondary:hover:not(:disabled), .aevora-icon-button:hover { background: var(--ui-field); border-color: var(--ui-focus); }
+}
+@media (max-width: 600px) {
+  .aevora-dialog { width: calc(100% - 24px); max-height: calc(100dvh - max(12px, env(safe-area-inset-top)) - max(12px, env(safe-area-inset-bottom))); border-radius: 25px; }
+  .aevora-dialog-heading { padding: 21px 18px 17px; }
+  .aevora-heading-row h2 { font-size: 23px; }
+  .aevora-dialog-content { padding: 17px 14px 21px; }
+  .aevora-field :where(input, select) { font-size: 16px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .aevora-ui *, .aevora-ui *::before, .aevora-ui *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+  .aevora-ui button:active:not(:disabled) { transform: none; }
+}

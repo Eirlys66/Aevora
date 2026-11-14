@@ -265,7 +265,15 @@ export interface UnattachedEmotionCardReminder {
 
 export const listDailyPersonas = () =>
   request<{ personas: DailyPersona[] }>("/daily/personas").then((r) => r.personas);
-export const createDailyPersona = (body: Partial<DailyPersona> & { label: string }) =>
+export type DailyHomeCard = "soren" | "astar";
+export type DailyHomeBindings = Record<DailyHomeCard, string | null>;
+export const listDailyHomeBindings = () =>
+  request<{ bindings: DailyHomeBindings }>("/daily/home-cards").then((r) => r.bindings);
+export const bindDailyHomeCard = (card: DailyHomeCard, personaId: string) =>
+  request<{ bindings: DailyHomeBindings }>(`/daily/home-cards/${card}`, {
+    method: "PUT", body: JSON.stringify({ persona_id: personaId }),
+  }).then((r) => r.bindings);
+export const createDailyPersona = (body: Partial<DailyPersona> & { label: string; home_card?: DailyHomeCard }) =>
   request<DailyPersona>("/daily/personas", { method: "POST", body: JSON.stringify(body) });
 export const updateDailyPersona = (id: string, body: Partial<DailyPersona>) =>
   request<DailyPersona>(`/daily/personas/${encodeURIComponent(id)}`, {

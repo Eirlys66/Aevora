@@ -8,8 +8,9 @@ import TopicDigestPanel from "./TopicDigestPanel";
 import CognitionReviewPanel from "./CognitionReviewPanel";
 import ReflectionReviewPanel from "./ReflectionReviewPanel";
 import AlbumPanel from "./AlbumPanel";
+import DailyModelSettings, { type ModelDraft, type ModelNotice } from "./DailyModelSettings";
 
-type Props = { personaId: string; onBack: () => void; onError: (message: string | null) => void };
+type Props = { personaId: string; initialConversationId?: string; initialMessageId?: string; onBack: () => void; onError: (message: string | null) => void };
 
 const AI_PERSONA_SECTIONS = [
   ["identity_core", "核心身份"],
@@ -177,7 +178,7 @@ function guessAssetKind(file: File): "image" | "file" {
   return file.type.startsWith("image/") ? "image" : "file";
 }
 
-export default function DailyArea({ personaId: requestedPersonaId, onBack, onError }: Props) {
+export default function DailyArea({ personaId: requestedPersonaId, initialConversationId, initialMessageId, onBack, onError }: Props) {
   const [personas, setPersonas] = useState<DailyPersona[]>([]);
   const [personaId, setPersonaId] = useState("");
   const [conversations, setConversations] = useState<DailyConversation[]>([]);
@@ -210,12 +211,11 @@ export default function DailyArea({ personaId: requestedPersonaId, onBack, onErr
   const [panel, setPanel] = useState<DailyPanel | null>(null);
   const [worldbook, setWorldbook] = useState<DailyPersona | null>(null);
   const [profiles, setProfiles] = useState<DailyModelProfile[]>([]);
-  const [profileDrafts, setProfileDrafts] = useState<Record<string, {
-    base_url: string; model: string; api_key: string; clear_credential: boolean; max_input_tokens: string | number; hard_input_tokens: string | number;
-  }>>({});
+  const [profileDrafts, setProfileDrafts] = useState<Record<string, ModelDraft>>({});
   const [availableModels, setAvailableModels] = useState<Record<string, string[]>>({});
   const [fetchingModels, setFetchingModels] = useState("");
-  const [modelFetchErrors, setModelFetchErrors] = useState<Record<string, string>>({});
+  const [modelNotices, setModelNotices] = useState<Record<string, ModelNotice>>({});
+  const [savingProfile, setSavingProfile] = useState("");
   const [saving, setSaving] = useState(false);
   const pendingRef = useRef<{ conversationId: string; content: string; key: string; assetIds: string[] } | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -226,6 +226,7 @@ export default function DailyArea({ personaId: requestedPersonaId, onBack, onErr
   const composerSeq = useRef(0);
   // 相册「回到来源消息」的目标；消息列表就绪后滚动定位一次。
   const [jumpTarget, setJumpTarget] = useState<string | null>(null);
+  const pendingJump = useRef<{ conversationId: string; messageId: string } | null>(initialConversationId && initialMessageId ? { conversationId: initialConversationId, messageId: initialMessageId } : null);
 
   const refreshMessages = useCallback(async (id: string) => {
     const [nextMessages, nextEvents] = await Promise.all([api.listDailyMessages(id), api.listDailyEvents(id)]);
@@ -257,7 +258,7 @@ export default function DailyArea({ personaId: requestedPersonaId, onBack, onErr
         setWorldbook(list.find((p) => p.id === nextId) ?? null);
         const chats = await api.listDailyConversations(nextId);
         setConversations(chats);
-        setConversationId((oldId) => chats.some((c) => c.id === oldId) ? oldId : "");
+        setConversationId((oldId) => chats.some((c) => c.id === oldId) ? oldId : chats.some((c) => c.id === initialConversationId) ? initialConversationId! : "");
       } else {
         setConversations([]);
         setConversationId("");
@@ -268,7 +269,7 @@ export default function DailyArea({ personaId: requestedPersonaId, onBack, onErr
     } finally {
       setLoading(false);
     }
-  }, [onError]);
+  }, [onError, initialConversationId]);
 
   useEffect(() => { void loadPersonas(requestedPersonaId); }, [loadPersonas, requestedPersonaId]);
   useEffect(() => {
@@ -299,7 +300,8 @@ export default function DailyArea({ personaId: requestedPersonaId, onBack, onErr
       old.forEach((asset) => { if (asset.previewUrl) URL.revokeObjectURL(asset.previewUrl); });
       return [];
     });
-    setJumpTarget(null);
+    setJumpTarget(pendingJump.current?.conversationId === conversationId ? pendingJump.current.messageId : null);
+    if (conversationId) pendingJump.current = null;
     if (!conversationId) { setMessages([]); setEvents([]); return; }
     const pending = readPendingTurn(conversationId);
     pendingRef.current = pending;
@@ -520,6 +522,7 @@ export default function DailyArea({ personaId: requestedPersonaId, onBack, onErr
     if (targetConversationId === conversationId) {
       await refreshMessages(targetConversationId).catch(() => { /* 已有列表也可定位 */ });
     } else {
+      pendingJump.current = { conversationId: targetConversationId, messageId };
       setConversationId(targetConversationId); // 切换 effect 会加载消息
     }
     setJumpTarget(messageId);
@@ -675,7 +678,7 @@ export default function DailyArea({ personaId: requestedPersonaId, onBack, onErr
       const response = await api.listModelProfiles();
       setProfiles(response.profiles);
       setAvailableModels({});
-      setModelFetchErrors({});
+      setModelNotices({});
       setProfileDrafts(Object.fromEntries(response.profiles.map((profile) => [profile.role, {
         base_url: profile.base_url, model: profile.model, api_key: "", clear_credential: false,
         max_input_tokens: profile.max_input_tokens ?? "",
@@ -686,7 +689,7 @@ export default function DailyArea({ personaId: requestedPersonaId, onBack, onErr
   }
 
   /** 组装模型配置请求体；输入容量留空表示回到服务端缺省值。 */
-  function profilePayload(values: { base_url: string; model: string; api_key: string; clear_credential: boolean; max_input_tokens: string | number; hard_input_tokens: string | number }) {
+  function profilePayload(values: ModelDraft) {
     const parseCapacity = (raw: string | number, title: string) => {
       if (String(raw).trim() === "") return null;
       const value = Number(raw);
@@ -705,19 +708,25 @@ export default function DailyArea({ personaId: requestedPersonaId, onBack, onErr
     const values = profileDrafts[role];
     if (!values) return;
     setSaving(true);
+    setSavingProfile(role);
+    setModelNotices((old) => { const next = { ...old }; delete next[role]; return next; });
     try {
       const updated = await api.saveModelProfile(role, profilePayload(values));
       setProfiles((items) => items.map((item) => item.role === role ? updated : item));
       setProfileDrafts((old) => ({ ...old, [role]: { ...old[role], api_key: "", clear_credential: false } }));
-    } catch (error) { onError(error instanceof Error ? error.message : "保存模型配置失败"); }
-    finally { setSaving(false); }
+      setModelNotices((old) => ({ ...old, [role]: { kind: "success", message: "模型配置已保存。" } }));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "保存模型配置失败";
+      setModelNotices((old) => ({ ...old, [role]: { kind: "error", message } }));
+      onError(message);
+    } finally { setSaving(false); setSavingProfile(""); }
   }
 
   async function fetchModels(role: string) {
     const values = profileDrafts[role];
     if (!values) return;
     setFetchingModels(role);
-    setModelFetchErrors((old) => ({ ...old, [role]: "" }));
+    setModelNotices((old) => { const next = { ...old }; delete next[role]; return next; });
     try {
       // 先将连接配置安全保存到服务端；随后由服务端持密钥请求模型列表。
       const updated = await api.saveModelProfile(role, profilePayload(values));
@@ -725,9 +734,11 @@ export default function DailyArea({ personaId: requestedPersonaId, onBack, onErr
       setProfileDrafts((old) => ({ ...old, [role]: { ...old[role], api_key: "", clear_credential: false } }));
       const models = await api.listAvailableModels(role);
       setAvailableModels((old) => ({ ...old, [role]: models }));
-      if (models.length === 0) setModelFetchErrors((old) => ({ ...old, [role]: "服务端没有返回可选择的模型。" }));
+      setModelNotices((old) => ({ ...old, [role]: models.length === 0
+        ? { kind: "error", message: "服务端没有返回可选择的模型。" }
+        : { kind: "success", message: `已读取 ${models.length} 个模型，请选择后保存模型配置。` } }));
     } catch (error) {
-      setModelFetchErrors((old) => ({ ...old, [role]: error instanceof Error ? error.message : "拉取模型列表失败" }));
+      setModelNotices((old) => ({ ...old, [role]: { kind: "error", message: error instanceof Error ? error.message : "拉取模型列表失败" } }));
     } finally { setFetchingModels(""); }
   }
 
@@ -997,7 +1008,13 @@ export default function DailyArea({ personaId: requestedPersonaId, onBack, onErr
         </div>
       </div>}
 
-      {panel && <div className="daily-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setPanel(null); }}>
+      {panel === "models" && <DailyModelSettings profiles={profiles} drafts={profileDrafts}
+        availableModels={availableModels} notices={modelNotices} fetchingRole={fetchingModels} savingRole={savingProfile}
+        onChange={(role, patch) => {
+          setProfileDrafts((old) => ({ ...old, [role]: { ...old[role], ...patch } }));
+          setModelNotices((old) => { const next = { ...old }; delete next[role]; return next; });
+        }} onFetch={(role) => void fetchModels(role)} onSave={(role) => void saveProfile(role)} onClose={() => setPanel(null)} />}
+      {panel && panel !== "models" && <div className="daily-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setPanel(null); }}>
         <section className="daily-modal" role="dialog" aria-modal="true">
           <header><h2>{PANEL_TITLES[panel]}</h2><button className="daily-icon-btn" onClick={() => setPanel(null)}>×</button></header>
           {panel === "worldbook" && worldbook && <form onSubmit={(event) => void saveWorldbook(event)} className="daily-form daily-worldbook-form">
@@ -1011,31 +1028,6 @@ export default function DailyArea({ personaId: requestedPersonaId, onBack, onErr
             <label>系统提示词<textarea value={worldbook.system_prompt} maxLength={12000} rows={5} disabled={!worldbook.prompt_enabled} onChange={(e) => setWorldbook({ ...worldbook, system_prompt: e.target.value })} /></label>
             <button className="daily-primary" disabled={saving}>{saving ? "保存中…" : "保存世界书"}</button>
           </form>}
-          {panel === "models" && <div className="daily-form daily-model-form">
-            <p className="daily-muted">当前使用 OpenAI 兼容 Chat Completions 接口。密钥只写入服务器私有配置文件，读取时不会返回。</p>
-            {profiles.map((profile) => {
-              const value = profileDrafts[profile.role];
-              if (!value) return null;
-              return <section className="daily-profile-card" key={profile.role}>
-                <div className="daily-profile-head"><strong>{profile.title}</strong><span>{profile.used_in_daily_chat ? "日常聊天使用中" : "预留配置"}</span></div>
-                <label>接口地址<input value={value.base_url} onChange={(e) => setProfileDrafts((old) => ({ ...old, [profile.role]: { ...old[profile.role], base_url: e.target.value } }))} placeholder="https://provider.example/v1" /></label>
-                <label>模型名称<select className="daily-select" value={value.model} onChange={(e) => setProfileDrafts((old) => ({ ...old, [profile.role]: { ...old[profile.role], model: e.target.value } }))}>
-                  <option value="">先拉取模型列表并选择</option>
-                  {value.model && !(availableModels[profile.role] ?? []).includes(value.model) && <option value={value.model}>{value.model}（当前配置）</option>}
-                  {(availableModels[profile.role] ?? []).map((model) => <option key={model} value={model}>{model}</option>)}
-                </select></label>
-                <label>API 密钥<input type="password" autoComplete="new-password" value={value.api_key} onChange={(e) => setProfileDrafts((old) => ({ ...old, [profile.role]: { ...old[profile.role], api_key: e.target.value } }))} placeholder={profile.credential_configured ? "已配置；留空则保持不变" : "输入 API 密钥"} /></label>
-                {profile.credential_configured && <label className="daily-check"><input type="checkbox" checked={value.clear_credential} onChange={(e) => setProfileDrafts((old) => ({ ...old, [profile.role]: { ...old[profile.role], clear_credential: e.target.checked } }))} />清除已保存密钥</label>}
-                <label>工作窗口（tokens，可选）<input inputMode="numeric" value={value.max_input_tokens} onChange={(e) => setProfileDrafts((old) => ({ ...old, [profile.role]: { ...old[profile.role], max_input_tokens: e.target.value } }))} placeholder="留空使用缺省 200000；保留模式使用此窗口" /></label>
-                <label>输入硬墙（tokens，可选）<input inputMode="numeric" value={value.hard_input_tokens} onChange={(e) => setProfileDrafts((old) => ({ ...old, [profile.role]: { ...old[profile.role], hard_input_tokens: e.target.value } }))} placeholder="缺省 900000；须低于模型实际窗口减输出预留" /></label>
-                <div className="daily-profile-actions">
-                  <button type="button" className="daily-secondary" disabled={saving || fetchingModels === profile.role} onClick={() => void fetchModels(profile.role)}>{fetchingModels === profile.role ? "正在读取…" : "保存接口并拉取模型"}</button>
-                  <button type="button" className="daily-secondary" disabled={saving || fetchingModels !== "" || !value.model} onClick={() => void saveProfile(profile.role)}>保存模型配置</button>
-                </div>
-                {modelFetchErrors[profile.role] && <p className="daily-model-error" role="alert">{modelFetchErrors[profile.role]}</p>}
-              </section>;
-            })}
-          </div>}
           {panel === "domains" && personaId && <DomainsPanel personaId={personaId} onError={onError} />}
           {panel === "album" && personaId && <AlbumPanel
             key={personaId} personaId={personaId}

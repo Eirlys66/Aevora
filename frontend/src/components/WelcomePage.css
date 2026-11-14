@@ -1,0 +1,205 @@
+@font-face {
+  font-family: "Aevora Welcome Serif";
+  src: url("/welcome/welcome-serif.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+.welcome-page {
+  --welcome-ink: #50465e;
+  --welcome-serif: "Aevora Welcome Serif", "Songti SC", "Noto Serif CJK SC", "SimSun", serif;
+  --welcome-card-radius: 34px;
+  --welcome-card-padding: 24px;
+  --welcome-card-gap: 20px;
+  --welcome-card-edge: #fffaf0ad;
+  --welcome-card-shadow: 0 12px 32px -16px #75627e38, 0 3px 10px #9481990c;
+  position: relative;
+  isolation: isolate;
+  height: 100dvh;
+  overflow: auto;
+  color: var(--welcome-ink);
+  background: #e5deed url("/welcome/welcome-background.webp") center top / cover no-repeat;
+  color-scheme: light;
+}
+
+.welcome-content {
+  position: relative;
+  z-index: 1;
+  width: min(100%, 1120px);
+  min-height: 100%;
+  margin: 0 auto;
+  padding: max(36px, env(safe-area-inset-top)) 40px max(24px, env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.welcome-intro { position: relative; isolation: isolate; text-align: center; margin-bottom: 20px; }
+.welcome-lettering-wrap { position: relative; z-index: 1; width: min(100%, 560px); margin: 0 auto; }
+/* Follow the artwork's transparent edges, including the fine calligraphy. */
+.welcome-lettering { display: block; width: 100%; height: auto; filter: brightness(.94) drop-shadow(0 0 .9px #fff9ecd9) drop-shadow(0 0 3px #f3eaff99) drop-shadow(0 0 8px #bda9d24d); }
+.welcome-visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+
+/* Clip meteors above the starcore card, underneath the lettering. */
+.welcome-meteor-field { position: absolute; z-index: 0; inset: -24px -24px -18px; overflow: hidden; container-type: size; pointer-events: none; }
+.welcome-meteor { --travel-x: -68; --travel-y: 72; --meteor-tilt: -20deg; --meteor-size: 2.3; position: absolute; left: 92%; top: 4%; width: clamp(55px, 10cqw, 118px); height: 2px; border-radius: 50%; transform-origin: 0 50%; opacity: 0; background: linear-gradient(90deg, #fff3dbe6, #b69bc7b3 30%, #d1bbdf38 74%, transparent); box-shadow: 0 0 5px #f6e9ff33; animation: welcome-meteor-fall 16s linear .8s infinite both; }
+.welcome-meteor::before { content: ""; position: absolute; top: 50%; left: 0; width: 4px; height: 4px; transform: translate(-50%, -50%); border-radius: 50%; background: radial-gradient(circle, #fff8e7 28%, #f7ebd6b3 52%, #d6c3de59 72%, transparent 75%); box-shadow: 0 0 5px #fff0da66; }
+.welcome-meteor-2 { --travel-x: -57; --travel-y: 67; --meteor-tilt: -22deg; --meteor-size: 2; left: 78%; top: -5%; width: clamp(48px, 8cqw, 96px); animation-duration: 21s; animation-delay: -8s; }
+.welcome-meteor-3 { --travel-x: -74; --travel-y: 57; --meteor-tilt: -16deg; --meteor-size: 3.5; left: 101%; top: 17%; width: clamp(62px, 12cqw, 142px); animation-duration: 18s; animation-delay: -13s; }
+.welcome-meteor-4 { --travel-x: -49; --travel-y: 72; --meteor-tilt: -25deg; --meteor-size: 3; left: 66%; top: 1%; width: clamp(42px, 7cqw, 83px); animation-duration: 25s; animation-delay: -3s; }
+.welcome-meteor-5 { --travel-x: -65; --travel-y: 59; --meteor-tilt: -18deg; --meteor-size: 2.7; left: 94%; top: 30%; width: clamp(52px, 9cqw, 108px); animation-duration: 23s; animation-delay: -18s; }
+.welcome-page[data-motion-paused="true"] .welcome-motion { animation-play-state: paused; }
+
+@keyframes welcome-meteor-fall {
+  0% { opacity: 0; transform: translate3d(0, 0, 0) rotate(var(--meteor-tilt)) scale(calc(.75 * var(--meteor-size))); }
+  3% { opacity: .55; }
+  7%, 24% { opacity: .72; }
+  30%, 100% { opacity: 0; transform: translate3d(calc(var(--travel-x) * 1cqw), calc(var(--travel-y) * 1cqh), 0) rotate(var(--meteor-tilt)) scale(calc(1.05 * var(--meteor-size))); }
+}
+
+.welcome-bottom-fog { position: fixed; z-index: 2; left: 0; right: 0; bottom: 0; height: clamp(95px, 18vh, 180px); overflow: hidden; pointer-events: none; opacity: .42; mask-image: linear-gradient(transparent, #000 60%); }
+.welcome-fog-wisp { position: absolute; width: 135%; height: 160%; left: -18%; bottom: -75%; border-radius: 50%; background: radial-gradient(ellipse at 25% 45%, #fffafc99, transparent 56%), radial-gradient(ellipse at 73% 60%, #eee3fa88, transparent 60%); animation: welcome-bottom-drift 26s ease-in-out infinite alternate; }
+.welcome-fog-wisp-far { left: -8%; bottom: -64%; background: radial-gradient(ellipse at 60% 65%, #fff8fb88, transparent 65%); animation-duration: 37s; animation-delay: -14s; animation-direction: alternate-reverse; }
+
+@keyframes welcome-bottom-drift {
+  from { transform: translate3d(-5%, 3%, 0) scale(1); }
+  to { transform: translate3d(6%, -4%, 0) scale(1.08); }
+}
+
+.welcome-portals { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--welcome-card-gap); }
+.welcome-starcore, .welcome-portal { position: relative; isolation: isolate; overflow: hidden; border: 1px solid var(--welcome-card-edge); border-radius: var(--welcome-card-radius); box-shadow: inset 0 1px 0 #fffdf575, inset 0 -1px 0 #8d7c9b14, var(--welcome-card-shadow); text-decoration: none; font: inherit; text-align: left; cursor: pointer; -webkit-tap-highlight-color: transparent; touch-action: manipulation; transition: transform 200ms ease, box-shadow 240ms ease, border-color 240ms ease; }
+/* A satin surface and fine inner rim, without backdrop blur or extra artwork. */
+.welcome-starcore::before, .welcome-portal::before { content: ""; position: absolute; z-index: 0; inset: 0; border-radius: inherit; background: radial-gradient(ellipse at 12% 0%, #fffaf24d, transparent 64%); box-shadow: inset 0 1px 0 #fffef5c2, inset 1px 0 0 #fff6df47, inset 0 -1px 0 #c7b7d126; opacity: .68; pointer-events: none; transition: opacity 240ms ease; }
+.welcome-starcore:is(:active, [data-pressed="true"]), .welcome-portal:is(:active, [data-pressed="true"]) { transform: translateY(1px) scale(.995); border-color: #fff9eee6; box-shadow: inset 0 1px 8px #796b8a10, 0 4px 16px -8px #75627e30; }
+.welcome-starcore:is(:active, [data-pressed="true"])::before, .welcome-portal:is(:active, [data-pressed="true"])::before { opacity: .9; }
+.welcome-starcore:focus-visible, .welcome-portal:focus-visible, .welcome-construction button:focus-visible { outline: 3px solid #746187; outline-offset: 5px; }
+
+.welcome-starcore { grid-column: 1 / -1; display: flex; align-items: center; min-height: 214px; padding: 26px 40px 26px 39%; color: #fffaf2; background: radial-gradient(ellipse at 18% 0%, #e7ddec24, transparent 60%), linear-gradient(115deg, #746d8aeb, #7d809ae8 56%, #9aa6b8db); }
+.welcome-starcore::before { background: radial-gradient(ellipse at 38% -35%, #fff3dc38, transparent 64%), linear-gradient(180deg, #fff8ec12, transparent 55%), radial-gradient(ellipse at 90% 100%, #d1dae91a, transparent 60%); }
+.welcome-starcore::after { content: ""; position: absolute; z-index: -2; inset: 0; background: radial-gradient(ellipse at 18% 52%, #fff1d91a, transparent 35%), radial-gradient(circle at 11% 25%, #fff4dba6 .7px, transparent 1.5px), radial-gradient(circle at 27% 74%, #eee5f280 .6px, transparent 1.3px), radial-gradient(circle at 31% 24%, #fff1d973 .6px, transparent 1.4px); pointer-events: none; }
+.welcome-starcore-visual { position: absolute; z-index: -1; left: 5%; top: 50%; width: 280px; height: 280px; transform: translateY(-50%); pointer-events: none; }
+.welcome-starcore-art, .welcome-starcore-glow { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.welcome-starcore-glow { mix-blend-mode: screen; filter: brightness(1.25) saturate(.7) drop-shadow(0 0 9px #ffefda66); animation: welcome-starcore-breathe 4.6s ease-in-out infinite; }
+.welcome-starcore-aura { position: absolute; inset: 22%; border-radius: 50%; background: radial-gradient(ellipse, #fff2cb66, #fff0d41a 35%, transparent 70%); animation: welcome-starcore-breathe 4.6s ease-in-out infinite; }
+.welcome-starcore-orbit { position: absolute; inset: 18%; border-radius: 50%; opacity: .65; animation: welcome-starcore-orbit 22s linear infinite; }
+.welcome-starcore-orbit::before, .welcome-starcore-orbit::after { content: ""; position: absolute; top: 50%; left: 0; width: 3px; height: 3px; border-radius: 50%; background: #fff4d8; box-shadow: 0 0 5px 1px #fff0d880; }
+.welcome-starcore-orbit::after { top: 13%; left: 84%; width: 2px; height: 2px; opacity: .55; }
+
+@keyframes welcome-starcore-breathe {
+  0%, 100% { opacity: .12; transform: scale(.9); }
+  50% { opacity: .82; transform: scale(1.14); }
+}
+
+@keyframes welcome-starcore-orbit {
+  from { transform: rotate(-25deg); }
+  to { transform: rotate(335deg); }
+}
+.welcome-starcore-copy { position: relative; z-index: 1; display: flex; flex-direction: column; width: 100%; max-width: 450px; }
+.welcome-card-title { display: block; font: 32px / 1.35 var(--welcome-serif); font-weight: 400; letter-spacing: .12em; }
+.welcome-title-star { vertical-align: middle; font-size: 23px; color: #fff5dc; }
+.welcome-starcore-subtitle { margin-top: 6px; color: #f0eaf3d9; font: 15px / 1.6 var(--welcome-serif); letter-spacing: .13em; }
+.welcome-starcore-action { display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 42px; margin-top: 18px; padding: 0 0 0 17px; border: 1px solid #fff3df47; border-radius: 30px; background: linear-gradient(100deg, #fff8ed12, #e6e5f005); font: 14px / 1.6 var(--welcome-serif); letter-spacing: .1em; }
+.welcome-arrow { position: relative; z-index: 1; display: inline-grid; flex: none; place-items: center; width: 36px; height: 36px; border: 1px solid #fffdf480; border-radius: 50%; background: #fffaf078; box-shadow: inset 0 1px 0 #ffffff75, 0 2px 6px #84758d0c; color: #796b85; }
+.welcome-arrow svg { width: 23px; height: 23px; transition: transform 180ms ease; }
+.welcome-starcore:is(:active, [data-pressed="true"]) .welcome-arrow svg, .welcome-portal:is(:active, [data-pressed="true"]) .welcome-arrow svg { transform: translateX(1px); }
+.welcome-starcore-action .welcome-arrow { width: 40px; height: 40px; color: #fff9eb; background: #fff8ed12; border-color: #fff5e652; box-shadow: inset 0 1px 0 #fffaf02b; }
+
+.welcome-portal { --portal-tint: #e8e0efd9; --portal-veil: #f8f4fce8; --portal-veil-soft: #f8f4fc8c; display: flex; align-items: flex-start; min-width: 0; min-height: 238px; padding: 26px var(--welcome-card-padding); color: var(--welcome-ink); background: radial-gradient(ellipse at 8% 0%, #fffdf4b3, transparent 70%), linear-gradient(125deg, #fcf9f3eb, #f4f0f5de 48%, var(--portal-tint)); }
+.welcome-portal-work { --portal-tint: #dce7e2d9; --portal-veil: #f5f6f0e8; --portal-veil-soft: #f5f6f08c; }
+.welcome-portal-creation { --portal-tint: #ecdee9d9; --portal-veil: #fcf3f6e8; --portal-veil-soft: #fcf3f68c; }
+.welcome-portal-moon { position: absolute; z-index: -2; width: 255px; height: 255px; right: -80px; bottom: -67px; opacity: .7; pointer-events: none; }
+.welcome-portal-planet-work { width: 230px; height: 230px; right: -32px; bottom: -36px; }
+.welcome-portal-planet-creation { width: 240px; height: 240px; right: -38px; bottom: -44px; }
+.welcome-portal::after { content: ""; position: absolute; z-index: -1; inset: 0; background: linear-gradient(100deg, var(--portal-veil) 12%, var(--portal-veil-soft) 58%, transparent 87%); pointer-events: none; }
+.welcome-portal-icon { position: relative; z-index: 1; flex: none; display: block; width: 42px; height: 42px; margin: 3px 16px 0 0; border-radius: 50%; background-color: #fffcf447; background-image: url("/welcome/entry-icons.webp"); background-repeat: no-repeat; background-size: 300% 100%; box-shadow: 0 0 0 4px #fffefa3d, inset 0 1px 0 #ffffff70; filter: saturate(.6); }
+.welcome-icon-daily { background-position: left center; }
+.welcome-icon-work { background-position: center; }
+.welcome-icon-creation { background-position: right center; }
+.welcome-portal-copy { position: relative; z-index: 1; display: flex; flex-direction: column; min-width: 0; }
+.welcome-portal .welcome-card-title { font-size: 27px; white-space: nowrap; }
+.welcome-card-english { margin-top: 3px; color: #887b91; font: 14px / 1.6 var(--welcome-serif); letter-spacing: .15em; }
+.welcome-card-description { margin-top: 22px; color: #7d7286; font: 12.5px / 1.7 var(--welcome-serif); letter-spacing: .08em; white-space: nowrap; }
+.welcome-portal > .welcome-arrow { position: absolute; bottom: 22px; right: var(--welcome-card-padding); }
+
+@media (hover: hover) and (pointer: fine) {
+  .welcome-starcore:hover, .welcome-portal:hover { transform: translateY(-2px); border-color: #fff9eee6; box-shadow: inset 0 1px 0 #fffdf59e, 0 16px 36px -16px #75627e42, 0 3px 10px #94819912; }
+  .welcome-starcore:hover::before, .welcome-portal:hover::before { opacity: 1; }
+  .welcome-starcore:hover .welcome-arrow svg, .welcome-portal:hover .welcome-arrow svg { transform: translateX(3px); }
+  .welcome-starcore:is(:active, [data-pressed="true"]), .welcome-portal:is(:active, [data-pressed="true"]) { transform: translateY(1px) scale(.995); box-shadow: inset 0 1px 8px #796b8a10, 0 4px 16px -8px #75627e30; }
+  .welcome-starcore:is(:active, [data-pressed="true"]) .welcome-arrow svg, .welcome-portal:is(:active, [data-pressed="true"]) .welcome-arrow svg { transform: translateX(1px); }
+}
+.welcome-footer { display: flex; align-items: center; justify-content: center; gap: 13px; margin-top: 28px; color: #9f91a3; font-size: 16px; }
+.welcome-footer span { width: 32px; height: 1px; background: #ac9aae66; }
+
+.welcome-construction { width: min(360px, calc(100% - 40px)); padding: 0; border: 1px solid #fff; border-radius: 28px; color: #50465e; background: #f5f0f8; box-shadow: 0 20px 80px #352b4850; }
+.welcome-construction::backdrop { background: #463a5966; backdrop-filter: blur(5px); }
+.welcome-construction-inner { padding: 30px 24px 24px; text-align: center; }
+.welcome-construction-star { color: #ab96b6; font-size: 30px; }
+.welcome-construction h2 { margin: 10px 0; font: 27px / 1.5 var(--welcome-serif); letter-spacing: .15em; }
+.welcome-construction p { margin: 0 0 24px; color: #756780; line-height: 1.8; font-size: 14px; }
+.welcome-construction button { min-height: 42px; width: 100%; border: 1px solid #d0c3da; border-radius: 14px; background: #e8deef; color: #51435f; font: inherit; cursor: pointer; }
+
+@media (max-width: 900px) {
+  .welcome-page { --welcome-card-radius: 30px; --welcome-card-padding: 22px; --welcome-card-gap: 16px; }
+  .welcome-content { max-width: 560px; padding: max(24px, env(safe-area-inset-top)) 25px max(24px, env(safe-area-inset-bottom)); }
+  .welcome-intro { margin-bottom: 20px; }
+  .welcome-lettering-wrap { width: min(100%, 390px); }
+  .welcome-meteor { --meteor-tilt: -34deg; }
+  .welcome-meteor-2 { --meteor-tilt: -37deg; }
+  .welcome-meteor-3 { --meteor-tilt: -28deg; }
+  .welcome-meteor-4 { --meteor-tilt: -43deg; }
+  .welcome-meteor-5 { --meteor-tilt: -32deg; }
+  .welcome-portals { grid-template-columns: 1fr; }
+  .welcome-starcore { min-height: 154px; padding: 21px var(--welcome-card-padding) 21px 40%; }
+  .welcome-starcore-visual { left: -1%; width: 180px; height: 180px; }
+  .welcome-starcore .welcome-card-title { font-size: 29px; }
+  .welcome-starcore-subtitle { font-size: 13px; letter-spacing: .06em; }
+  .welcome-starcore-action { margin-top: 14px; min-height: 32px; padding-left: 10px; font-size: 12px; letter-spacing: .02em; }
+  .welcome-starcore-action .welcome-arrow { width: 30px; height: 30px; }
+  .welcome-starcore-action .welcome-arrow svg { width: 20px; height: 20px; }
+  .welcome-portal { min-height: 128px; padding: 20px var(--welcome-card-padding); }
+  .welcome-portal .welcome-card-title { font-size: 25px; }
+  .welcome-card-english { font-size: 13px; }
+  .welcome-card-description { margin-top: 12px; font-size: 12px; letter-spacing: .08em; }
+  .welcome-portal-moon { width: 235px; height: 235px; right: -50px; bottom: -65px; opacity: .8; }
+  .welcome-portal-planet-work { width: 220px; height: 220px; right: -24px; bottom: -42px; }
+  .welcome-portal-planet-creation { width: 225px; height: 225px; right: -29px; bottom: -52px; }
+  .welcome-portal > .welcome-arrow { bottom: 18px; width: 34px; height: 34px; }
+  .welcome-footer { margin-top: 20px; }
+}
+
+@media (max-width: 360px) {
+  .welcome-page { --welcome-card-padding: 19px; }
+  .welcome-content { padding-left: 16px; padding-right: 16px; }
+  .welcome-starcore { padding-right: 19px; }
+  .welcome-starcore-visual { width: 160px; height: 160px; }
+  .welcome-starcore-action { font-size: 11px; }
+  .welcome-card-description { letter-spacing: .04em; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .welcome-meteor-field, .welcome-starcore-glow, .welcome-starcore-aura, .welcome-starcore-orbit, .welcome-bottom-fog { display: none; }
+  .welcome-motion { animation: none; }
+  .welcome-starcore, .welcome-portal { transition: none; }
+  .welcome-starcore::before, .welcome-portal::before, .welcome-arrow svg { transition: none; }
+  .welcome-starcore:hover .welcome-arrow svg, .welcome-portal:hover .welcome-arrow svg, .welcome-starcore:is(:active, [data-pressed="true"]) .welcome-arrow svg, .welcome-portal:is(:active, [data-pressed="true"]) .welcome-arrow svg { transform: none; }
+  .welcome-starcore:hover, .welcome-portal:hover, .welcome-starcore:is(:active, [data-pressed="true"]), .welcome-portal:is(:active, [data-pressed="true"]) { transform: none; }
+}
+
+/* Artwork is selected by the explicit theme; cards keep their existing material. */
+.welcome-appearance-entry { position:absolute;z-index:3;top:max(14px,env(safe-area-inset-top));right:clamp(16px,4vw,40px);display:inline-flex;align-items:center;gap:7px;min-height:40px;padding:7px 12px;border:1px solid #fff9;border-radius:99px;background:#faf6fbd9;color:#685771;box-shadow:0 4px 16px #75627e12;font:12px/1.5 AevoraUISans,system-ui,sans-serif;cursor:pointer;touch-action:manipulation; }
+.welcome-appearance-entry svg { width:18px;height:18px; }
+.welcome-appearance-entry:focus-visible { outline:2px solid #827193;outline-offset:4px; }
+.welcome-construction { background:var(--ui-panel);color:var(--ui-ink);border-color:var(--ui-edge);box-shadow:var(--ui-shadow);color-scheme:var(--ui-scheme);font-family:AevoraUISans,system-ui,sans-serif; }
+.welcome-construction::backdrop { background:var(--ui-backdrop);backdrop-filter:none; }
+.welcome-construction h2 { font-family:var(--ui-serif); }
+.welcome-construction-star { color:var(--ui-gold); }
+.welcome-construction p { color:var(--ui-muted); }
+.welcome-construction button { background:var(--ui-primary);color:var(--ui-primary-ink);border-color:transparent;border-radius:99px;min-height:44px; }
+
+:root[data-aevora-theme='dark'] .welcome-page {
+  background-color:#1b1d30;
+  background-image:url('/welcome/welcome-background-dark.webp');
+  color-scheme:dark;
+}

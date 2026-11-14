@@ -10,7 +10,7 @@ from ..schemas import (
     DailyConversationCreate, DailyConversationSettingsUpdate,
     DailyDistillationRun,
     DailyDomainCreate, DailyDomainUpdate,
-    DailyPersonaCreate, DailyPersonaUpdate,
+    DailyPersonaCreate, DailyPersonaUpdate, DailyHomeCardBind,
     DailyReflectionReviewCreate,
     DailyCoreMemoryCreate, DailyCoreMemoryMerge, DailyCoreMemoryRevision, DailyCoreMemoryT3Links,
     DailySelfAwarenessCreate, DailySelfAwarenessMerge, DailySelfAwarenessRevision,
@@ -21,6 +21,7 @@ from ..schemas import (
     DailyToolPackageCreate, DailyToolPackagePreferenceUpdate, DailyToolPackageUpdate,
 )
 from ..services import daily as daily_svc
+from ..services import daily_home
 from ..services import daily_core_memories
 from ..services import daily_domains
 from ..services import daily_materials
@@ -186,6 +187,16 @@ def decide_tool_approval(
         return daily_tool_approvals.describe(row)
     finally:
         conn.close()
+
+
+@router.get("/home-cards")
+def list_home_cards(settings: Settings = Depends(settings_dep)) -> dict:
+    return {"bindings": daily_home.list_bindings(settings)}
+
+
+@router.put("/home-cards/{card_key}")
+def bind_home_card(card_key: str, payload: DailyHomeCardBind, settings: Settings = Depends(settings_dep)) -> dict:
+    return {"bindings": daily_home.bind_persona(settings, card_key, payload.persona_id)}
 
 
 @router.get("/personas")

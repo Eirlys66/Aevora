@@ -5,8 +5,10 @@ import type { ProposalInput, ProposalDraftResult } from "./api";
 import DailyAckDialog from "./components/DailyAckDialog";
 import DailyArea from "./components/DailyArea";
 import DailyPersonaHome from "./components/DailyPersonaHome";
+import DailyHomeAlbum from "./components/DailyHomeAlbum";
 import DrafterSettings from "./components/DrafterSettings";
 import AccessGate from "./components/AccessGate";
+import WelcomePage from "./components/WelcomePage";
 import ProjectColumn from "./components/ProjectColumn";
 import TaskColumn from "./components/TaskColumn";
 import TaskWorkbench from "./components/TaskWorkbench";
@@ -32,18 +34,27 @@ interface PendingAck {
 }
 
 type AppRoute =
+  | { page: "home" }
   | { page: "daily-home" }
-  | { page: "daily-persona"; personaId: string }
+  | { page: "daily-album" }
+  | { page: "daily-persona"; personaId: string; conversationId?: string; messageId?: string }
   | { page: "workspace" };
 
 function readRoute(): AppRoute {
-  const route = window.location.hash.replace(/^#/, "");
+  const [route, query = ""] = window.location.hash.replace(/^#/, "").split("?");
+  if (route === "/daily" || route === "/daily/") return { page: "daily-home" };
   if (route === "/workspace") return { page: "workspace" };
+  if (route === "/daily/album") return { page: "daily-album" };
   if (route.startsWith("/daily/")) {
-    const personaId = decodeURIComponent(route.slice("/daily/".length));
-    if (personaId) return { page: "daily-persona", personaId };
+    try {
+      const personaId = decodeURIComponent(route.slice("/daily/".length));
+      const params = new URLSearchParams(query);
+      if (personaId) return { page: "daily-persona", personaId, conversationId: params.get("conversation") || undefined, messageId: params.get("message") || undefined };
+    } catch {
+      return { page: "daily-home" };
+    }
   }
-  return { page: "daily-home" };
+  return { page: "home" };
 }
 
 function navigate(path: string) {
@@ -65,7 +76,7 @@ function WorkspaceApp() {
   const [busy, setBusy] = useState(false);
   const [pendingAck, setPendingAck] = useState<PendingAck | null>(null);
   const [route, setRoute] = useState<AppRoute>(readRoute);
-  const area = route.page === "workspace" ? "workspace" : "daily";
+  const area = route.page === "home" ? "home" : route.page === "workspace" ? "workspace" : "daily";
   // 起草模型配置：入口放顶栏（工作区），因为它不属于某个任务/项目。
   const [showDrafterSettings, setShowDrafterSettings] = useState(false);
 
@@ -104,6 +115,7 @@ function WorkspaceApp() {
   }, []);
 
   useEffect(() => {
+    if (route.page !== "workspace") return;
     void loadProjects();
     api
       .getMeta()
@@ -111,7 +123,7 @@ function WorkspaceApp() {
       .catch(() => {
         /* 元信息缺失不阻塞主流程 */
       });
-  }, [loadProjects]);
+  }, [loadProjects, route.page]);
 
   useEffect(() => {
     refreshRef.current = () => {
@@ -121,7 +133,7 @@ function WorkspaceApp() {
 
   // ── SSE：只做"有新事件"通知，权威数据仍靠 REST 查询 ──────
   useEffect(() => {
-    if (!activeTaskId) return;
+    if (!activeTaskId || route.page !== "workspace") return;
     const controller = new AbortController();
     let timer: number | null = null;
     let cursor = 0;
@@ -152,7 +164,7 @@ function WorkspaceApp() {
       controller.abort();
       if (timer !== null) window.clearTimeout(timer);
     };
-  }, [activeTaskId]);
+  }, [activeTaskId, route.page]);
 
   // ── 选择 ────────────────────────────────────────────────
   const selectProject = useCallback(async (project: Project) => {
@@ -389,9 +401,10 @@ function WorkspaceApp() {
 
   return (
     <div className="app">
-      <header className="topbar">
-        <span className="brand">Aevora</span>
+      {(route.page === "workspace" || route.page === "daily-persona") && <header className="topbar">
+        <a className="brand brand-home" href="#/home" aria-label="Aevora 首页">Aevora</a>
         <nav className="area-nav" aria-label="区域">
+          <button onClick={() => navigate("/home")}>首页</button>
           <button className={area === "daily" ? "active" : ""} onClick={() => navigate("/daily")}>日常区</button>
           <button className={area === "workspace" ? "active" : ""} onClick={() => navigate("/workspace")}>工作区</button>
         </nav>
@@ -411,14 +424,17 @@ function WorkspaceApp() {
             </button>
           </>
         )}
-      </header>
+      </header>}
 
-      {route.page === "daily-home" ? <DailyPersonaHome
-        onError={setError}
+      {route.page === "home" ? <WelcomePage /> : route.page === "daily-home" ? <DailyPersonaHome
         onOpenPersona={(personaId) => navigate(`/daily/${encodeURIComponent(personaId)}`)}
+      /> : route.page === "daily-album" ? <DailyHomeAlbum
+        onOpenMessage={(personaId, conversationId, messageId) => navigate(`/daily/${encodeURIComponent(personaId)}?${new URLSearchParams({ conversation: conversationId, message: messageId })}`)}
       /> : route.page === "daily-persona" ? <DailyArea
-        key={route.personaId}
+        key={`${route.personaId}:${route.conversationId ?? ""}:${route.messageId ?? ""}`}
         personaId={route.personaId}
+        initialConversationId={route.conversationId}
+        initialMessageId={route.messageId}
         onBack={() => navigate("/daily")}
         onError={setError}
       /> : <div className={`cols view-${view}`}>
@@ -491,11 +507,11 @@ function WorkspaceApp() {
         </div>
       )}
 
-      {showDrafterSettings && (
+      {route.page === "workspace" && showDrafterSettings && (
         <DrafterSettings onClose={() => setShowDrafterSettings(false)} />
       )}
 
-      {pendingAck && (
+      {route.page === "workspace" && pendingAck && (
         <DailyAckDialog
           prompt={pendingAck.prompt}
           preview={pendingAck.content}
