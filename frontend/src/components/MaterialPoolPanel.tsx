@@ -103,8 +103,7 @@ export default function MaterialPoolPanel({ personaId, onError }: Props) {
   return (
     <div className="daily-form daily-material-pool">
       <p className="daily-muted">
-        这里是「材料判定试验」的只读视图：T1 发布后登记进来，由判定模型挑出相关段落并指定归属。
-        现在还没有到期释放、没有覆盖检查、也没有摘要产出。
+        这里展示批次记忆发布后的材料与归属判定。下方记录可继续查看记忆版本、主题摘要和处理结果；没有被处理的材料会保留真实状态。
       </p>
 
       <section className={`daily-material-judge ${judge.configured ? "" : "is-paused"}`}>

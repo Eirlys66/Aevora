@@ -102,7 +102,7 @@ export default function TopicDigestPanel({ personaId, onError }: Props) {
       <p className="daily-muted">
         这里是「新主题摘要创建与候选到期」的只读视图：候选按轮次攒材料，够阈值才送综合；
         {overview.candidate_ttl_days} 天到期后，没建摘要的候选会释放这一轮的材料，
-        T1 与判定都会留着。本步不做已有摘要的更新，也不做召回。
+        T1 与判定都会留着。已有摘要的更新过程和历史版本，可从下方主题记录继续查看。
       </p>
 
       <section className={`daily-material-judge ${digest.configured ? "" : "is-paused"}`}>

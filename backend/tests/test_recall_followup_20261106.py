@@ -92,7 +92,7 @@ def test_rerank_sees_position_and_neighbours(monkeypatch):
     assert pool[1]["context_before"] == "成都旅行改期。"
 
 
-def test_rerank_payload_carries_paragraph_no(monkeypatch):
+def test_rerank_payload_carries_paragraph_no(client, settings, monkeypatch):
     seen: dict = {}
 
     def fake(profile, messages, tools=None):
@@ -102,7 +102,7 @@ def test_rerank_payload_carries_paragraph_no(monkeypatch):
 
     monkeypatch.setattr(drk, "_rerank_profile",
                         lambda settings: ({"model": "fake"}, "reranker"))
-    asyncio.run(drk.rerank(fake, SimpleNamespace(), "消息",
+    asyncio.run(drk.rerank(fake, settings, "消息",
                            [_cand("m1", 2, "最后我还是取消了。")]))
     assert seen["payload"]["candidates"][0]["paragraph_no"] == 2
 

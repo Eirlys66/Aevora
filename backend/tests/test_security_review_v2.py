@@ -147,9 +147,13 @@ def test_login_discovery_and_preflight_do_not_expose_application_data(client):
 
 
 @pytest.mark.parametrize('url',['/api/access','/api/meta','/api/projects','/api'])
-def test_no_token_configuration_fails_closed_even_for_loopback(client,settings,monkeypatch,url):
+def test_no_token_configuration_fails_closed_even_for_loopback(client,settings,monkeypatch,url,tmp_path):
     import app.main as main
-    monkeypatch.setattr(main,'get_settings',lambda:replace(settings,api_token=''))
+    # A second app must not take ownership of the active client's database.
+    local=replace(settings,root=tmp_path,db_path=tmp_path/'data/aevora.db',
+        projects_dir=tmp_path/'projects',artifacts_dir=tmp_path/'artifacts',
+        daily_media_dir=tmp_path/'media',api_token='')
+    monkeypatch.setattr(main,'get_settings',lambda:local)
     with TestClient(main.create_app()) as local:
         assert local.get(url).status_code==503
 

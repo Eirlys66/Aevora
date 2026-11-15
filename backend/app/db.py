@@ -83,7 +83,10 @@ SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 # ``scripts/upgrade_v119.py``。
 # v120：作业逐次领取 lease_token 与租约到期索引；显式升级见 scripts/upgrade_v120.py。
 # v121：stdio runtime_manifest 只保存 env_ref/env_keys；显式迁移见 upgrade_v121.py。
-SCHEMA_VERSION = "121"
+# v122：日常聊天专用流快照／事件；显式升级见 scripts/upgrade_v122.py。
+# v123：全局记忆提示词的当前版与上一版；显式升级见 scripts/upgrade_v123.py。
+# v124: owner notification inbox; explicit v123 -> v124 migration, no historical reply backfill.
+SCHEMA_VERSION = "124"
 
 BUSY_TIMEOUT_MS = 5000
 
@@ -131,7 +134,7 @@ def tx(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
 
 
 def _reject_old_database(conn: sqlite3.Connection) -> None:
-    """识别并拒绝旧版数据库，给出可操作的说明。"""
+    """识别并拒绝版本不匹配的数据库，按"库旧"与"库新"两个方向给不同指引。"""
     tables = {
         str(row["name"]) for row in conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table'"
@@ -145,12 +148,29 @@ def _reject_old_database(conn: sqlite3.Connection) -> None:
                 "拒绝自动初始化。请确认这是 Aevora 的数据库文件。"
             )
         version = str(row["value"])
-        if version != SCHEMA_VERSION:
+        current = str(SCHEMA_VERSION)
+        if version != current:
+            # 版本号是纯数字序列，必须按数值比较：字符串比较会让 "99" > "122"。
+            try:
+                database_is_newer = int(version) > int(current)
+            except ValueError:
+                database_is_newer = False
+            if database_is_newer:
+                # 回退场景：库比程序新。此时照"用旧版本程序打开"的思路走会
+                # 越走越远（old-memory-pipeline-final 停在 schema 22），必须先纠正方向。
+                raise RuntimeError(
+                    f"数据库 schema 是 v{version}，比当前程序支持的 v{current} 更新。"
+                    "这说明代码被回退到了旧版本，而库已经迁移过。"
+                    "请换回与库匹配的新版本代码；如果确实要回退，"
+                    "须先恢复该版本对应的数据库备份再启动，"
+                    "不要用旧程序直接打开已经迁移过的新库。"
+                )
             raise RuntimeError(
-                f"这是旧版 Aevora 数据库（schema v{version}）。"
-                "旧记忆生产链路（两阶段事件整理、暂存/补读、日结、日记、欲望账本等）"
-                "已在当前版本整体移除，旧库结构不再受支持，也不会被静默改写。"
-                "请另用一个空目录/空文件启动新库；旧库请用旧版本程序"
+                f"这是旧版 Aevora 数据库（schema v{version}），当前程序要求 v{current}。"
+                "程序不会静默改写旧库结构：请先按部署文档完成对应迁移再启动。"
+                "若这个库来自 2025 年的旧记忆生产链路（两阶段事件整理、暂存/补读、"
+                "日结、日记、欲望账本等），那条链路已在当前版本整体移除，旧库不再受支持，"
+                "请另用一个空目录/空文件启动新库，旧库改用旧版本程序"
                 "（Git 标签 old-memory-pipeline-final）读取或导出需要保留的数据。"
             )
         return

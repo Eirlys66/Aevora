@@ -73,11 +73,11 @@ def _tool(conn: sqlite3.Connection, tool_id: str, package_id: str,
     return tool_id
 
 
-def test_schema_version_is_121(db):
+def test_schema_version_is_122(db):
     """v119：retain_count 上限 500（阶段三前置修正 v2），两表重建。"""
     row = db.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
-    assert row[0] == "121"
-    assert SCHEMA_VERSION == "121"
+    assert row[0] == "122"
+    assert SCHEMA_VERSION == "122"
 
 
 def test_nine_tool_tables_exist(db):

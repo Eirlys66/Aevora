@@ -1,8 +1,9 @@
+import { useStarcoreCounts } from "../ui/useStarcoreCounts";
 import { useEffect, useRef, useState, type PointerEvent } from "react";
 import "./WelcomePage.css";
 import AppearancePanel from "../ui/AppearancePanel";
 
-type ConstructionArea = "星核（通知页）" | "创作区";
+type ConstructionArea = "创作区";
 
 // Give touch presses immediate feedback without depending on delayed :active.
 function pressCard(event: PointerEvent<HTMLElement>) {
@@ -24,6 +25,7 @@ function Arrow() {
 }
 
 export default function WelcomePage() {
+  const notices = useStarcoreCounts();
   const [construction, setConstruction] = useState<ConstructionArea | null>(null);
   const [appearanceOpen, setAppearanceOpen] = useState(false);
   const [documentHidden, setDocumentHidden] = useState(() => document.hidden);
@@ -66,7 +68,7 @@ export default function WelcomePage() {
           onPointerDownCapture={pressCard} onPointerUpCapture={releaseCards}
           onPointerCancelCapture={releaseCards} onPointerLeave={releaseCards}
           onLostPointerCapture={releaseCards}>
-          <button type="button" className="welcome-starcore" onClick={() => setConstruction("星核（通知页）")}>
+          <a className="welcome-starcore" href="#/starcore">
             <span className="welcome-starcore-visual" aria-hidden="true">
               <img className="welcome-starcore-art" src="/welcome/starcore-overlay.webp" alt="" width="1254" height="1254" />
               <img className="welcome-starcore-glow welcome-motion" src="/welcome/starcore-overlay.webp" alt="" width="1254" height="1254" />
@@ -76,9 +78,9 @@ export default function WelcomePage() {
             <span className="welcome-starcore-copy">
               <span className="welcome-card-title">星核 <span className="welcome-title-star" aria-hidden="true">✦</span></span>
               <span className="welcome-starcore-subtitle">Aevora 系统动态</span>
-              <span className="welcome-starcore-action"><span>听见星光的回响</span><span className="welcome-arrow"><Arrow /></span></span>
+              <span className="welcome-starcore-action"><span>{notices ? `${notices.reply.unread} 条未读回复 · ${notices.action.total} 项待处理` : "听见星光的回响"}</span><span className="welcome-arrow"><Arrow /></span></span>
             </span>
-          </button>
+          </a>
 
           <a className="welcome-portal welcome-portal-daily" href="#/daily">
             <img className="welcome-portal-moon" src="/welcome/moon-cloud-overlay.webp" alt="" width="1254" height="1254" />

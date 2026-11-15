@@ -6,16 +6,28 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "preview": "vite preview --host 127.0.0.1 --port 4173"
+    "preview": "vite preview --host 127.0.0.1 --port 4173",
+    "test:markdown": "node --test tests/markdown.test.mjs",
+    "test:browser:memory": "node tests/browser/check-memory-center.cjs",
+    "test:browser:cache": "node tests/browser/check-chat-cache.cjs",
+    "test:browser:chat-layout": "node tests/browser/check-chat-layout.cjs",
+    "test:browser:stream": "node tests/browser/check-chat-stream.cjs",
+    "test:browser:markdown": "node tests/browser/check-markdown.cjs",
+    "test:browser:prompts": "node tests/browser/check-memory-prompts.cjs",
+    "test:browser:starcore": "node tests/browser/check-starcore.cjs"
   },
   "dependencies": {
     "react": "^18.3.1",
-    "react-dom": "^18.3.1"
+    "react-dom": "^18.3.1",
+    "react-markdown": "10.1.0",
+    "remark-gfm": "4.0.1"
   },
   "devDependencies": {
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
     "@vitejs/plugin-react": "^4.3.4",
+    "esbuild": "0.21.5",
+    "playwright": "1.65.0",
     "typescript": "^5.6.3",
     "vite": "^5.4.11"
   }

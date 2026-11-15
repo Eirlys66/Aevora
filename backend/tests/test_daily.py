@@ -87,6 +87,9 @@ def test_send_turn_archives_user_and_assistant_and_replays_idempotently(
         "daily.turn.started",
         "daily.memory_recall.started",
         "daily.memory_recall.skipped",
+        "daily.recall.snapshot.saved",
+        "daily.recall.snapshot.sent",
+        "daily.model.usage",
         "daily.turn.completed",
     ]
 
@@ -279,8 +282,14 @@ def test_schema_initializer_refuses_any_version_other_than_current(
         )
     finally:
         conn.close()
-    with pytest.raises(RuntimeError, match="旧版 Aevora 数据库"):
+    # 库比程序新是相反方向：说明代码被回退，要说"换回新版本或恢复备份"，
+    # 不能也叫"旧版"，更不能指向 old-memory-pipeline-final（它停在 schema 22，
+    # 照着做只会越降越远）。这里顺带守住数值比较——按字符串比 "99" > "122"，
+    # 上面那半段就会把真正的旧库误判成新库。
+    with pytest.raises(RuntimeError) as newer_database:
         init_db(settings.db_path)
+    assert "比当前程序支持的" in str(newer_database.value)
+    assert "old-memory-pipeline-final" not in str(newer_database.value)
     conn = connect(settings.db_path)
     try:
         version = conn.execute(

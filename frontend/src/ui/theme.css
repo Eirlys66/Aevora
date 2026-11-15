@@ -1,13 +1,13 @@
 @font-face {
   font-family: AevoraUISans;
-  src: url('/ui/sans.ttf') format('truetype');
+  src: url('/ui/sans.ttf?v=ec4a7a1bfd0e') format('truetype');
   font-weight: 400;
   font-display: swap;
 }
 
 @font-face {
   font-family: AevoraUISerif;
-  src: url('/ui/serif.ttf') format('truetype');
+  src: url('/ui/serif.ttf?v=a4a30713e57d') format('truetype');
   font-weight: 400;
   font-display: swap;
 }

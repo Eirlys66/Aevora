@@ -437,6 +437,7 @@ class DailyCoreMemoryT3Links(BaseModel):
 class ModelProfileUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    account_id: str | None = Field(default=None, max_length=100)
     provider: str = "openai_compatible"
     base_url: str = Field(min_length=1, max_length=500)
     model: str = Field(default="", max_length=200)

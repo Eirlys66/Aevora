@@ -7,7 +7,9 @@
 from __future__ import annotations
 
 import logging
+import asyncio
 import hmac
+import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -156,17 +158,28 @@ def create_app() -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         init_db(settings.db_path)
-        recovered = recover_pending(settings)
-        if recovered:
-            log.warning("日常区恢复了 %s 个中断请求", recovered)
-        recovered_core = recover_core_memory_pending(settings)
-        if recovered_core:
-            log.warning("日常区恢复了 %s 个 T4 核心记忆版本", len(recovered_core))
-        from .services import daily_executor as _executor
-        if _executor.enabled(settings):
-            _executor.ensure_builtin_registration(settings)
-        log.info("Aevora API 就绪：db=%s", settings.db_path)
-        yield
+        from .services import daily_chat_stream
+        daily_chat_stream.startup(settings)  # acquire single-process ownership BEFORE recovery
+        try:
+            daily_chat_stream.recover_streams(settings)
+            recovered = recover_pending(settings)
+            if recovered:
+                log.warning("日常区恢复了 %s 个中断请求", recovered)
+            recovered_core = recover_core_memory_pending(settings)
+            if recovered_core:
+                log.warning("日常区恢复了 %s 个 T4 核心记忆版本", len(recovered_core))
+            from .services import daily_executor as _executor
+            if _executor.enabled(settings):
+                _executor.ensure_builtin_registration(settings)
+            from .services.notifications import reconcile as reconcile_notifications
+            try:
+                await asyncio.to_thread(reconcile_notifications, settings)
+            except Exception:
+                log.warning("星核通知补查未完成，后台稍后继续；原有功能保持可用", exc_info=True)
+            log.info("Aevora API 就绪：db=%s", settings.db_path)
+            yield
+        finally:
+            await asyncio.to_thread(daily_chat_stream.shutdown, settings)
 
     app = FastAPI(
         title="Aevora API",
@@ -202,6 +215,11 @@ def create_app() -> FastAPI:
         # Public login discovery contains no application data. CORS preflight
         # remains public so a browser can send its authenticated request.
         if request.url.path == "/api/access" and request.method == "GET":
+            return await call_next(request)
+        # Only these two bounded native handoff endpoints use a per-attempt
+        # capability. They do not grant general API access or expose credentials.
+        native = re.fullmatch(r"/api/daily/chatgpt/native/[a-f0-9]{32}/(status|complete)", request.url.path)
+        if native and ((native[1] == "status" and request.method == "GET") or (native[1] == "complete" and request.method == "POST")):
             return await call_next(request)
         if request.method == "OPTIONS":
             return await call_next(request)

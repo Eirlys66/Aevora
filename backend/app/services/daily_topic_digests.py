@@ -25,6 +25,8 @@
 
 from __future__ import annotations
 
+from . import memory_prompts
+
 from ..clock import iso_utc
 
 from . import token_count
@@ -284,29 +286,13 @@ def _digest_of(snapshot: dict[str, Any]) -> str:
 # ─────────────────────────────────────────────────────────────
 # 组装与解析
 # ─────────────────────────────────────────────────────────────
-_DIGEST_SYSTEM = (
-    "你在给一个长期主题写第一份摘要。给你这个主题下已经确认归属的若干份记忆材料，"
-    "每份材料带 material_id，正文按段落编号。\n"
-    "规则：\n"
-    "1. 只依据给定材料里的内容，**不得引入材料之外的任何事实**；材料没说的不要补。\n"
-    "2. 更正优先：材料里后出现的更正覆盖先前的说法；写清「原先是什么、后来改成什么」，"
-    "不要把两个版本含混成一句。\n"
-    "3. 分清已做 / 只是建议或计划 / 仅讨论过；不要把这些写成同一件事。\n"
-    "4. 摘要写成对这个主题的长期说明，不要按材料逐篇复述，不要写成待办清单。\n"
-    "5. 必须给出引用：哪些材料的哪些段落支撑了摘要。引用只能是「本次判定归入本主题」"
-    "的段落编号；材料没引用到的部分不要假装用过。\n"
-    "6. 如果材料还不足以形成一份值得留下的摘要，就 DECLINE，并给一句具体原因"
-    "（是重复、太碎、还是缺少关键信息）。不要为了有产出而硬写。\n"
-    "7. 只输出一个 JSON 对象，不要输出解释、代码块围栏或多余文字。\n"
-    '格式：{"decision":"CREATE","title":"...","body":"...",'
-    '"cited":[{"material_id":"...","paragraphs":[1,2]}],"reason":"..."}\n'
-    '或：{"decision":"DECLINE","reason":"..."}'
-)
+_DIGEST_SYSTEM = memory_prompts.builtin('topic_create').render()
 
 
 def _assemble(
     topic: dict[str, Any], members: list[dict[str, Any]],
     paragraphs_by_material: dict[str, list[str]], address: str | None,
+    *, system_prompt: str | None = None,
 ) -> list[dict[str, Any]]:
     lines = [f"主题：{topic['name']}"]
     if address:
@@ -323,7 +309,7 @@ def _assemble(
         lines.append("")
     lines.append("只输出 JSON。")
     return [
-        {"role": "system", "content": _DIGEST_SYSTEM},
+        {"role": "system", "content": _DIGEST_SYSTEM if system_prompt is None else system_prompt},
         {"role": "user", "content": "\n".join(lines)},
     ]
 
@@ -602,7 +588,8 @@ def run_synthesis(
         _mark_blocked(settings, topic, f"材料不可读：{exc}", _now(now))
         return {"status": "aborted", "reason": "material_unreadable"}
 
-    messages = _assemble(topic, members, paragraphs_by_material, _address(settings))
+    messages = _assemble(topic, members, paragraphs_by_material, _address(settings),
+                         system_prompt=memory_prompts.load(settings, "topic_create").render())
     input_chars = _assembled_chars(messages)
     if input_chars > capacity:
         # 装不下就不送。**不做"只送一部分成员"**：那会让主题带着半份材料转正，

@@ -15,6 +15,8 @@
 
 from __future__ import annotations
 
+from . import memory_prompts
+
 from . import token_count
 
 from ..model_profiles import character_capacity
@@ -39,36 +41,9 @@ log = logging.getLogger(__name__)
 ROLE = "memory_processing"
 PROMPT_VERSION = "cognition-review-v3"
 
-_SYSTEM_PROMPT = """你是记忆整理器。用户在长期对话里沉淀了一批「认知条目」（T3），现在需要你判断每一条该怎么处理。
+_SYSTEM_PROMPT = memory_prompts.builtin('cognition_plan').render()
 
-可选动作（每条只能选一个）：
-- merge：这些条目讲的是同一件事，合并成一条新条目。可以两条，也可以三四条一起合并。
-  用 "target_t3_ids" 列出要并到一起的其他条目（不写这一条自己），组内所有成员都写一遍最清楚；
-  被指向的条目即使没写，也会自动纳入同一组。合并组内的条目不要再声明 promote/sink/link。
-- link：两条有关联但各自独立，建立连线，不产生新条目。
-- promote：这条已经足够稳定、重要，升格为「核心认知」（T4）。
-- keep：保留不动。
-- sink：已经过时或不再重要，沉淀下去。
-
-规则：
-- 宁可 keep，不要为了动而动；只有确实更好时才合并或升格。
-- 每条都要在 decisions 里出现，不要遗漏。
-- 只输出 JSON，不要任何解释文字。
-
-输出格式：
-{"decisions":[{"t3_id":"...","action":"keep","reason":"不超过40字"}]}
-选 merge 时额外带 "target_t3_ids":["...","..."]；选 link 时带 "target_t3_id":"..."。
-对象必须是列表里存在的另一条。"""
-
-_FILL_PROMPT = """把下面这些认知条目整理成一条新的认知条目（{kind}）。
-
-要求：
-- title 不超过 30 字，说清这一条讲的是什么；不要和任何一条来源的标题完全相同，
-  合并后的范围比单条更宽，标题要能体现这一点。
-- 升格为 T4 时 body 必须使用当前 AI 自我的第一人称（我 / I），不可用旁观者口吻。
-- body 写成一段自洽的叙述，600 字以内；合并时保留各方真正有信息量的部分，不要简单拼接。
-- 不要出现"条目 A""以上""综上所述"这类整理痕迹，不要复述来源编号。
-- 只输出 JSON：{{"title":"...","body":"..."}}"""
+_FILL_PROMPT = memory_prompts.builtin('cognition_body').render()
 
 _JSON_FENCE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.S)
 _MIN_BODY_CHARS = 200
@@ -187,12 +162,12 @@ def _fit_entries(entries: list[dict[str, Any]], profile: dict[str, Any]) -> list
     ceiling = character_capacity(profile) - _PROMPT_RESERVE_CHARS
     if ceiling <= 0:
         return entries
-    if len(_SYSTEM_PROMPT) + len(_entry_lines(entries)) + 400 <= ceiling:
+    if len(memory_prompts.current("cognition_plan")) + len(_entry_lines(entries)) + 400 <= ceiling:
         return entries
-    overhead = len(_SYSTEM_PROMPT) + 400 + sum(len(entry["title"]) + 60 for entry in entries)
+    overhead = len(memory_prompts.current("cognition_plan")) + 400 + sum(len(entry["title"]) + 60 for entry in entries)
     share = max((ceiling - overhead) // max(len(entries), 1), _MIN_BODY_CHARS)
     fitted = [{**entry, "body": entry["body"][:share]} for entry in entries]
-    if len(_SYSTEM_PROMPT) + len(_entry_lines(fitted)) + 400 > ceiling:
+    if len(memory_prompts.current("cognition_plan")) + len(_entry_lines(fitted)) + 400 > ceiling:
         raise ServiceUnavailable(
             f"本批 {len(entries)} 条压到 {share} 字正文仍超模型输入上限，"
             f"批次作废；调小 AEVORA_COGNITION_BATCH_CHARS 后重跑"
@@ -204,11 +179,16 @@ def _fit_entries(entries: list[dict[str, Any]], profile: dict[str, Any]) -> list
 
 
 def _fill_content(profile: dict[str, Any], kind: str,
-                  entries: list[dict[str, Any]]) -> dict[str, str]:
+                  entries: list[dict[str, Any]], *, settings: Settings | None = None) -> dict[str, str]:
     messages = [
-        {"role": "system", "content": _FILL_PROMPT.format(kind=kind)},
+        {"role": "system", "content": (memory_prompts.load(settings, "cognition_body") if settings is not None
+                                       else memory_prompts.builtin("cognition_body")).render(kind=kind)},
         {"role": "user", "content": _entry_lines(entries)},
     ]
+    ceiling = character_capacity(profile) - _PROMPT_RESERVE_CHARS
+    if ceiling > 0 and sum(len(str(m["content"])) for m in messages) > ceiling:
+        raise ServiceUnavailable("认知正文生成的提示词与材料超过模型容量；请缩短整理要求或调整容量")
+    memory_prompts.check_capacity(profile, messages)
     value = _extract_json(_request(profile, messages))
     title = str(value.get("title") or "").strip()
     body = str(value.get("body") or "").strip()
@@ -300,6 +280,7 @@ def _normalize_merges(decisions: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return kept + completed
 
 
+@memory_prompts.scoped("cognition_plan")
 def plan_batch(settings: Settings, run_id: str, token: str) -> dict[str, Any]:
     """规划一批：一次动作表调用 + 每个合并/升格补一次正文。"""
     profile = get_chat_profile(settings, ROLE)
@@ -308,9 +289,10 @@ def plan_batch(settings: Settings, run_id: str, token: str) -> dict[str, Any]:
         raise InvalidRequest("本批没有可整理的条目")
     fitted = _fit_entries(entries, profile)
     messages = [
-        {"role": "system", "content": _SYSTEM_PROMPT},
+        {"role": "system", "content": memory_prompts.current("cognition_plan")},
         {"role": "user", "content": _entry_lines(fitted)},
     ]
+    memory_prompts.check_capacity(profile, messages)
     value = _extract_json(_request(profile, messages))
     raw = value.get("decisions")
     if not isinstance(raw, list) or not raw:
@@ -361,12 +343,12 @@ def plan_batch(settings: Settings, run_id: str, token: str) -> dict[str, Any]:
         if missing:
             raise ServiceUnavailable(f"合并引用了不在本批的条目：{','.join(missing)}")
         contents[review._merge_key(group)] = _fill_content(
-            profile, "合并", [by_id[member] for member in group],
+            profile, "合并", [by_id[member] for member in group], settings=settings,
         )
     for decision in decisions:
         if decision["action"] == "promote":
             contents[f"promote:{decision['t3_id']}"] = _fill_content(
-                profile, "升格", [by_id[decision["t3_id"]]],
+                profile, "升格", [by_id[decision["t3_id"]]], settings=settings,
             )
 
     recorded = review.record_plan(settings, run_id, token, decisions)

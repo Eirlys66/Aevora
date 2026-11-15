@@ -13,6 +13,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from .config import Settings
+from . import chatgpt_connections, chatgpt_auth
 from .errors import InvalidRequest, UpstreamFailure
 
 log = logging.getLogger(__name__)
@@ -61,6 +62,9 @@ def validate_token_limits(profile: dict[str, Any], *, retain: bool = True) -> tu
 
 def fetch_provider_window(profile: dict[str, Any]) -> int:
     """只读模型元数据；不记录请求头或上游响应正文。"""
+    if profile.get("provider") == chatgpt_connections.PROVIDER:
+        # Account model catalog does not promise context-window metadata.
+        raise InvalidRequest("请填写已核实的模型上下文窗口，或使用输入硬墙兜底")
     base = str(profile.get("base_url") or "").rstrip("/")
     if base.endswith("/chat/completions"):
         base = base[:-len("/chat/completions")]
@@ -145,7 +149,7 @@ def _path(settings: Settings) -> Path:
     return settings.db_path.parent / "model_profiles.json"
 
 
-def _read(settings: Settings) -> dict[str, dict[str, Any]]:
+def _read_api(settings: Settings) -> dict[str, dict[str, Any]]:
     path = _path(settings)
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
@@ -156,8 +160,18 @@ def _read(settings: Settings) -> dict[str, dict[str, Any]]:
     return value if isinstance(value, dict) else {}
 
 
+def _read(settings: Settings) -> dict[str, dict[str, Any]]:
+    values = _read_api(settings)
+    for role, profile in chatgpt_connections.read(settings).items():
+        if role in chatgpt_connections.CHAT_ROLES and profile.get("active"):
+            values[role] = profile
+    return values
+
+
 def list_profiles(settings: Settings) -> list[dict[str, Any]]:
     stored = _read(settings)
+    api_profiles = _read_api(settings)
+    subscription_profiles = chatgpt_connections.read(settings)
     result = []
     for role, title in ROLE_TITLES.items():
         profile = stored.get(role, {})
@@ -167,7 +181,13 @@ def list_profiles(settings: Settings) -> list[dict[str, Any]]:
             "provider": profile.get("provider", "openai_compatible"),
             "base_url": profile.get("base_url", ""),
             "model": profile.get("model", ""),
-            "credential_configured": bool(profile.get("api_key")),
+            "credential_configured": bool(profile.get("account_id")) if profile.get("provider") == chatgpt_connections.PROVIDER else bool(profile.get("api_key")),
+            "account_id": profile.get("account_id"),
+            "connections": {
+                "openai_compatible": {**chatgpt_connections.safe_choice(api_profiles.get(role, {})),
+                                      "credential_configured": bool(api_profiles.get(role, {}).get("api_key"))},
+                "chatgpt_subscription": chatgpt_connections.safe_choice(subscription_profiles.get(role, {})),
+            } if role in chatgpt_connections.CHAT_ROLES else None,
             "enabled": bool(profile.get("model") and profile.get("base_url")),
             "used_in_daily_chat": role in {
                 "assistant_primary", "memory_processing", "material_judge",
@@ -208,6 +228,8 @@ def save_profile(settings: Settings, role: str, payload: dict[str, Any]) -> dict
     if role not in ROLE_TITLES:
         raise InvalidRequest("未知模型角色")
     provider = str(payload.get("provider") or "openai_compatible").strip()
+    if provider == chatgpt_connections.PROVIDER:
+        return chatgpt_connections.save(settings, role, payload)
     if provider != "openai_compatible":
         raise InvalidRequest("当前聊天适配器仅支持 OpenAI 兼容接口")
     base_url = str(payload.get("base_url") or "").strip().rstrip("/")
@@ -224,7 +246,7 @@ def save_profile(settings: Settings, role: str, payload: dict[str, Any]) -> dict
     if len(model) > 200:
         raise InvalidRequest("model 长度不得超过 200")
 
-    all_profiles = _read(settings)
+    all_profiles = _read_api(settings)
     old = all_profiles.get(role, {})
     api_key = str(payload.get("api_key") or "").strip() or str(old.get("api_key") or "")
     if payload.get("clear_credential") is True:
@@ -276,6 +298,7 @@ def save_profile(settings: Settings, role: str, payload: dict[str, Any]) -> dict
     entry["window_source"] = window_source
     all_profiles[role] = entry
     _write_private(_path(settings), all_profiles)
+    chatgpt_connections.deactivate(settings, role)
     result = next(item for item in list_profiles(settings) if item["role"] == role)
     if wall_notice is not None:
         result["window_notice"] = wall_notice["message"]
@@ -287,6 +310,8 @@ def list_available_models(settings: Settings, role: str) -> list[str]:
     if role not in ROLE_TITLES:
         raise InvalidRequest("未知模型角色")
     profile = _read(settings).get(role, {})
+    if profile.get("provider") == chatgpt_connections.PROVIDER:
+        return [item["id"] for item in chatgpt_auth.list_models(chatgpt_connections.root(settings), profile["account_id"])]
     base_url = str(profile.get("base_url") or "").strip().rstrip("/")
     if not base_url:
         raise InvalidRequest("请先保存接口地址")
@@ -371,6 +396,9 @@ def get_chat_profile(settings: Settings, role: str = "assistant_primary") -> dic
         title = ROLE_TITLES.get(role, role)
         raise InvalidRequest(f"{title}尚未配置", detail={"role": role})
     result: dict[str, Any] = {key: str(profile.get(key) or "") for key in ("base_url", "model", "api_key")}
+    if profile.get("provider") == chatgpt_connections.PROVIDER:
+        result.update(provider=chatgpt_connections.PROVIDER, account_id=profile["account_id"],
+                      _chatgpt_root=str(chatgpt_connections.root(settings)))
     result["max_input_tokens"], result["hard_input_tokens"] = validate_token_limits(profile, retain=role in {"assistant_primary", "assistant_secondary"})
     # 可选阈值随档案透传（目前仅 reranker 消费）：换模型时阈值一起换，
     # 不让旧模型的校准分数套在新模型头上。缺配/无效则不出现该键。

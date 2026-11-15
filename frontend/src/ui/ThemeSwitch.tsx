@@ -10,6 +10,7 @@ function mountSwitch(button: HTMLButtonElement, initial: AevoraTheme, onChange: 
   const mix = (a: number, b: number, p: number) => a + (b - a) * p;
   const color = (a: number[], b: number[], p: number) => `rgb(${a.map((v, i) => Math.round(mix(v, b[i], p))).join(",")})`;
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+  const reduceMotion = () => reduced.matches || button.closest('[data-motion="reduce"]') !== null;
   const moon: { x: number; y: number }[] = [], sun: { x: number; y: number }[] = [];
   for (let y = 23; y <= 77; y += 4.6) for (let x = 23; x <= 77; x += 4.6) {
     if (Math.hypot(x - 49, y - 51) < 27 && Math.hypot(x - 61, y - 41) > 25) moon.push({ x, y });
@@ -36,7 +37,7 @@ function mountSwitch(button: HTMLButtonElement, initial: AevoraTheme, onChange: 
   let pointer: { id: number; x: number; start: number; moved: boolean } | null = null;
   function paint(p: number, dragging = false, direction = 1) {
     progress = clamp(p);
-    const scatter = reduced.matches ? 0 : Math.sin(Math.PI * progress);
+    const scatter = reduceMotion() ? 0 : Math.sin(Math.PI * progress);
     button.style.setProperty("--p", progress.toFixed(5));
     if (progress === 0) button.style.removeProperty("--edge-boost");
     else button.style.setProperty("--edge-boost", `brightness(${1 + progress})`);
@@ -61,7 +62,7 @@ function mountSwitch(button: HTMLButtonElement, initial: AevoraTheme, onChange: 
     cancelAnimationFrame(frame);
     const start = progress, delta = value - start;
     if (commit) { committed = value; onChange(value ? "light" : "dark"); }
-    if (reduced.matches || document.hidden || Math.abs(delta) < .001) { paint(value); return; }
+    if (reduceMotion() || document.hidden || Math.abs(delta) < .001) { paint(value); return; }
     const began = performance.now();
     const tick = (now: number) => {
       const t = clamp((now - began) / 420);

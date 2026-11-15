@@ -9,6 +9,7 @@ import DailyHomeAlbum from "./components/DailyHomeAlbum";
 import DrafterSettings from "./components/DrafterSettings";
 import AccessGate from "./components/AccessGate";
 import WelcomePage from "./components/WelcomePage";
+import Starcore from "./components/Starcore";
 import ProjectColumn from "./components/ProjectColumn";
 import TaskColumn from "./components/TaskColumn";
 import TaskWorkbench from "./components/TaskWorkbench";
@@ -35,21 +36,23 @@ interface PendingAck {
 
 type AppRoute =
   | { page: "home" }
+  | { page: "starcore" }
   | { page: "daily-home" }
   | { page: "daily-album" }
-  | { page: "daily-persona"; personaId: string; conversationId?: string; messageId?: string }
+  | { page: "daily-persona"; personaId: string; conversationId?: string; messageId?: string; panel?: "models"|"memoryCenter"; memoryKind?: "batch"|"topic"|"material"; item?:string; settings?:"memory" }
   | { page: "workspace" };
 
 function readRoute(): AppRoute {
   const [route, query = ""] = window.location.hash.replace(/^#/, "").split("?");
   if (route === "/daily" || route === "/daily/") return { page: "daily-home" };
+  if (route === "/starcore") return { page: "starcore" };
   if (route === "/workspace") return { page: "workspace" };
   if (route === "/daily/album") return { page: "daily-album" };
   if (route.startsWith("/daily/")) {
     try {
       const personaId = decodeURIComponent(route.slice("/daily/".length));
       const params = new URLSearchParams(query);
-      if (personaId) return { page: "daily-persona", personaId, conversationId: params.get("conversation") || undefined, messageId: params.get("message") || undefined };
+      if (personaId) return { page: "daily-persona", personaId, conversationId: params.get("conversation") || undefined, messageId: params.get("message") || undefined, panel: ["models","memoryCenter"].includes(params.get("panel")??"") ? params.get("panel") as "models"|"memoryCenter" : undefined, memoryKind: ["batch","topic","material"].includes(params.get("kind")??"") ? params.get("kind") as "batch"|"topic"|"material" : undefined, item: params.get("item")||undefined, settings: params.get("settings")==="memory"?"memory":undefined };
     } catch {
       return { page: "daily-home" };
     }
@@ -401,7 +404,7 @@ function WorkspaceApp() {
 
   return (
     <div className="app">
-      {(route.page === "workspace" || route.page === "daily-persona") && <header className="topbar">
+      {route.page === "workspace" && <header className="topbar">
         <a className="brand brand-home" href="#/home" aria-label="Aevora 首页">Aevora</a>
         <nav className="area-nav" aria-label="区域">
           <button onClick={() => navigate("/home")}>首页</button>
@@ -426,15 +429,16 @@ function WorkspaceApp() {
         )}
       </header>}
 
-      {route.page === "home" ? <WelcomePage /> : route.page === "daily-home" ? <DailyPersonaHome
+      {route.page === "home" ? <WelcomePage /> : route.page === "starcore" ? <Starcore /> : route.page === "daily-home" ? <DailyPersonaHome
         onOpenPersona={(personaId) => navigate(`/daily/${encodeURIComponent(personaId)}`)}
       /> : route.page === "daily-album" ? <DailyHomeAlbum
         onOpenMessage={(personaId, conversationId, messageId) => navigate(`/daily/${encodeURIComponent(personaId)}?${new URLSearchParams({ conversation: conversationId, message: messageId })}`)}
       /> : route.page === "daily-persona" ? <DailyArea
-        key={`${route.personaId}:${route.conversationId ?? ""}:${route.messageId ?? ""}`}
+        key={`${route.personaId}:${route.conversationId ?? ""}:${route.messageId ?? ""}:${route.panel??""}:${route.item??""}:${route.settings??""}`}
         personaId={route.personaId}
         initialConversationId={route.conversationId}
         initialMessageId={route.messageId}
+        initialPanel={route.panel} initialMemoryKind={route.memoryKind} initialMemoryId={route.item} initialSettings={route.settings}
         onBack={() => navigate("/daily")}
         onError={setError}
       /> : <div className={`cols view-${view}`}>

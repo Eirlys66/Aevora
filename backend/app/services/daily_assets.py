@@ -16,6 +16,8 @@
 
 from __future__ import annotations
 
+from . import memory_prompts
+
 import base64
 import hashlib
 import os
@@ -514,11 +516,7 @@ DESCRIPTION_EXTRACTION_VERSION = "v1"
 #: 描述文本长度上限。描述是给蒸馏与召回用的摘要，不是复述全部细节。
 MAX_DESCRIPTION_CHARS = 600
 
-_DESCRIPTION_PROMPT = (
-    "请用不超过 500 字客观描述这张图片的内容：主体、场景、可见文字（原文照录）、"
-    "与上下文可能有关的关键细节。不要评价、不要推测图片来源、不要输出与图片无关的内容。"
-    "直接输出描述正文，不要任何前后缀。"
-)
+_DESCRIPTION_PROMPT = memory_prompts.builtin('image_description').render()
 
 
 def read_description(settings: Settings, asset: dict[str, Any]) -> str | None:
@@ -600,13 +598,15 @@ def extract_image_description(
         url = load_image_data_uri(settings, asset)
         from ..model_profiles import get_chat_profile  # 局部导入避免环
         profile = get_chat_profile(settings, "assistant_primary")
-        response = request_model(profile, [{
+        messages = [{
             "role": "user",
             "content": [
-                {"type": "text", "text": _DESCRIPTION_PROMPT},
+                {"type": "text", "text": memory_prompts.load(settings, "image_description").render()},
                 {"type": "image_url", "image_url": {"url": url}},
             ],
-        }])
+        }]
+        memory_prompts.check_capacity(profile, messages)
+        response = request_model(profile, messages)
         description = str(response.get("content") or "").strip()
         if not description:
             error_code = "empty_description"

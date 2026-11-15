@@ -26,3 +26,37 @@
   .aevora-model-actions { flex-direction: column; padding-top: 20px; }
   .aevora-model-actions .aevora-button { flex: auto; width: 100%; }
 }
+.aevora-subscription { padding: 22px; border-top: 1px solid var(--ui-line); border-bottom: 1px solid var(--ui-line); background: linear-gradient(120deg,var(--ui-symbol-bg),transparent 85%); }
+.aevora-subscription-heading { display: flex; align-items: center; gap: 13px; }
+.aevora-subscription-heading > span { color: var(--ui-symbol); font: 34px var(--ui-serif); }
+.aevora-subscription-heading h3 { margin: 0; color: var(--ui-ink); font: 21px var(--ui-serif); letter-spacing: .035em; }
+.aevora-subscription-heading p { margin: 6px 0 0; font-size: 12px; color: var(--ui-muted); }
+.aevora-subscription-description,.aevora-subscription details { color: var(--ui-muted); font-size: 12px; line-height: 1.9; }
+.aevora-subscription-empty { padding: 13px 0; color: var(--ui-muted); font-size: 12px; }
+.aevora-subscription-account { display: flex; align-items: center; gap: 12px; padding: 13px 0; border-bottom: 1px solid var(--ui-line-soft); }
+.aevora-subscription-account > div { flex: 1; min-width: 0; }
+.aevora-subscription-account strong { display: block; color: var(--ui-ink); font-size: 13px; font-weight: 500; overflow-wrap: anywhere; }
+.aevora-subscription-account small { display: block; margin-top: 6px; color: var(--ui-muted); font-size: 11px; }
+.aevora-subscription-actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 15px 0; }
+.aevora-subscription-actions a { color: var(--ui-muted); font-size: 11px; text-underline-offset: 4px; }
+.aevora-subscription details summary { cursor: pointer; }
+.aevora-subscription details ol { padding-left: 20px; }
+.aevora-subscription-check { margin-top: 16px; color: var(--ui-muted); font-size: 12px; line-height: 1.8; }
+.aevora-subscription-check small { display: block; margin-top: 6px; font-size: 10px; }
+@media (max-width: 600px) { .aevora-subscription { padding: 18px 10px; } .aevora-subscription-actions { gap: 8px; } }
+.aevora-login-progress,.aevora-login-welcome { margin: 18px 0; padding: 18px; border: 1px solid var(--ui-line); border-radius: 20px; background: linear-gradient(125deg,var(--ui-symbol-bg),transparent 90%); }
+.aevora-login-status { display: flex; align-items: flex-start; gap: 13px; }
+.aevora-login-status > div { min-width: 0; }
+.aevora-login-status strong,.aevora-login-welcome strong { color: var(--ui-ink); font-size: 14px; font-weight: 500; }
+.aevora-login-status p,.aevora-login-welcome p { margin: 7px 0 0; color: var(--ui-muted); font-size: 12px; line-height: 1.9; overflow-wrap: anywhere; }
+.aevora-login-orbit { color: var(--ui-symbol); font: 28px var(--ui-serif); animation: aevora-login-breathe 2.8s ease-in-out infinite; }
+.aevora-login-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; margin: 16px 0 12px; }
+.aevora-login-progress > small,.aevora-login-footnote { color: var(--ui-muted); font-size: 11px; line-height: 1.8; }
+.aevora-login-cancel { padding: 8px; border: 0; background: transparent; color: var(--ui-muted); font: inherit; font-size: 12px; cursor: pointer; }
+.aevora-login-cancel:focus-visible { outline: 2px solid var(--ui-symbol); outline-offset: 2px; border-radius: 8px; }
+.aevora-login-cancel:disabled { opacity: .55; cursor: default; }
+.aevora-login-welcome .aevora-button { margin-top: 13px; }
+.aevora-login-footnote { margin: -4px 0 16px; }
+@keyframes aevora-login-breathe { 50% { opacity: .5; } }
+@media (prefers-reduced-motion: reduce) { .aevora-login-orbit { animation: none; } }
+@media (max-width: 600px) { .aevora-login-progress,.aevora-login-welcome { padding: 15px; } .aevora-login-controls { align-items: stretch; flex-direction: column; } .aevora-subscription-account { flex-wrap: wrap; } .aevora-subscription-account > div { flex-basis: 60%; } }

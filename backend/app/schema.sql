@@ -1961,7 +1961,8 @@ CREATE INDEX IF NOT EXISTS idx_daily_turn_attempts_turn
     ON daily_turn_attempts (turn_id, attempt_no DESC);
 
 -- 回合上下文记录：当时实际提供给模型的内容（不是事件定位）。请求发送前暂存与
--- 已随请求发送由 sent_at 区分（NULL = 暂存未发；"已存库"不证明模型见过）。
+-- 工具过程的 sent_at 在上游 HTTP 成功后确认原样快照出站；NULL = 未确认，
+-- 中断时不据此断言从未发送。背景记录保留既有写入时点；不是模型完成证明。
 -- material_role 由服务端按来源确定，不能由模型声明；它决定蒸馏投影。
 CREATE TABLE IF NOT EXISTS daily_turn_context_items (
     id                TEXT PRIMARY KEY,
@@ -2213,3 +2214,68 @@ CREATE INDEX IF NOT EXISTS idx_daily_tool_approvals_pending
 
 CREATE INDEX IF NOT EXISTS idx_daily_tool_approvals_turn
         ON daily_tool_approvals (turn_id, status);
+
+-- v122: chat presentation is separate from formal messages and memory input.
+CREATE TABLE IF NOT EXISTS daily_chat_streams (
+    attempt_id TEXT PRIMARY KEY REFERENCES daily_turn_attempts(id) ON DELETE RESTRICT,
+    turn_id TEXT NOT NULL REFERENCES daily_turns(id) ON DELETE RESTRICT,
+    owner_token TEXT NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('preparing','generating','tool_running','saving','stopping','completed','failed','interrupted')),
+    seq INTEGER NOT NULL DEFAULT 0 CHECK(seq>=0),
+    snapshot_json TEXT NOT NULL DEFAULT '[]',
+    error_json TEXT,
+    cancel_requested INTEGER NOT NULL DEFAULT 0 CHECK(cancel_requested IN (0,1)),
+    retained INTEGER NOT NULL DEFAULT 1 CHECK(retained IN (0,1)),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_daily_chat_streams_turn ON daily_chat_streams(turn_id);
+CREATE TABLE IF NOT EXISTS daily_chat_stream_events (
+    attempt_id TEXT NOT NULL REFERENCES daily_chat_streams(attempt_id) ON DELETE RESTRICT,
+    seq INTEGER NOT NULL CHECK(seq>0),
+    type TEXT NOT NULL,
+    model_request_id TEXT,
+    payload_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY(attempt_id,seq)
+);
+
+-- Global memory prose. Exactly two content slots; rollback clears the previous slot.
+CREATE TABLE IF NOT EXISTS daily_memory_prompts (
+    key TEXT PRIMARY KEY,
+    current_body TEXT NOT NULL CHECK(length(current_body) BETWEEN 1 AND 16000),
+    current_revision TEXT NOT NULL,
+    current_saved_at TEXT NOT NULL,
+    previous_body TEXT CHECK(previous_body IS NULL OR length(previous_body) BETWEEN 1 AND 16000),
+    previous_revision TEXT,
+    previous_saved_at TEXT,
+    last_request_id TEXT NOT NULL,
+    last_request_digest TEXT NOT NULL,
+    CHECK ((previous_body IS NULL AND previous_revision IS NULL AND previous_saved_at IS NULL)
+        OR (previous_body IS NOT NULL AND previous_revision IS NOT NULL AND previous_saved_at IS NOT NULL))
+);
+
+-- Owner-only station notifications. Reading and resolving are independent.
+CREATE TABLE IF NOT EXISTS starcore_notifications (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    dedupe_key TEXT NOT NULL UNIQUE,
+    issue_key TEXT,
+    category TEXT NOT NULL CHECK(category IN ('reply','action','recovered')),
+    kind TEXT NOT NULL,
+    persona_id TEXT,
+    conversation_id TEXT,
+    message_id TEXT,
+    source_kind TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    read_at TEXT,
+    resolved_at TEXT,
+    closed_at TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS starcore_one_open_issue
+    ON starcore_notifications(issue_key) WHERE category='action' AND closed_at IS NULL;
+CREATE INDEX IF NOT EXISTS starcore_feed ON starcore_notifications(category,updated_at DESC,id DESC);
+CREATE INDEX IF NOT EXISTS starcore_reply ON starcore_notifications(conversation_id,message_id) WHERE category='reply';

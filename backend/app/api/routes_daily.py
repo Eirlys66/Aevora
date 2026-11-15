@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Body, Depends, Query, status
 
 from ..config import Settings
+from .. import chatgpt_auth
 from ..model_profiles import ROLE_TITLES, list_available_models, list_profiles, save_profile
 from ..schemas import (
     DailyConversationCreate, DailyConversationSettingsUpdate,
@@ -22,6 +23,7 @@ from ..schemas import (
 )
 from ..services import daily as daily_svc
 from ..services import daily_home
+from ..services import daily_message_recall
 from ..services import daily_core_memories
 from ..services import daily_domains
 from ..services import daily_materials
@@ -168,7 +170,11 @@ def stop_daily_turn(conversation_id: str, settings: Settings = Depends(settings_
     conn = connect(settings.db_path)
     try:
         with tx(conn):
-            return daily_tool_segments.request_stop(conn, conversation_id)
+            result = daily_tool_segments.request_stop(conn, conversation_id)
+            conn.execute("UPDATE daily_chat_streams SET cancel_requested=1,state='stopping' WHERE turn_id IN (SELECT id FROM daily_turns WHERE conversation_id=? AND status='pending') AND state NOT IN ('completed','failed','interrupted')", (conversation_id,))
+        from ..services.daily_chat_stream import manager
+        result["stop_requested"] = manager(settings).cancel(conversation_id) or result["stop_requested"]
+        return result
     finally:
         conn.close()
 
@@ -280,6 +286,11 @@ def list_messages(
     settings: Settings = Depends(settings_dep),
 ) -> dict:
     return {"messages": daily_svc.list_messages(settings, conversation_id, limit)}
+
+
+@router.get("/conversations/{conversation_id}/messages/{message_id}/recall")
+def message_recall(conversation_id: str, message_id: str, settings: Settings = Depends(settings_dep)) -> dict:
+    return daily_message_recall.get_message_recall(settings, conversation_id, message_id)
 
 
 @router.get("/personas/{persona_id}/domains")
@@ -568,12 +579,20 @@ def get_model_profiles(settings: Settings = Depends(settings_dep)) -> dict:
 def put_model_profile(
     role: str, payload: ModelProfileUpdate, settings: Settings = Depends(settings_dep)
 ) -> dict:
-    return save_profile(settings, role, payload.model_dump(exclude_unset=True))
+    try:
+        return save_profile(settings, role, payload.model_dump(exclude_unset=True))
+    except chatgpt_auth.ChatGPTError as error:
+        from .routes_chatgpt import failure
+        raise failure(error) from None
 
 
 @router.get("/model-profiles/{role}/available-models")
 def get_available_models(role: str, settings: Settings = Depends(settings_dep)) -> dict:
-    return {"models": list_available_models(settings, role)}
+    try:
+        return {"models": list_available_models(settings, role)}
+    except chatgpt_auth.ChatGPTError as error:
+        from .routes_chatgpt import failure
+        raise failure(error) from None
 
 
 # ── 主题材料池（第一步：只读）────────────────────────────────

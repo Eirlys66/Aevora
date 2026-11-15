@@ -54,6 +54,7 @@ def client(settings):
         candidate = Path(str(settings.db_path) + suffix)
         if candidate.exists():
             candidate.unlink()
+    shutil.rmtree(settings.db_path.parent / "chatgpt", ignore_errors=True)
     shutil.rmtree(settings.projects_dir, ignore_errors=True)
     shutil.rmtree(settings.db_path.parent / "memories", ignore_errors=True)
     shutil.rmtree(settings.db_path.parent / "tool_secrets", ignore_errors=True)

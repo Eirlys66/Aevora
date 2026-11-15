@@ -1,16 +1,27 @@
-import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import { useSeenReplies } from "../ui/useSeenReplies";
+import { FormEvent, useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import * as api from "../api";
 import type { DailyConversation, DailyDistillMode, DailyDistillationStatus, DailyEvent, DailyMessage, DailyMessageAsset, DailyModelProfile, DailyPersona, UnattachedEmotionCardReminder } from "../api";
 import ToolPackagesPanel from "./ToolPackagesPanel";
 import DomainsPanel from "./DomainsPanel";
-import MaterialPoolPanel from "./MaterialPoolPanel";
-import TopicDigestPanel from "./TopicDigestPanel";
-import CognitionReviewPanel from "./CognitionReviewPanel";
-import ReflectionReviewPanel from "./ReflectionReviewPanel";
+import MemoryCenter from "./MemoryCenter";
+import MemoryPrompts from "./MemoryPrompts";
 import AlbumPanel from "./AlbumPanel";
+import ChatStreamView from "./ChatStreamView";
+import MarkdownMessage from "./MarkdownMessage";
+import { follow, terminal, throwIfFailed } from "../dailyStreaming";
 import DailyModelSettings, { type ModelDraft, type ModelNotice } from "./DailyModelSettings";
+import { ChatAvatar, ChatIcon, ChatOverlay } from "./ChatChrome";
+import { ConversationDrawer, ChatFunctionCenter, type DailyPanel } from "./ChatNavigation";
+import ChatSettings from "./ChatSettings";
+import MessageRecall from "./MessageRecall";
+import ChatMemoryStatus, { MEMORY_MODE_LABELS } from "./ChatMemoryStatus";
+import { useChatPreferences, readChatDraft, saveChatDraft } from "../ui/chatPreferences";
+import { CHAT_BACKGROUNDS } from "../ui/chatBackgrounds";
+import { useTheme } from "../ui/useTheme";
+import "./DailyChat.css";
 
-type Props = { personaId: string; initialConversationId?: string; initialMessageId?: string; onBack: () => void; onError: (message: string | null) => void };
+type Props = { personaId: string; initialConversationId?: string; initialMessageId?: string; initialPanel?: "models"|"memoryCenter"; initialMemoryKind?: "batch"|"topic"|"material"; initialMemoryId?: string; initialSettings?:"memory"; onBack: () => void; onError: (message: string | null) => void };
 
 const AI_PERSONA_SECTIONS = [
   ["identity_core", "核心身份"],
@@ -30,17 +41,17 @@ const USER_PROFILE_SECTIONS = [
   ["additional_notes", "补充"],
 ] as const;
 
-type DailyPanel = "worldbook" | "models" | "tools" | "domains" | "materialPool" | "topicDigest" | "reflectionReview" | "cognitionReview" | "album";
-
 const PANEL_TITLES: Record<DailyPanel, string> = {
+  memoryCenter: "记忆总览",
+  memoryPrompts: "记忆提示词",
   worldbook: "世界书",
   models: "模型配置",
   tools: "外部工具包",
   domains: "域",
-  materialPool: "材料池（只读）",
-  topicDigest: "主题摘要（只读）",
+  materialPool: "材料与归属",
+  topicDigest: "主题摘要",
   reflectionReview: "反思整理",
-  cognitionReview: "月度认知整理（只读）",
+  cognitionReview: "认知与整理",
   album: "相册",
 };
 
@@ -178,7 +189,14 @@ function guessAssetKind(file: File): "image" | "file" {
   return file.type.startsWith("image/") ? "image" : "file";
 }
 
-export default function DailyArea({ personaId: requestedPersonaId, initialConversationId, initialMessageId, onBack, onError }: Props) {
+export default function DailyArea({ personaId: requestedPersonaId, initialConversationId, initialMessageId, initialPanel, initialMemoryKind, initialMemoryId, initialSettings, onBack, onError }: Props) {
+  const [preferences] = useChatPreferences();
+  const [theme] = useTheme();
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [functionsOpen, setFunctionsOpen] = useState(false);
+  const [settingsPage, setSettingsPage] = useState<"main" | "memory" | null>(null);
+  const [attachmentsOpen, setAttachmentsOpen] = useState(false);
+  const [bindings, setBindings] = useState<api.DailyHomeBindings>({ soren: null, astar: null });
   const [personas, setPersonas] = useState<DailyPersona[]>([]);
   const [personaId, setPersonaId] = useState("");
   const [conversations, setConversations] = useState<DailyConversation[]>([]);
@@ -190,6 +208,10 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
   const [cardReminderLoadError, setCardReminderLoadError] = useState(false);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
+  const [liveStream, setLiveStream] = useState<api.ChatStreamState | null>(null);
+  const [reconnecting, setReconnecting] = useState(false);
+  const chatSubscription = useRef<AbortController | null>(null);
+  const followBottom = useRef(true);
   const lastDistillSeq = Math.max(0, ...events.filter((event) => event.type === "daily.distillation.succeeded").map((event) => event.seq));
   const contextNotice = events.filter((event) => event.type === "daily.context.notice" && event.seq > lastDistillSeq).slice(-1)[0];
   const [distillNotice, setDistillNotice] = useState<string | null>(null);
@@ -204,11 +226,19 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
   const [distillStatus, setDistillStatus] = useState<DailyDistillationStatus | null>(null);
   const [manualBusy, setManualBusy] = useState(false);
   const [newConvOpen, setNewConvOpen] = useState(false);
+  const [creatingConversation, setCreatingConversation] = useState(false);
   const [newConvMode, setNewConvMode] = useState<DailyDistillMode>("retain");
   const [newConvMinutes, setNewConvMinutes] = useState("20");
   const [newConvMessages, setNewConvMessages] = useState("10");
   const [loading, setLoading] = useState(true);
   const [panel, setPanel] = useState<DailyPanel | null>(null);
+  const [promptKey,setPromptKey] = useState("distill");
+  const memoryCloseGuard = useRef<() => boolean>(() => true);
+  const registerMemoryGuard = useCallback((guard: () => boolean) => { memoryCloseGuard.current = guard; }, []);
+  const closePanel = () => {
+    if (!memoryCloseGuard.current()) return;
+    setPanel(null);
+  };
   const [worldbook, setWorldbook] = useState<DailyPersona | null>(null);
   const [profiles, setProfiles] = useState<DailyModelProfile[]>([]);
   const [profileDrafts, setProfileDrafts] = useState<Record<string, ModelDraft>>({});
@@ -226,13 +256,24 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
   const composerSeq = useRef(0);
   // 相册「回到来源消息」的目标；消息列表就绪后滚动定位一次。
   const [jumpTarget, setJumpTarget] = useState<string | null>(null);
+  useSeenReplies(conversationId, messages.filter(m=>m.role==="assistant"&&!(liveStream&&!liveStream.stop_reason&&m.id===liveStream.assistant_message_id)).map(m=>m.id), !loading&&!drawerOpen&&!functionsOpen&&!settingsPage&&!panel&&!newConvOpen);
+  const openedNotificationTarget = useRef(false);
+  useEffect(()=>{
+    if(loading||!personaId||openedNotificationTarget.current)return;
+    openedNotificationTarget.current=true;
+    if(initialPanel==="models")void openModels();
+    else if(initialPanel==="memoryCenter")setPanel("memoryCenter");
+    if(initialSettings)setSettingsPage(initialSettings);
+  },[loading,personaId,initialPanel,initialSettings]);
+
   const pendingJump = useRef<{ conversationId: string; messageId: string } | null>(initialConversationId && initialMessageId ? { conversationId: initialConversationId, messageId: initialMessageId } : null);
 
   const refreshMessages = useCallback(async (id: string) => {
-    const [nextMessages, nextEvents] = await Promise.all([api.listDailyMessages(id), api.listDailyEvents(id)]);
+    const [nextMessages, nextEvents, nextStatus] = await Promise.all([api.listDailyMessages(id), api.listDailyEvents(id), api.getDailyDistillationStatus(id).catch(() => null)]);
     if (activeConversationRef.current === id) {
       setMessages(nextMessages);
       setEvents(nextEvents.events);
+      if (nextStatus) setDistillStatus(nextStatus);
     }
   }, []);
 
@@ -258,7 +299,9 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
         setWorldbook(list.find((p) => p.id === nextId) ?? null);
         const chats = await api.listDailyConversations(nextId);
         setConversations(chats);
-        setConversationId((oldId) => chats.some((c) => c.id === oldId) ? oldId : chats.some((c) => c.id === initialConversationId) ? initialConversationId! : "");
+        let lastId = "";
+        try { lastId = sessionStorage.getItem(`aevora_chat_last:${nextId}`) ?? ""; } catch { /* Optional navigation memory. */ }
+        setConversationId((oldId) => chats.some((c) => c.id === oldId) ? oldId : chats.some((c) => c.id === initialConversationId) ? initialConversationId! : chats.find((c) => c.id === lastId)?.id ?? chats[0]?.id ?? "");
       } else {
         setConversations([]);
         setConversationId("");
@@ -272,6 +315,20 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
   }, [onError, initialConversationId]);
 
   useEffect(() => { void loadPersonas(requestedPersonaId); }, [loadPersonas, requestedPersonaId]);
+  useEffect(() => {
+    let current = true;
+    api.listDailyHomeBindings().then((value) => { if (current) setBindings(value); }).catch(() => {});
+    return () => { current = false; };
+  }, []);
+  useEffect(() => {
+    if (conversationId && personaId) {
+      try { sessionStorage.setItem(`aevora_chat_last:${personaId}`, conversationId); } catch { /* Optional. */ }
+    }
+  }, [personaId, conversationId]);
+  useEffect(() => {
+    if (preferences.preserveDraft) return;
+    try { Object.keys(sessionStorage).filter((key) => key.startsWith("aevora_chat_draft:")).forEach((key) => sessionStorage.removeItem(key)); } catch { /* Optional. */ }
+  }, [preferences.preserveDraft]);
   useEffect(() => {
     if (!personaId) {
       setUnattachedCardReminders([]); setUnattachedCardReminderCount(0); setCardReminderLoadError(false);
@@ -302,10 +359,16 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
     });
     setJumpTarget(pendingJump.current?.conversationId === conversationId ? pendingJump.current.messageId : null);
     if (conversationId) pendingJump.current = null;
-    if (!conversationId) { setMessages([]); setEvents([]); return; }
+    chatSubscription.current?.abort();
+    setLiveStream(null); setBusy(false); setReconnecting(false);
+    if (!conversationId) { setMessages([]); setEvents([]); pendingRef.current = null; return; }
+    const subscription = new AbortController();
+    chatSubscription.current = subscription;
+    // Resolve any existing turn before allowing a second submission or draft edits.
+    setBusy(true);
     const pending = readPendingTurn(conversationId);
     pendingRef.current = pending;
-    setDraft(pending?.content ?? "");
+    setDraft(pending?.content ?? (preferences.preserveDraft ? readChatDraft(conversationId) : ""));
     // 刷新恢复：已上传成功的附件按 ID 拉回元数据（本地文件对象无法持久化）。
     if (pending && pending.assetIds.length > 0) {
       Promise.all(pending.assetIds.map(async (assetId) => {
@@ -320,9 +383,11 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
           sizeBytes: meta.size_bytes,
         } satisfies ComposerAsset;
       })).then((assets) => {
-        if (activeConversationRef.current === conversationId) setComposerAssets(assets);
+        if (!subscription.signal.aborted && chatSubscription.current === subscription
+          && pendingRef.current?.key === pending.key) setComposerAssets(assets);
       }).catch(() => {
-        onError("已保存的附件元数据读取失败；可移除后重新添加。");
+        if (!subscription.signal.aborted && pendingRef.current?.key === pending.key)
+          onError("已保存的附件元数据读取失败；可移除后重新添加。");
       });
     }
     setDistillFailure(null);
@@ -338,20 +403,56 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
     );
     setDistillStatus(null);
     void refreshMessages(conversationId).catch((error) => onError(error.message));
+    // Restore by lookup only. A subscription never starts/retries execution.
+    void (async () => {
+      try {
+        const initial = pending ? await api.lookupDailyTurn(conversationId, pending.key)
+          : await api.currentDailyTurn(conversationId);
+        if (!initial || subscription.signal.aborted || chatSubscription.current !== subscription) return;
+        if (initial.state === "completed") {
+          if (initial.stop_reason) setLiveStream(initial);
+          if (pending) { clearPendingTurn(conversationId); pendingRef.current = null; setDraft(""); setComposerAssets([]); }
+          await refreshMessages(conversationId); return;
+        }
+        setBusy(!terminal(initial)); setLiveStream(initial);
+        const result = await follow(initial, subscription.signal, (state, recovering) => {
+          if (!subscription.signal.aborted && chatSubscription.current === subscription) {
+            setLiveStream(state); setReconnecting(recovering);
+          }
+        });
+        if (subscription.signal.aborted || chatSubscription.current !== subscription) return;
+        if (result.state === "completed") {
+          await refreshMessages(conversationId);
+          if (subscription.signal.aborted || chatSubscription.current !== subscription) return;
+          setLiveStream(result.stop_reason ? result : null);
+          if (pending) { clearPendingTurn(conversationId); pendingRef.current = null; setDraft(""); setComposerAssets([]); }
+        }
+      } catch (error) {
+        if (!subscription.signal.aborted && !(error instanceof api.ApiError && error.status === 404)) {
+          onError(error instanceof Error ? error.message : "回复恢复失败");
+        }
+      } finally {
+        if (!subscription.signal.aborted && chatSubscription.current === subscription) setBusy(false);
+      }
+    })();
     // 刷新恢复：状态一律以服务端为准。若整理还在进行，就按间隔轮询直到它结束，
     // 完成/失败都就地更新提示——不需要用户再刷新一次。
     // 恢复只捡回草稿与状态，**不自动发送**；发不发、什么时候发由用户决定。
     let cancelled = false;
     let pollTimer: number | undefined;
     const poll = async (sawRunning: boolean): Promise<void> => {
+      let interval = 10_000;
+      let running = false;
       try {
+        if (document.hidden) return;
         const status = await api.getDailyDistillationStatus(conversationId);
         if (cancelled || activeConversationRef.current !== conversationId) return;
         setDistillStatus(status);
         const batch = status.latest_batch;
-        if (batch?.status === "running") {
+        if (batch?.status === "running" && status.distillation_running !== false) {
+          interval = DISTILL_POLL_INTERVAL_MS;
+          running = true;
           setDistillNotice("正在整理记忆…（刷新前开始的整理仍在进行；完成后即可继续发送）");
-          pollTimer = window.setTimeout(() => void poll(true), DISTILL_POLL_INTERVAL_MS);
           return;
         }
         if (batch?.status === "staged") {
@@ -366,15 +467,21 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
         }
         setDistillNotice(sawRunning ? "记忆已整理完成，可以继续发送" : null);
       } catch { /* 状态查询失败不打扰聊天 */ }
+      finally {
+        if (!cancelled) pollTimer = window.setTimeout(() => void poll(running), interval);
+      }
     };
     void poll(false);
     return () => {
       cancelled = true;
       if (pollTimer !== undefined) window.clearTimeout(pollTimer);
+      subscription.abort();
     };
   }, [conversationId, onError, refreshMessages, personaId]); // conversations 仅用于取初值，避免输入时被重置
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: "smooth" }); }, [messages, busy]);
+  useEffect(() => {
+    if (followBottom.current) bottomRef.current?.scrollIntoView({ behavior: "auto" });
+  }, [messages, busy, liveStream?.seq]);
   // 相册跳转：消息列表就绪后把目标消息滚到视口中央（覆盖自动滚底）。
   useEffect(() => {
     if (!jumpTarget) return;
@@ -395,7 +502,8 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
   }
 
   async function confirmNewConversation() {
-    if (!personaId) return;
+    if (!personaId || creatingConversation) return;
+    setCreatingConversation(true);
     try {
       const conversation = await api.createDailyConversation(personaId, {
         mode: newConvMode,
@@ -409,6 +517,7 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
       setDraft("");
       setNewConvOpen(false);
     } catch (error) { onError(error instanceof Error ? error.message : "创建会话失败"); }
+    finally { setCreatingConversation(false); }
   }
 
   /** 保存整理方式与参数。切到空闲模式或改参数，后端会重新起算空闲时间。 */
@@ -416,10 +525,10 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
     if (!conversationId) return;
     const minutes = idleMinutesDraft.trim() === "" ? null : Number(idleMinutesDraft);
     const messages = idleMessagesDraft.trim() === "" ? null : Number(idleMessagesDraft);
-    if (minutes !== null && (!Number.isInteger(minutes) || minutes < 10 || minutes > 50)) {
+    if (modeDraft === "idle" && minutes !== null && (!Number.isInteger(minutes) || minutes < 10 || minutes > 50)) {
       onError("空闲时长必须在 10 到 50 分钟之间"); return;
     }
-    if (messages !== null && (!Number.isInteger(messages) || messages < 5 || messages > 100)) {
+    if (modeDraft === "idle" && messages !== null && (!Number.isInteger(messages) || messages < 5 || messages > 100)) {
       onError("未整理消息下限必须在 5 到 100 条之间"); return;
     }
     setSavingMode(true);
@@ -435,14 +544,14 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
           return;
         }
         body.retain_count = retain;
-      } else {
+      } else if (modeDraft === "idle") {
         body.distill_idle_minutes = minutes;
         body.distill_idle_min_messages = messages;
       }
       const updated = await api.updateDailyConversationSettings(conversationId, body);
       setConversations((items) => items.map((item) => (item.id === updated.id ? updated : item)));
       setDistillStatus(await api.getDailyDistillationStatus(conversationId));
-      setDistillNotice(modeDraft === "idle" ? "已保存；空闲时间从现在重新开始计算" : null);
+      setDistillNotice(modeDraft === "idle" ? "已保存；空闲时间从现在重新开始计算" : "整理设置已保存");
       onError(null);
     } catch (error) {
       onError(error instanceof Error ? error.message : "保存整理方式失败");
@@ -528,6 +637,29 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
     setJumpTarget(messageId);
   }
 
+  async function runStreamTurn(content: string, key: string, skip: boolean, assetIds: string[]) {
+    chatSubscription.current?.abort();
+    const subscription = new AbortController(); chatSubscription.current = subscription;
+    const conv = conversationId;
+    let initial: api.ChatStreamState;
+    try { initial = await api.startDailyTurn(conv, content, key, skip, assetIds); }
+    catch (error) {
+      if (subscription.signal.aborted || activeConversationRef.current !== conv) throw new DOMException("订阅已结束", "AbortError");
+      if (error instanceof api.ApiError || error instanceof api.DistillationRequired) throw error;
+      initial = await api.lookupDailyTurn(conv, key);
+    }
+    if (activeConversationRef.current !== conv || subscription.signal.aborted) throw new DOMException("订阅已结束", "AbortError");
+    setLiveStream(initial);
+    void refreshMessages(conv).catch(() => {});
+    const result = await follow(initial, subscription.signal, (state, recovering) => {
+      if (activeConversationRef.current === conv && chatSubscription.current === subscription) {
+        setLiveStream(state); setReconnecting(recovering);
+      }
+    });
+    if (subscription.signal.aborted || activeConversationRef.current !== conv) throw new DOMException("订阅已结束", "AbortError");
+    throwIfFailed(result);
+  }
+
   /** 提交一轮聊天。skip=true 表示"本次暂时继续聊天"（跳过蒸馏检查，不改变进度）。 */
   async function attemptSend(skip: boolean) {
     if (!conversationId || busy || uploading) return;
@@ -580,13 +712,13 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
       ? pending.key : api.newIdempotencyKey();
     pendingRef.current = { conversationId, content, key, assetIds };
     savePendingTurn(conversationId, content, key, assetIds);
-    setBusy(true);
+    setBusy(true); followBottom.current = true;
     setDistillFailure(null);
     setDistillNotice(null); // 上一次整理留下的"已完成"提示到此为止，避免和新一轮混淆
     try {
       if (!skip) {
         try {
-          await api.sendDailyTurn(conversationId, content, key, false, assetIds);
+          await runStreamTurn(content, key, false, assetIds);
         } catch (error) {
           if (!(error instanceof api.DistillationRequired)) throw error;
           // 整理要求可能来自发送前或回合内预算检查；整理后用同一幂等键重试。
@@ -606,37 +738,41 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
               (distillError instanceof Error ? distillError.message : "整理记忆失败")
               + "（草稿保留；可重试整理，或选择本次暂时继续聊天）",
             );
-            setBusy(false);
+            if (activeConversationRef.current === conversationId) setBusy(false);
             return;
           }
           setDistillNotice(null);
-          await api.sendDailyTurn(conversationId, content, key, false, assetIds);
+          await runStreamTurn(content, key, false, assetIds);
         }
       } else {
-        await api.sendDailyTurn(conversationId, content, key, true, assetIds);
+        await runStreamTurn(content, key, true, assetIds);
       }
     } catch (error) {
+      if (error instanceof DOMException && error.name === "AbortError") return;
+      if (activeConversationRef.current !== conversationId) return;
       if (error instanceof api.DistillationRequired) {
         onError("整理后仍触发整理条件，请再试一次（草稿保留）");
       } else {
         onError(error instanceof Error ? `${error.message}（草稿保留；重试将复用同一请求标识）` : "发送失败，草稿已保留");
       }
-      setBusy(false);
+      if (activeConversationRef.current === conversationId) setBusy(false);
       return;
     }
     if (personaId) void refreshCardReminders(personaId);
 
     clearPendingTurn(conversationId);
+    saveChatDraft(conversationId, "");
     if (pendingRef.current?.key === key) pendingRef.current = null;
     if (activeConversationRef.current === conversationId) setDraft("");
     // 发送成功：待发附件清空（预览 object URL 一并回收）。
-    setComposerAssets((old) => {
+    if (activeConversationRef.current === conversationId) setComposerAssets((old) => {
       old.forEach((asset) => { if (asset.previewUrl) URL.revokeObjectURL(asset.previewUrl); });
       return [];
     });
     try {
       if (activeConversationRef.current === conversationId) {
         await refreshMessages(conversationId);
+        setLiveStream((old) => old?.stop_reason ? old : null);
         const [chats, nextEvents] = await Promise.all([
           api.listDailyConversations(personaId), api.listDailyEvents(conversationId),
         ]);
@@ -647,7 +783,7 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
       }
     } catch (error) {
       onError(error instanceof Error ? `消息已保存，但刷新显示失败：${error.message}` : "消息已保存，但刷新显示失败");
-    } finally { setBusy(false); }
+    } finally { if (activeConversationRef.current === conversationId) setBusy(false); }
   }
 
   async function saveWorldbook(event: FormEvent) {
@@ -680,6 +816,7 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
       setAvailableModels({});
       setModelNotices({});
       setProfileDrafts(Object.fromEntries(response.profiles.map((profile) => [profile.role, {
+        provider: profile.provider, account_id: profile.account_id ?? "", model_context_tokens: profile.model_context_tokens ?? "",
         base_url: profile.base_url, model: profile.model, api_key: "", clear_credential: false,
         max_input_tokens: profile.max_input_tokens ?? "",
         hard_input_tokens: profile.hard_input_tokens ?? "",
@@ -697,7 +834,8 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
       return value;
     };
     return {
-      provider: "openai_compatible", base_url: values.base_url, model: values.model,
+      provider: values.provider || "openai_compatible", base_url: values.provider === "chatgpt_subscription" ? "https://api.openai.com/v1" : values.base_url, model: values.model,
+      ...(values.provider === "chatgpt_subscription" ? { account_id: values.account_id, model_context_tokens: parseCapacity(values.model_context_tokens, "模型上下文窗口") } : {}),
       api_key: values.api_key, clear_credential: values.clear_credential,
       max_input_tokens: parseCapacity(values.max_input_tokens, "工作窗口"),
       hard_input_tokens: parseCapacity(values.hard_input_tokens, "输入硬墙"),
@@ -714,7 +852,7 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
       const updated = await api.saveModelProfile(role, profilePayload(values));
       setProfiles((items) => items.map((item) => item.role === role ? updated : item));
       setProfileDrafts((old) => ({ ...old, [role]: { ...old[role], api_key: "", clear_credential: false } }));
-      setModelNotices((old) => ({ ...old, [role]: { kind: "success", message: "模型配置已保存。" } }));
+      setModelNotices((old) => ({ ...old, [role]: { kind: "success", message: `模型配置已保存。${updated.provider === "chatgpt_subscription" && updated.window_notice ? updated.window_notice : ""}` } }));
     } catch (error) {
       const message = error instanceof Error ? error.message : "保存模型配置失败";
       setModelNotices((old) => ({ ...old, [role]: { kind: "error", message } }));
@@ -728,6 +866,13 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
     setFetchingModels(role);
     setModelNotices((old) => { const next = { ...old }; delete next[role]; return next; });
     try {
+      if (values.provider === "chatgpt_subscription") {
+        if (!values.account_id) throw new Error("请先连接并选择 ChatGPT 账号。");
+        const models = await api.listChatGPTModels(values.account_id);
+        setAvailableModels((old) => ({ ...old, [role]: models.map(item => item.id) }));
+        setModelNotices((old) => ({ ...old, [role]: models.length ? { kind: "success", message: `已读取 ${models.length} 个订阅模型，请选择后保存。` } : { kind: "error", message: "此账号未返回可用的订阅模型。" } }));
+        return;
+      }
       // 先将连接配置安全保存到服务端；随后由服务端持密钥请求模型列表。
       const updated = await api.saveModelProfile(role, profilePayload(values));
       setProfiles((items) => items.map((item) => item.role === role ? updated : item));
@@ -743,104 +888,45 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
   }
 
   const selectedPersona = personas.find((item) => item.id === personaId);
+  const activeConversation = conversations.find((item) => item.id === conversationId);
+  const savedMode = distillStatus?.mode ?? activeConversation?.distill_mode ?? "retain";
+  const card = bindings.soren === personaId ? "soren" : bindings.astar === personaId ? "astar" : undefined;
+  const english = card === "soren" ? "Soren" : card === "astar" ? "Astar" : undefined;
+  const name = selectedPersona?.label ?? "日常对话";
+  function openFeature(next: DailyPanel) {
+    if (next === "models") { void openModels(); return; }
+    if (next === "worldbook" && selectedPersona) setWorldbook(selectedPersona);
+    setPanel(next);
+  }
+  const memoryControls = <div className="chat-memory-controls">
+    <p className="chat-setting-note">仅应用于当前会话。修改后点击保存，聊天状态栏会显示已生效的模式。</p>
+    <label>整理方式<select aria-label="整理方式" value={modeDraft} disabled={savingMode || manualBusy || busy} onChange={(event) => setModeDraft(event.target.value as DailyDistillMode)}>
+      <option value="retain">保留整理</option><option value="idle">空闲整理</option><option value="manual">手动整理</option>
+    </select></label>
+    {modeDraft === "retain" && <><p className="chat-setting-note">按工作窗口容量提醒或要求整理，整理后按完整回合保留近期原文；未整理消息积累到 150 条也会要求整理。</p>
+      <label>近期保留消息数<input type="number" min={10} max={500} value={retainDraft} placeholder="默认 40" onChange={(event) => setRetainDraft(event.target.value)} /></label></>}
+    {modeDraft === "idle" && <><p className="chat-setting-note">回复与工具结束后开始计算连续空闲时间，消息数量和空闲时长都达标后由后台整理。保存参数会重新起算空闲时间。</p>
+      <label>空闲时长（分钟）<input type="number" min={10} max={50} value={idleMinutesDraft} placeholder="默认 20" onChange={(event) => setIdleMinutesDraft(event.target.value)} /></label>
+      <label>至少积累消息数<input type="number" min={5} max={100} value={idleMessagesDraft} placeholder="默认 10" onChange={(event) => setIdleMessagesDraft(event.target.value)} /></label></>}
+    {modeDraft === "manual" && <p className="chat-setting-note">由你主动整理；达到输入容量上限后需要先整理再继续。</p>}
+    <button className="daily-primary" disabled={savingMode || manualBusy || busy} onClick={() => void saveModeSettings()}>{savingMode ? "保存中…" : "保存整理设置"}</button>
+    {distillNotice && <p className="chat-setting-note" role="status">{distillNotice}</p>}
+  </div>;
 
   return (
-    <div className="daily-shell">
-      <aside className="daily-sidebar">
-        <div className="daily-side-head">
-          <div>
-            <div className="daily-eyebrow">DAILY</div>
-            <strong>{selectedPersona?.label ?? "日常对话"}</strong>
-          </div>
-          <button className="daily-icon-btn" title="返回人格入口列表" aria-label="返回人格入口列表" onClick={onBack}>‹</button>
-        </div>
-        <div className="daily-section-head">
-          <span>会话</span>
-          <button className="daily-icon-btn small-icon" title="新建会话" onClick={() => void newConversation()} disabled={!personaId}>＋</button>
-        </div>
-        <div className="daily-conversation-list">
-          {conversations.map((conversation) => (
-            <button key={conversation.id} className={`daily-conversation ${conversation.id === conversationId ? "active" : ""}`} onClick={() => setConversationId(conversation.id)}>
-              <span>{conversation.title || "新会话"}</span>
-              <small>{new Date(conversation.updated_at).toLocaleDateString()}</small>
-            </button>
-          ))}
-          {!loading && personaId && conversations.length === 0 && <p className="daily-muted daily-empty-list">还没有会话</p>}
-        </div>
-        <div className="daily-side-actions">
-          <button onClick={() => { if (selectedPersona) { setWorldbook(selectedPersona); setPanel("worldbook"); } }} disabled={!selectedPersona}>世界书</button>
-          <button onClick={() => setPanel("tools")} disabled={!personaId}>工具包</button>
-          <button onClick={() => void openModels()}>模型配置</button>
-          <button onClick={() => setPanel("domains")} disabled={!personaId}>域</button>
-          <button onClick={() => setPanel("album")} disabled={!personaId}>相册</button>
-          <button onClick={() => setPanel("materialPool")} disabled={!personaId}>材料池</button>
-          <button onClick={() => setPanel("topicDigest")} disabled={!personaId}>主题摘要</button>
-          <button onClick={() => setPanel("reflectionReview")} disabled={!personaId}>反思整理</button>
-          <button onClick={() => setPanel("cognitionReview")} disabled={!personaId}>认知整理</button>
-        </div>
-      </aside>
-
-      <main className="daily-main">
+    <div className="daily-shell chat-surface" data-theme={theme} data-font={preferences.fontSize} data-line-height={preferences.lineHeight}
+      data-spacing={preferences.spacing} data-motion={preferences.reducedMotion ? "reduce" : "normal"}
+      style={{ "--chat-art": `url("${CHAT_BACKGROUNDS[theme]}")`, "--chat-art-opacity": preferences.background / 100 } as CSSProperties}>
+      <div className="chat-scenery" aria-hidden="true" />
+      <main className="daily-main chat-main">
         <header className="daily-chat-head">
-          <div><strong>{selectedPersona?.label ?? "日常区"}</strong><span>{selectedPersona ? " · 人格独立会话" : " · 请先创建人格"}</span></div>
-          {conversationId && <div className="daily-profile-actions">
-            <label className="daily-mode-setting">
-              整理方式
-              <select
-                value={modeDraft} disabled={savingMode || manualBusy}
-                onChange={(event) => setModeDraft(event.target.value as DailyDistillMode)}
-              >
-                <option value="retain">现有模式</option>
-                <option value="idle">空闲模式</option>
-                <option value="manual">手动模式</option>
-              </select>
-            </label>
-            {modeDraft === "retain" && <small>整理后保留最近 N 条原文（按完整回合）</small>}
-            {modeDraft === "idle" && <>
-              <label className="daily-mode-setting">
-                空闲
-                <input
-                  type="number" min={10} max={50} value={idleMinutesDraft}
-                  placeholder="20" style={{ width: "4em" }}
-                  onChange={(event) => setIdleMinutesDraft(event.target.value)}
-                />
-                分钟
-              </label>
-              <label className="daily-mode-setting">
-                至少
-                <input
-                  type="number" min={5} max={100} value={idleMessagesDraft}
-                  placeholder="10" style={{ width: "4em" }}
-                  onChange={(event) => setIdleMessagesDraft(event.target.value)}
-                />
-                条未整理
-              </label>
-            </>}
-            <button className="daily-secondary" disabled={savingMode || manualBusy} onClick={() => void saveModeSettings()}>
-              {savingMode ? "保存中…" : "保存"}
-            </button>
-            {modeDraft !== "retain" && <button
-              className="daily-secondary"
-              disabled={manualBusy || busy || !distillStatus?.pending_messages}
-              title={distillStatus?.pending_messages ? "整理全部未整理原文" : "暂无未整理消息"}
-              onClick={() => void manualDistill()}
-            >
-              {manualBusy ? "整理中…" : "整理当前记忆"}
-            </button>}
-          </div>}
+          <button className="chat-icon-button" aria-label="打开会话列表" aria-expanded={drawerOpen} onClick={() => setDrawerOpen(true)}><ChatIcon name="menu" /></button>
+          <div className="chat-persona"><ChatAvatar card={card} label={name} /><div><strong>{name}</strong>{english && <small lang="en">{english}</small>}</div></div>
+          <button className="chat-icon-button" aria-label="关闭会话，返回日常区" onClick={onBack}><ChatIcon name="close" /></button>
         </header>
-
-        {conversationId && distillStatus && modeDraft !== "retain" && <div className="daily-distill-count" role="status">
-          <span>尚有 {distillStatus.undistilled_completed_messages} 条消息未整理</span>
-          {distillStatus.latest_batch?.remainder_messages ? <small>
-            （上次整理 {distillStatus.latest_batch.message_count} 条，尚余 {distillStatus.latest_batch.remainder_messages} 条）
-          </small> : null}
-          {distillStatus.auto_paused ? <small className="daily-warn-text">
-            自动整理已暂停（{distillStatus.auto_error ?? "上次失败"}）；点「整理当前记忆」重试
-          </small> : null}
-        </div>}
-
-        {contextNotice && modeDraft !== "retain" && <div className="daily-distill-notice" role="status">上下文已超过工作窗口的 70%，建议适时整理；当前对话可继续。</div>}
+        {conversationId && <ChatMemoryStatus key={conversationId} status={distillStatus} mode={savedMode} busy={busy} manualBusy={manualBusy}
+          onOrganize={() => void manualDistill()} onSettings={() => setSettingsPage("memory")} />}
+        {contextNotice && savedMode !== "retain" && <div className="daily-distill-notice" role="status">上下文已超过工作窗口的 70%，可适时整理；实际输入上限见整理详情。</div>}
         {distillNotice && <div className="daily-distill-notice" role="status" aria-live="polite">
           ✦ {distillNotice}
         </div>}
@@ -848,8 +934,8 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
           <strong>整理记忆失败：{distillFailure}</strong>
           <small>原文与进度保持不变，草稿已保留。</small>
           <div className="daily-profile-actions">
-            <button className="daily-secondary" disabled={busy} onClick={() => void attemptSend(false)}>重试整理</button>
-            <button className="daily-secondary" disabled={busy} onClick={() => void attemptSend(true)}>本次暂时继续聊天</button>
+            <button className="daily-secondary" disabled={busy || manualBusy} onClick={() => { if (pendingRef.current?.conversationId === conversationId) void attemptSend(false); else void manualDistill(); }}>重试整理</button>
+            {pendingRef.current?.conversationId === conversationId && <button className="daily-secondary" disabled={busy} onClick={() => void attemptSend(true)}>本次暂时继续聊天</button>}
           </div>
         </div>}
 
@@ -879,23 +965,34 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
           </section>
         ) : (
           <>
-            <div className="daily-messages">
-              {messages.map((message) => (
+            <div className="daily-messages" onScroll={(event) => {
+              const element = event.currentTarget;
+              followBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 100;
+            }}>
+              {messages.filter((message) => !(liveStream && !liveStream.stop_reason && message.id === liveStream.assistant_message_id)).map((message) => (
                 <article
                   key={message.id} id={`msg-${message.id}`}
                   className={`daily-message ${message.role}`}
                 >
-                  <div className="daily-avatar">{message.role === "user" ? "我" : "✦"}</div>
+                  <div className="daily-avatar">{message.role === "user" ? "我" : <ChatAvatar card={card} label={name} />}</div>
+                  <div className="daily-message-column">
                   <div className="daily-message-body">
-                    <div className="daily-message-meta">{message.role === "user" ? "你" : selectedPersona?.label || "助手"}<time>{new Date(message.created_at).toLocaleString()}</time></div>
-                    {message.content && <div className="daily-message-content">{message.content}</div>}
+                    <div className="daily-message-meta">{message.role === "user" ? "你" : selectedPersona?.label || "助手"}<time dateTime={message.created_at} title={new Date(message.created_at).toLocaleString("zh-CN")}>{new Date(message.created_at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}</time></div>
+                    {message.content && (message.role === "assistant"
+                      ? <MarkdownMessage content={message.content} />
+                      : <div className="daily-message-content">{message.content}</div>)}
                     {message.assets && message.assets.length > 0
                       && <MessageAssetList personaId={personaId} assets={message.assets} />}
                     {message.role === "assistant" && message.model_name && <small className="daily-model-stamp">{message.model_name}</small>}
                   </div>
+                  {message.role === "assistant" && <MessageRecall key={`${message.conversation_id}:${message.id}`} conversationId={message.conversation_id} messageId={message.id} />}
+                  {message.role === "assistant" && <span data-seen-reply={message.id} className="chat-seen-marker" aria-hidden="true"/>}
+                  </div>
                 </article>
               ))}
-              {busy && <div className="daily-thinking"><span className="daily-avatar">✦</span><span>正在思考…</span></div>}
+              {liveStream && <ChatStreamView state={liveStream} reconnecting={reconnecting} avatar={<ChatAvatar card={card} label={name} />} detail={preferences.processDetail} autoCollapse={preferences.autoCollapse} />}
+              {busy && !liveStream && <div className="daily-message user"><div className="daily-avatar">我</div><div className="daily-message-body"><small>正在提交…</small><div className="daily-message-content">{draft || "附件消息"}</div></div></div>}
+              {busy && !liveStream && <div className="daily-thinking"><span className="daily-avatar"><ChatAvatar card={card} label={name} /></span><span>正在思考…</span></div>}
               <div ref={bottomRef} />
             </div>
             <form className="daily-composer" onSubmit={(event) => void send(event)}>
@@ -919,22 +1016,27 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
                 ))}
               </div>}
               <textarea
-                value={draft} onChange={(event) => setDraft(event.target.value)}
+                value={draft} onChange={(event) => { setDraft(event.target.value); if (preferences.preserveDraft) saveChatDraft(conversationId, event.target.value); }}
                 placeholder={composerAssets.length > 0 ? "可补充文字，或直接发送附件…" : "发送消息…"}
-                rows={3} maxLength={20000} disabled={busy} onKeyDown={(event) => {
-                  if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); }
+                rows={1} maxLength={20000} disabled={busy} aria-label="消息内容" onKeyDown={(event) => {
+                  if (event.nativeEvent.isComposing || event.key !== "Enter" || matchMedia("(pointer: coarse)").matches) return;
+                  const modified = event.ctrlKey || event.metaKey;
+                  if ((preferences.sendMode === "enter" && !event.shiftKey) || (preferences.sendMode === "modified" && modified)) {
+                    event.preventDefault(); event.currentTarget.form?.requestSubmit();
+                  }
                 }}
               />
               <div className="daily-composer-foot">
                 <div className="daily-composer-tools">
+                  <button type="button" className="chat-icon-button chat-attach-toggle" aria-label="添加附件" aria-expanded={attachmentsOpen} onClick={() => setAttachmentsOpen(!attachmentsOpen)}><ChatIcon name="plus" /></button>
                   <button
-                    type="button" className="daily-icon-btn" title="添加图片" aria-label="添加图片"
+                    type="button" className={`daily-icon-btn chat-attachment-choice ${attachmentsOpen ? "is-open" : ""}`} title="添加图片" aria-label="添加图片"
                     disabled={busy || uploading} onClick={() => document.getElementById("daily-image-input")?.click()}
-                  >🖼</button>
+                  ><ChatIcon name="image" /></button>
                   <button
-                    type="button" className="daily-icon-btn" title="添加文件" aria-label="添加文件"
+                    type="button" className={`daily-icon-btn chat-attachment-choice ${attachmentsOpen ? "is-open" : ""}`} title="添加文件" aria-label="添加文件"
                     disabled={busy || uploading} onClick={() => document.getElementById("daily-file-input")?.click()}
-                  >📎</button>
+                  ><ChatIcon name="file" /></button>
                   <input
                     id="daily-image-input" type="file" accept="image/jpeg,image/png,image/gif,image/webp"
                     multiple hidden disabled={busy || uploading}
@@ -944,17 +1046,25 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
                     id="daily-file-input" type="file" multiple hidden disabled={busy || uploading}
                     onChange={(event) => { addComposerFiles(event.target.files); event.target.value = ""; }}
                   />
-                  <span>Enter 发送 · Shift + Enter 换行{uploading ? " · 附件上传中…" : ""}</span>
+                  <span className="chat-send-hint">{uploading ? "附件上传中…" : preferences.sendMode === "enter" ? "Enter 发送 · Shift + Enter 换行" : "Ctrl / ⌘ + Enter 发送"}</span>
                 </div>
                 {busy && <button type="button" className="daily-secondary" onClick={() => {
-                  void api.stopDailyTurn(conversationId).then(() => setDistillNotice("已请求停止，已完成的操作会保留。"))
-                    .catch((error) => onError(error instanceof Error ? error.message : "停止失败"));
+                  const stoppedSubscription = chatSubscription.current;
+                  void api.stopDailyTurn(conversationId).then(() => {
+                    if (activeConversationRef.current !== conversationId || chatSubscription.current !== stoppedSubscription) return;
+                    setDistillNotice("已请求停止，已完成的操作会保留。");
+                    setLiveStream((old) => old && !terminal(old) ? { ...old, state: "stopping" } : old);
+                  })
+                    .catch((error) => {
+                      if (activeConversationRef.current === conversationId && chatSubscription.current === stoppedSubscription)
+                        onError(error instanceof Error ? error.message : "停止失败");
+                    });
                 }}>停止</button>}
                 <button
-                  className="daily-primary"
+                  className="daily-primary chat-send-button" aria-label="发送" title="发送"
                   disabled={busy || uploading || (!draft.trim() && composerAssets.length === 0)}
                 >
-                  {busy || uploading ? "发送中…" : "发送"}
+                  <ChatIcon name="send" />
                 </button>
               </div>
             </form>
@@ -962,13 +1072,21 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
         )}
       </main>
 
-      {newConvOpen && <div className="daily-modal-backdrop" role="dialog" aria-modal="true" aria-label="新建会话">
+      {drawerOpen && <ConversationDrawer name={name} english={english} card={card} conversations={conversations} activeId={conversationId} loading={loading}
+        onClose={() => setDrawerOpen(false)} onSelect={(id) => { setConversationId(id); setDrawerOpen(false); }}
+        onCreate={() => { setDrawerOpen(false); newConversation(); }}
+        onFunctions={() => { setDrawerOpen(false); setFunctionsOpen(true); }} onSettings={() => { setDrawerOpen(false); setSettingsPage("main"); }} />}
+      {functionsOpen && <ChatFunctionCenter onClose={() => setFunctionsOpen(false)} onOpen={openFeature} />}
+      {settingsPage && <ChatSettings key={settingsPage} initialPage={settingsPage} onClose={() => setSettingsPage(null)}
+        onModels={() => void openModels()} onTools={() => setPanel("tools")}
+        conversationName={activeConversation?.title || (conversationId ? "新会话" : "")} modeName={MEMORY_MODE_LABELS[savedMode]} memoryControls={memoryControls} />}
+      {newConvOpen && <ChatOverlay title="新建会话" onClose={() => setNewConvOpen(false)}>
         <div className="daily-modal daily-mode-modal">
           <h3>这个窗口怎么整理记忆？</h3>
           <ul>
-            <li><strong>现有模式</strong>：按工作窗口的 token 占用提示或要求整理；整理后按 token 保留尾部。</li>
-            <li><strong>空闲模式</strong>：安静够久且攒够条数，后台自动整理；不保留尾部原文。</li>
-            <li><strong>手动模式</strong>：只在你点「整理当前记忆」时整理。</li>
+            <li><strong>保留整理</strong>：按容量或消息积累提醒、要求整理，整理后按消息条数保留近期完整回合。</li>
+            <li><strong>空闲整理</strong>：安静够久且攒够条数，后台自动整理；不保留尾部原文。</li>
+            <li><strong>手动整理</strong>：只在你点「整理当前记忆」时整理。</li>
           </ul>
           <div className="daily-modal-options">
             {(["retain", "idle", "manual"] as DailyDistillMode[]).map((mode) => (
@@ -978,7 +1096,7 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
                   checked={newConvMode === mode}
                   onChange={() => setNewConvMode(mode)}
                 />
-                <span>{mode === "retain" ? "现有模式" : mode === "idle" ? "空闲模式" : "手动模式"}</span>
+                <span>{MEMORY_MODE_LABELS[mode]}</span>
               </label>
             ))}
           </div>
@@ -1003,20 +1121,21 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
           <p className="daily-modal-hint">随时可以在这个窗口里改；已有窗口继续用原来的设置。</p>
           <div className="daily-modal-actions">
             <button className="daily-secondary" onClick={() => setNewConvOpen(false)}>取消</button>
-            <button className="daily-primary" onClick={() => void confirmNewConversation()}>创建</button>
+            <button className="daily-primary" disabled={creatingConversation} onClick={() => void confirmNewConversation()}>{creatingConversation ? "创建中…" : "创建"}</button>
           </div>
         </div>
-      </div>}
+      </ChatOverlay>}
 
       {panel === "models" && <DailyModelSettings profiles={profiles} drafts={profileDrafts}
         availableModels={availableModels} notices={modelNotices} fetchingRole={fetchingModels} savingRole={savingProfile}
         onChange={(role, patch) => {
           setProfileDrafts((old) => ({ ...old, [role]: { ...old[role], ...patch } }));
+          if (patch.provider !== undefined || patch.account_id !== undefined) setAvailableModels((old) => ({ ...old, [role]: [] }));
           setModelNotices((old) => { const next = { ...old }; delete next[role]; return next; });
         }} onFetch={(role) => void fetchModels(role)} onSave={(role) => void saveProfile(role)} onClose={() => setPanel(null)} />}
-      {panel && panel !== "models" && <div className="daily-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setPanel(null); }}>
-        <section className="daily-modal" role="dialog" aria-modal="true">
-          <header><h2>{PANEL_TITLES[panel]}</h2><button className="daily-icon-btn" onClick={() => setPanel(null)}>×</button></header>
+      {panel && panel !== "models" && <ChatOverlay title={PANEL_TITLES[panel]} onClose={closePanel}>
+        <section className="daily-modal">
+          <header><h2>{PANEL_TITLES[panel]}</h2><button className="daily-icon-btn" onClick={closePanel}>×</button></header>
           {panel === "worldbook" && worldbook && <form onSubmit={(event) => void saveWorldbook(event)} className="daily-form daily-worldbook-form">
             <label>人格名称<input value={worldbook.label} maxLength={120} onChange={(e) => setWorldbook({ ...worldbook, label: e.target.value })} /></label>
             <p className="daily-muted">常驻分节每轮都会注入；关闭常驻后不会自动触发或召回，只有聊天模型主动查询时才会读取。</p>
@@ -1028,21 +1147,18 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
             <label>系统提示词<textarea value={worldbook.system_prompt} maxLength={12000} rows={5} disabled={!worldbook.prompt_enabled} onChange={(e) => setWorldbook({ ...worldbook, system_prompt: e.target.value })} /></label>
             <button className="daily-primary" disabled={saving}>{saving ? "保存中…" : "保存世界书"}</button>
           </form>}
+          {["memoryCenter","materialPool","topicDigest","reflectionReview","cognitionReview"].includes(panel) && personaId && <MemoryCenter key={`${personaId}:${panel}`} personaId={personaId} conversationId={conversationId} onError={onError} onCloseGuard={registerMemoryGuard} onOpenPrompts={(key)=>{if(memoryCloseGuard.current()){setPromptKey(key);setPanel("memoryPrompts");}}}
+            initialSelection={initialPanel==="memoryCenter"&&initialMemoryKind&&initialMemoryId?{kind:initialMemoryKind,id:initialMemoryId,title:"通知关联记录"}:undefined}
+            initialKind={panel === "memoryCenter"&&initialMemoryKind?initialMemoryKind:panel === "materialPool" ? "material" : panel === "topicDigest" ? "topic" : panel === "reflectionReview" ? "card" : panel === "cognitionReview" ? "cognition" : "batch"} />}
+          {panel === "memoryPrompts" && <MemoryPrompts initialKey={promptKey} onCloseGuard={registerMemoryGuard}/>}
           {panel === "domains" && personaId && <DomainsPanel personaId={personaId} onError={onError} />}
           {panel === "album" && personaId && <AlbumPanel
             key={personaId} personaId={personaId}
             conversations={conversations} onError={onError} onJumpToMessage={jumpToMessage}
           />}
-          {panel === "materialPool" && personaId && <MaterialPoolPanel key={personaId} personaId={personaId} onError={onError} />}
-          {panel === "topicDigest" && personaId && <TopicDigestPanel key={personaId} personaId={personaId} onError={onError} />}
-          {panel === "reflectionReview" && personaId && <ReflectionReviewPanel key={personaId} personaId={personaId} onError={onError} />}
-          {panel === "cognitionReview" && personaId && <CognitionReviewPanel key={personaId} personaId={personaId} onError={onError} />}
           {panel === "tools" && personaId && <ToolPackagesPanel key={personaId} personaId={personaId} onError={onError} />}
         </section>
-      </div>}
-      {events.length > 0 && <div className="daily-event-strip" title={events.map((event) => `${event.type} · ${event.created_at}`).join("\n")}>
-        最近事件：{events.slice(-2).map((event) => event.type).join(" · ")}
-      </div>}
+      </ChatOverlay>}
     </div>
   );
 }

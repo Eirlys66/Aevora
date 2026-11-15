@@ -15,7 +15,12 @@ from dataclasses import replace
 from app.db import connect, tx
 from app.errors import Conflict
 from app.ids import new_id
-from app.services import daily_distillation, daily_materials, daily_memories
+from app.services import (
+    daily_distillation,
+    daily_materials,
+    daily_memories,
+    daily_topic_digests,
+)
 
 FIVE_PARAGRAPHS = (
     "今天去菜市场买了点菜，顺便问了摊主怎么挑鱼。\n"
@@ -156,7 +161,10 @@ def _material(settings, persona_id: str) -> dict:
     return rows[0]
 
 
-def _insert_topic(settings, persona_id: str, name: str, status: str) -> str:
+def _insert_topic(
+    settings, persona_id: str, name: str, status: str,
+    expires_at: str = "2099-01-01T00:00:00Z",
+) -> str:
     """直接造一个主题。第一步没有摘要，没有把候选转正的产品入口，只能这样造。"""
     topic_id = new_id("topic")
     conn = connect(settings.db_path)
@@ -167,11 +175,42 @@ def _insert_topic(settings, persona_id: str, name: str, status: str) -> str:
                 "current_round_no,round_started_at,round_expires_at,created_at,updated_at) "
                 "VALUES (?,?,?,?,?,'human',1,?,?,?,?)",
                 (topic_id, persona_id, name, daily_materials.normalize_topic_name(name), status,
-                 _TS, "2099-01-01T00:00:00Z", _TS, _TS),
+                 _TS, expires_at, _TS, _TS),
             )
     finally:
         conn.close()
     return topic_id
+
+
+def _insert_digest(settings, persona_id: str, topic_id: str, body: str) -> str:
+    """给主题挂一版摘要：正文按真实布局写文件，摘要头指向这一版。
+
+    不走 ``run_synthesis`` 是因为这个文件只验机制，不验模型；而从判定那条路
+    造摘要要配模型、造材料、跑判定，链条太长，失败了也不知道是谁的问题。
+    """
+    digest_id = new_id("digest")
+    revision_id = new_id("digestrev")
+    relative = f"personas/{persona_id}/topic-digests/{topic_id}/revisions/{revision_id}.md"
+    sha = daily_topic_digests._write_digest_file(settings, relative, body)
+    conn = connect(settings.db_path)
+    try:
+        with tx(conn):
+            conn.execute(
+                "INSERT INTO daily_topic_digests (id,persona_id,topic_id,"
+                "current_revision_id,status,created_at,updated_at) "
+                "VALUES (?,?,?,?,'ok',?,?)",
+                (digest_id, persona_id, topic_id, revision_id, _TS, _TS),
+            )
+            conn.execute(
+                "INSERT INTO daily_topic_digest_revisions (id,digest_id,persona_id,topic_id,"
+                "revision_no,title,relative_path,sha256,body_chars,state,model_role,"
+                "prompt_version,created_at) "
+                "VALUES (?,?,?,?,1,'测试摘要',?,?,?,'current','topic_digest','',?)",
+                (revision_id, digest_id, persona_id, topic_id, relative, sha, len(body), _TS),
+            )
+    finally:
+        conn.close()
+    return revision_id
 
 
 # ── 段落编号 ────────────────────────────────────────────────
@@ -1251,3 +1290,118 @@ def test_superseded_material_marked_but_history_kept(client, settings):
     assert old[0]["superseded_by_revision_id"] == revised["revision_id"]
     # 旧判定一条都没少。
     assert len(_rows(settings, "SELECT id FROM daily_material_judgements")) == 2
+
+
+# ── 参考清单：过期候选不进 ──────────────────────────────────
+def test_expired_candidate_not_offered_to_judge(client, settings):
+    """过期候选不能出现在判定清单里。
+
+    过期候选领不到（``claim_candidate`` 认 ``round_expires_at > now`` 是硬条件），
+    也退不出（本轮已达标时 ``expire_candidates`` 只标 blocked，从不 ``_release``）。
+    模型一旦把新段落 propose 给它，材料就沉进一个既建不出摘要、也退不出来的池子。
+    所以这个名字不该被递给模型看见。
+    """
+    persona = _persona(client)
+    live = _insert_topic(settings, persona["id"], "服务器日志", "candidate")
+    dead = _insert_topic(
+        settings, persona["id"], "服务器日志清理", "candidate",
+        expires_at="2026-01-01T00:00:00Z",
+    )
+    formal = _insert_topic(
+        settings, persona["id"], "租房搬家", "active",
+        expires_at="2026-01-01T00:00:00Z",
+    )
+
+    conn = connect(settings.db_path)
+    try:
+        related = daily_materials.relevant_topics(
+            conn, persona["id"], ["服务器日志又满了，logrotate 一直没装。"],
+            now="2026-11-15T00:00:00Z",
+        )
+    finally:
+        conn.close()
+
+    ids = [item["id"] for item in related]
+    assert live in ids                      # 未过期候选：照常给
+    assert dead not in ids                  # 过期候选：拿掉
+    # 正式主题的 round_expires_at 是候选轮的遗留值，转正之后通常早就过去了。
+    # 只拿时间过滤会把 active 一起扫掉，所以这一条必须钉住。
+    assert formal in ids
+
+
+# ── 参考清单：带上摘要首尾节选 ──────────────────────────────
+def test_topic_excerpt_keeps_short_body_whole():
+    """不超过 400 字就整段给——半截摘要比没有更误导。"""
+    body = "短摘要内容" * 60   # 300 字
+    assert len(body) == 300
+    assert daily_materials._topic_excerpt(body) == body
+
+
+def test_topic_excerpt_trims_long_body_to_head_and_tail():
+    """超过 400 字：开头 200 + 结尾 200，中间明确标省略。"""
+    head, middle, tail = "开" * 200, "中" * 300, "尾" * 200
+    excerpt = daily_materials._topic_excerpt(head + middle + tail)
+    assert excerpt.startswith(head)
+    assert excerpt.endswith(tail)
+    assert "中" not in excerpt          # 中间整段被掐掉，不是随机抽一段
+    assert "……" in excerpt              # 省略必须有信号，不能让模型当全文
+    assert len(excerpt) == 200 + len("\n……\n") + 200
+
+
+def test_topic_excerpt_of_empty_body_is_empty():
+    assert daily_materials._topic_excerpt("") == ""
+    assert daily_materials._topic_excerpt("   \n\n  ") == ""
+
+
+def test_topic_list_carries_digest_excerpt(client, settings):
+    """正式主题的摘要正文要从文件读出来，接在名字后面给模型看。"""
+    persona = _persona(client)
+    topic = _insert_topic(settings, persona["id"], "租房搬家", "active")
+    body = "搬家前整理了三箱书。\n" + ("中" * 400) + "\n最后把钥匙还给了房东。"
+    _insert_digest(settings, persona["id"], topic, body)
+
+    conn = connect(settings.db_path)
+    try:
+        related = daily_materials.relevant_topics(
+            conn, persona["id"], ["周末搬家，东西太多"], now="2026-11-15T00:00:00Z",
+        )
+    finally:
+        conn.close()
+
+    assert related[0]["id"] == topic
+    assert related[0]["digest_path"].endswith(".md")
+
+    enriched = daily_materials._attach_topic_excerpts(settings, related)
+    excerpt = enriched[0]["excerpt"]
+    assert excerpt.startswith("搬家前整理了三箱书。")
+    assert excerpt.endswith("最后把钥匙还给了房东。")
+    assert "……" in excerpt
+
+
+def test_candidate_without_digest_shows_placeholder(client, settings):
+    """候选没有摘要，清单要明说"暂无"，而不是留一行空白让模型猜。"""
+    payload = daily_materials._build_user_payload(
+        {"id": "material_1"}, ["第一段", "第二段"], [1],
+        [
+            {"id": "topic_a", "name": "租房搬家", "status": "active", "excerpt": "搬家正文"},
+            {"id": "topic_b", "name": "猫咪夜闹", "status": "candidate"},
+        ],
+    )
+    assert "已有主题清单（id | 名称 | 状态 + 摘要节选）" in payload
+    assert "    搬家正文" in payload
+    assert "    暂无摘要" in payload
+    # 节选必须挂在各自的主题名下面：模型照着顺序读，串行就会归错地方。
+    assert payload.index("topic_a") < payload.index("搬家正文") < payload.index("topic_b")
+
+
+def test_unreadable_digest_file_degrades_to_name_only(client, settings, caplog):
+    """正文文件读不出来时只降级，绝不让整批判定失败；但必须留一行 warning。"""
+    topic = {
+        "id": "topic_missing", "name": "旧主题", "status": "active",
+        "digest_path": "personas/nobody/topic-digests/topic_missing/revisions/none.md",
+        "digest_sha256": "0" * 64,
+    }
+    with caplog.at_level("WARNING"):
+        enriched = daily_materials._attach_topic_excerpts(settings, [topic])
+    assert enriched[0]["excerpt"] == ""
+    assert "摘要正文读不出来" in caplog.text

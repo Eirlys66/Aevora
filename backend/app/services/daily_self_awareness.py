@@ -156,6 +156,8 @@ def _save_revision(
     origin: str = "curated",
     chat_source_user_message_id: str | None = None,
     card_source_ids: list[str] | None = None,
+    edit_actor: str | None = None,
+    preserve_card_revisions: bool = False,
     _conn=None,
 ) -> dict[str, Any]:
     # 批次调用方持有整个发布事务；独立写入仍使用原有恢复流程。
@@ -195,6 +197,7 @@ def _save_revision(
     sha256 = hashlib.sha256(content_bytes).hexdigest()
     digest = canonical_digest({
         "entity_id": entity_id,
+        **({"edit_actor": edit_actor, "source_revision": expected_revision_id} if edit_actor else {}),
         "title": title,
         "body": body,
         "source_memory_ids": source_memory_ids,
@@ -315,10 +318,18 @@ def _save_revision(
                 )
             # 心语卡出处是 reflection 渠道的专属来源；其他渠道一律不带，
             # 防止 chat/curated 的条目悄悄混进卡片出处。
-            card_sources = (
-                _validate_card_sources(conn, persona_id, card_source_ids or [])
-                if origin == "reflection" else []
-            )
+            if preserve_card_revisions:
+                if not edit_actor or not entity_id or not expected_revision_id or origin != "reflection":
+                    raise InvalidRequest("只有已有反思认知的人工修订可保留冻结卡片版本")
+                card_sources = [(r[0], r[1]) for r in conn.execute(
+                    "SELECT card_id,card_revision_id FROM daily_self_awareness_card_sources "
+                    "WHERE revision_id=? AND self_awareness_id=? AND persona_id=? ORDER BY source_no",
+                    (expected_revision_id, entity_id, persona_id))]
+            else:
+                card_sources = (
+                    _validate_card_sources(conn, persona_id, card_source_ids or [])
+                    if origin == "reflection" else []
+                )
             if origin != "reflection" and card_source_ids:
                 raise InvalidRequest("只有 reflection 渠道允许登记心语卡来源")
             for card_no, (card_id, card_revision_id) in enumerate(card_sources, 1):
@@ -330,7 +341,8 @@ def _save_revision(
                      card_revision_id, now),
                 )
             _event(conn, entity_id, persona_id, "daily.self_awareness.revision_prepared",
-                   {"revision_no": revision_no, "source_t2_count": len(ordered_sources)}, revision_id)
+                   {"revision_no": revision_no, "source_t2_count": len(ordered_sources),
+                    **({"edit_actor": edit_actor} if edit_actor else {})}, revision_id)
         _write_pending(settings, conn, persona_id, entity_id, revision_id, content, sha256)
         return ({"id": entity_id, "revision_id": revision_id} if _conn is not None
                 else _read_revision(settings, entity_id, revision_id))

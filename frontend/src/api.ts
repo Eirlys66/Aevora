@@ -218,7 +218,16 @@ export interface DailyAlbumItem {
   assistant_message_id: string | null;
 }
 
+export interface ModelConnectionChoice {
+  base_url?: string | null; model?: string | null; account_id?: string | null;
+  max_input_tokens?: number | null; hard_input_tokens?: number | null; model_context_tokens?: number | null;
+  credential_configured?: boolean;
+}
 export interface DailyModelProfile {
+  model_context_tokens?: number | null;
+  window_notice?: string | null;
+  account_id?: string | null;
+  connections?: { openai_compatible: ModelConnectionChoice; chatgpt_subscription: ModelConnectionChoice } | null;
   role: string;
   title: string;
   provider: string;
@@ -312,6 +321,19 @@ export const createDailyConversation = (
 export const listDailyMessages = (conversationId: string) =>
   request<{ messages: DailyMessage[] }>(`/daily/conversations/${encodeURIComponent(conversationId)}/messages`)
     .then((r) => r.messages);
+
+export interface DailyMessageRecall {
+  message_id: string;
+  turn_id: string;
+  state: "available" | "empty" | "unavailable" | "partial";
+  reason?: "legacy" | "integrity";
+  items: {
+    id: string; title: string; content: string; preceding_content: string | null;
+    source_kind: string | null; entity_id: string | null; revision_id: string | null; paragraph_no: number | null;
+  }[];
+}
+export const getDailyMessageRecall = (conversationId: string, messageId: string, signal: AbortSignal) =>
+  request<DailyMessageRecall>(`/daily/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/recall`, { signal });
 export const sendDailyTurn = (
   conversationId: string, content: string, idempotencyKey: string,
   skipDistillationCheck = false, assetIds: string[] = [],
@@ -478,6 +500,7 @@ export const listModelProfiles = () =>
   request<{ profiles: DailyModelProfile[]; roles: Record<string, string> }>("/daily/model-profiles");
 export const saveModelProfile = (role: string, body: {
   provider: string; base_url: string; model: string; api_key?: string; clear_credential?: boolean;
+  account_id?: string; model_context_tokens?: number | null;
   max_input_tokens?: number | null;
   hard_input_tokens?: number | null;
 }) => request<DailyModelProfile>(`/daily/model-profiles/${encodeURIComponent(role)}`, {
@@ -502,7 +525,32 @@ export interface DailyDistillationBatch {
   remainder_messages?: number | null;
 }
 
+export interface DailyCacheUsage {
+  prompt_tokens: number | null;
+  cached_tokens: number | null;
+  hit_ratio: number | null;
+  complete: boolean;
+  requests: { prompt_tokens: number | null; cached_tokens: number | null; hit_ratio: number | null; measured_at: string }[];
+}
 export interface DailyDistillationStatus {
+  cache_usage?: DailyCacheUsage | null;
+  distillation_running?: boolean;
+  server_time?: string;
+  idle_scheduler_enabled?: boolean;
+  context_capacity?: {
+    configured: boolean;
+    estimated_tokens: number | null;
+    measured_at: string | null;
+    work_tokens: number | null;
+    hard_input_tokens: number | null;
+    display_limit: number | null;
+    input_limit: number | null;
+    stale_after_distillation: boolean;
+    count_triggered: boolean;
+    count_threshold: number;
+    notice_ratio: number | null;
+    block_ratio: number | null;
+  };
   /** 窗口设置，切到空闲/手动模式时也不变。 */
   retain_count: number;
   mode: DailyDistillMode;
@@ -1175,3 +1223,147 @@ export interface DatabaseMaintenance {
 }
 
 export const getDatabaseMaintenance = () => request<DatabaseMaintenance>("/maintenance");
+
+// Chat streams are presentation records, never extra chat messages.
+export interface ChatSegment { model_request_id: string; text: string; phase: string }
+export interface ChatTool { call_id: string; name: string; status: string }
+export interface ChatStreamState {
+  turn_id: string; conversation_id: string; attempt_id: string;
+  turn_status: string; state: string; seq: number; min_seq: number;
+  display_mode: string; stop_reason: string | null;
+  segments: ChatSegment[]; tools: ChatTool[]; retained: boolean; cancel_requested: boolean;
+  user_message_id: string; assistant_message_id: string | null;
+  error: { code: string; message: string; detail: Record<string, unknown> } | null;
+}
+export interface ChatStreamEvent {
+  turn_id: string; attempt_id: string; seq: number; type: string;
+  model_request_id: string | null; payload: Record<string, unknown>;
+}
+export const startDailyTurn = (conversationId: string, content: string, key: string,
+  skip = false, assetIds: string[] = []) => request<ChatStreamState>(
+    `/daily/conversations/${encodeURIComponent(conversationId)}/turns/start`,
+    { method: "POST", body: JSON.stringify({ content, idempotency_key: key,
+      skip_distillation_check: skip, asset_ids: assetIds }) });
+export const lookupDailyTurn = (conversationId: string, key: string) => request<ChatStreamState>(
+  `/daily/conversations/${encodeURIComponent(conversationId)}/turns/lookup?idempotency_key=${encodeURIComponent(key)}`);
+export const getDailyTurnStatus = (conversationId: string, turnId: string) => request<ChatStreamState>(
+  `/daily/conversations/${encodeURIComponent(conversationId)}/turns/${encodeURIComponent(turnId)}/status`);
+
+/** SSE fields and multiline data, CRLF and UTF-8 may span arbitrary chunks. */
+export async function streamDailyTurn(state: ChatStreamState, signal: AbortSignal,
+  onEvent: (event: ChatStreamEvent) => void, onSnapshot: (snapshot: ChatStreamState) => void): Promise<void> {
+  const headers = new Headers({ Accept: "text/event-stream" });
+  if (getApiToken()) headers.set("Authorization", `Bearer ${getApiToken()}`);
+  const response = await fetch(`${BASE}/daily/conversations/${encodeURIComponent(state.conversation_id)}`
+    + `/turns/${encodeURIComponent(state.turn_id)}/stream?attempt_id=${encodeURIComponent(state.attempt_id)}&after=${state.seq}`,
+    { headers, signal });
+  if (!response.ok) await throwApiError(response);
+  if (!response.body) throw new Error("浏览器未提供流式响应");
+  const reader = response.body.getReader(); const decoder = new TextDecoder("utf-8", { fatal: true });
+  let buffer = ""; let fields: string[] = [];
+  const dispatch = () => {
+    const data = fields.filter((line) => line.startsWith("data:")).map((line) => line.slice(5).replace(/^ /, "")).join("\n");
+    const kind = fields.find((line) => line.startsWith("event:"))?.slice(6).trim(); fields = [];
+    if (!data) return;
+    if (kind === "snapshot") onSnapshot(JSON.parse(data) as ChatStreamState);
+    else onEvent(JSON.parse(data) as ChatStreamEvent);
+  };
+  try {
+    while (true) {
+      const { done, value } = await reader.read(); buffer += decoder.decode(value, { stream: !done });
+      if (buffer.length > 2_000_000) throw new Error("流数据帧过大");
+      let index: number;
+      while ((index = buffer.indexOf("\n")) >= 0) {
+        const line = buffer.slice(0, index).replace(/\r$/, ""); buffer = buffer.slice(index + 1);
+        if (!line) dispatch(); else if (!line.startsWith(":")) fields.push(line);
+      }
+      if (done) break;
+    }
+    // An unterminated final frame is not a completion signal. Status is queried.
+  } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
+}
+
+export const currentDailyTurn = (conversationId: string) => request<{stream: ChatStreamState | null}>(
+  `/daily/conversations/${encodeURIComponent(conversationId)}/turns/current`).then((r) => r.stream);
+
+export interface ChatGPTAccount {
+  id: string; email: string; label: string; plan_enabled: boolean; connected: boolean; needs_reconnect: boolean;
+}
+export const listChatGPTAccounts = () => request<{ accounts: ChatGPTAccount[] }>("/daily/chatgpt/accounts").then(r => r.accounts);
+export const listChatGPTModels = (accountId: string, signal?: AbortSignal) => request<{ models: { id: string; name: string }[] }>(`/daily/chatgpt/accounts/${encodeURIComponent(accountId)}/models`, { signal }).then(r => r.models);
+export const disconnectChatGPT = (accountId: string) => request<{ disconnected: boolean; revocation_confirmed: boolean }>(`/daily/chatgpt/accounts/${encodeURIComponent(accountId)}`, { method: "DELETE" });
+export const checkChatGPT = (account_id: string, model: string) => request<{ completed: boolean; message: string }>("/daily/chatgpt/check", { method: "POST", body: JSON.stringify({ account_id, model }) });
+export async function downloadChatGPTConnector(): Promise<void> {
+  const token = getApiToken();
+  const response = await fetch(BASE + "/daily/chatgpt/connector", { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+  if (!response.ok) await throwApiError(response);
+  const url = URL.createObjectURL(await response.blob());
+  const anchor = document.createElement("a");
+  anchor.href = url; anchor.download = "aevora-chatgpt-connector.zip"; anchor.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export type ChatGPTLogin = {
+  id: string; state: "waiting" | "authorizing" | "receiving" | "connected" | "cancelled" | "expired" | "failed";
+  expires_at: number; message: string; account_id?: string; launch_uri?: string;
+};
+export const startChatGPTLogin = (account_id?: string) => request<ChatGPTLogin>("/daily/chatgpt/login", {
+  method: "POST", body: JSON.stringify({ origin: window.location.origin, account_id }),
+});
+export const getChatGPTLogin = (id: string, signal?: AbortSignal) => request<ChatGPTLogin>(`/daily/chatgpt/login/${encodeURIComponent(id)}`, { signal });
+export const cancelChatGPTLogin = (id: string) => request<ChatGPTLogin>(`/daily/chatgpt/login/${encodeURIComponent(id)}`, { method: "DELETE" });
+export async function downloadChatGPTLogin(id: string): Promise<void> {
+  const token = getApiToken();
+  const response = await fetch(BASE + `/daily/chatgpt/login/${encodeURIComponent(id)}/windows`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+  if (!response.ok) await throwApiError(response);
+  const url = URL.createObjectURL(await response.blob());
+  const anchor = document.createElement("a");
+  anchor.href = url; anchor.download = "Aevora-ChatGPT-Login.exe"; anchor.click();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
+// Memory browser uses the same authenticated client as the existing panels.
+export type MemoryKind = "batch" | "memory" | "card" | "material" | "topic" | "cognition" | "core" | "run" | "user" | "assistant";
+export interface MemoryLink { kind: MemoryKind; id: string; title: string; relation?: string; revision_id?: string | null; expected_sha256?: string }
+export interface MemoryItem extends MemoryLink { status: string; created_at: string }
+export interface MemoryRevision { id: string; title: string; revision_no: number; state: string; created_at: string }
+export interface MemoryHistory { items: MemoryRevision[]; has_more: boolean }
+export interface MemoryDetail extends MemoryLink {
+  status: string; body: string; edit_body: string; body_limit?: number; editable: boolean; revision_no?: number; revision_state?: string;
+  conversation_id?: string; notes: string[]; links: MemoryLink[]; link_total?: number; links_has_more?: boolean;
+  records: {title: string; text: string}[]; records_truncated?: boolean; history: MemoryHistory;
+}
+const memoryPath = (persona: string) => `/daily/personas/${encodeURIComponent(persona)}/memory-center`;
+export const getMemoryOverview = (persona: string, signal: AbortSignal) => request<{counts: Record<string, number>}>(memoryPath(persona), {signal});
+export const listMemoryItems = (persona: string, kind: MemoryKind, offset: number, q: string, conversation: string, signal: AbortSignal, filters: {status:string;since:string;until:string}) =>
+  request<{items: MemoryItem[]; total: number; has_more: boolean}>(`${memoryPath(persona)}/items/${kind}?${new URLSearchParams({offset: String(offset), q, ...filters, ...(conversation ? {conversation} : {})})}`, {signal});
+export const getMemoryDetail = (persona: string, item: MemoryLink, signal: AbortSignal, linkOffset = 0) =>
+  request<MemoryDetail>(`${memoryPath(persona)}/items/${item.kind}/${encodeURIComponent(item.id)}?${new URLSearchParams({link_offset: String(linkOffset), ...(item.revision_id ? {revision: item.revision_id} : {}), ...(item.expected_sha256 ? {expected_sha256: item.expected_sha256} : {})})}`, {signal});
+export const getMemoryHistory = (persona: string, item: MemoryLink, offset: number, signal: AbortSignal) =>
+  request<MemoryHistory>(`${memoryPath(persona)}/items/${item.kind}/${encodeURIComponent(item.id)}/revisions?offset=${offset}`, {signal});
+export const correctMemoryText = (persona: string, item: MemoryLink, body: {title: string; body: string; expected_revision_id: string; idempotency_key: string}) =>
+  request<{id: string; revision_id: string}>(`${memoryPath(persona)}/items/${item.kind}/${encodeURIComponent(item.id)}/revisions`, {method: "POST", body: JSON.stringify(body)});
+
+export interface MemoryPrompt {
+  key: string; label: string; role: string; group: string; description: string; availability: string;
+  body: string; revision: string; saved_at: string | null; fixed: string; max_body_chars: number;
+  previous: {body: string; revision: string; saved_at: string} | null;
+}
+export const getMemoryPrompts = (signal?: AbortSignal) => request<{items: MemoryPrompt[]}>("/daily/memory-prompts", {signal});
+export const saveMemoryPrompt = (key: string, body: {body: string; expected_revision: string; request_id: string}) =>
+  request<MemoryPrompt>(`/daily/memory-prompts/${encodeURIComponent(key)}`, {method:"PUT", body:JSON.stringify(body)});
+export const rollbackMemoryPrompt = (key: string, body: {expected_revision: string; request_id: string}) =>
+  request<MemoryPrompt>(`/daily/memory-prompts/${encodeURIComponent(key)}/rollback`, {method:"POST", body:JSON.stringify(body)});
+
+export type StarcoreCategory = "action" | "reply" | "recovered";
+export type StarcoreNotice = {
+  id:number; category:StarcoreCategory; kind:string; title:string; body:string;
+  persona_id:string|null; persona_name:string|null; conversation_id:string|null; conversation_name:string|null;
+  source_kind:string; source_id:string; message_id:string|null;
+  created_at:string; updated_at:string; read_at:string|null; resolved_at:string|null; target:string|null;
+};
+export type StarcoreCounts = Record<StarcoreCategory,{total:number;unread:number}>;
+export const getStarcoreCounts = (signal?:AbortSignal) => request<StarcoreCounts>("/starcore/counts",{signal});
+export const getStarcoreNotices = (category:StarcoreCategory,before?:number,signal?:AbortSignal) => request<{items:StarcoreNotice[];next_before:number|null}>(`/starcore/notifications?${new URLSearchParams({category,...(before?{before:String(before)}:{})})}`,{signal});
+export const readStarcoreNotices = (ids:number[]) => request<{ok:boolean}>("/starcore/read",{method:"POST",body:JSON.stringify({ids})});
+export const seeAssistantReplies = (conversation:string,message_ids:string[],signal?:AbortSignal) => request<{ok:boolean}>(`/starcore/conversations/${encodeURIComponent(conversation)}/seen`,{method:"POST",body:JSON.stringify({message_ids}),signal});

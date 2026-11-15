@@ -14,6 +14,8 @@
 
 from __future__ import annotations
 
+from . import memory_prompts
+
 from . import token_count
 
 from ..model_profiles import character_capacity
@@ -53,25 +55,7 @@ _RETRY_DELAYS = (2.0, 5.0)
 _MAX_TITLE = 200
 _MAX_BODY = 2000
 
-_SYSTEM_PROMPT = """你是认知整理器。用户在「心语卡」里写下了一批反思，现在把它们交给你，请你判断：这些反思里有没有值得沉淀为「认知条目」的东西。
-
-认知条目是经过判断的、关于自己的稳定认识；心语卡只是当时的记录与素材。多数反思不值得变成认知，这是正常的。
-
-可选动作（每张卡必须且只能落进一个决定）：
-- new：这次选中的卡片合起来足够支撑一条新的认知。给 title（不超过 30 字）与 body（第一人称，400 字以内，写成一段自洽的话）。
-- merge：这些卡片说的其实就是「已有认知」里的某一条，把卡片里的新信息并进去。target_t3_id 必须取自下面的列表，并给出合并后的完整 title 与 body。
-- skip：只是情绪、随想或重复，不形成认知。reason 写清为什么不值得。
-
-规则：
-- 宁 skip 不硬凑。一张卡不足以支撑稳定认识时，skip。
-- 同一件事不要拆成两条：相关的卡放同一个决定的 card_ids 里一起处理。
-- 已有认知里已经表达了同样的意思，必须 merge，不要新建重复条目。
-- body 不要出现「卡片」「以上」「综上」这类整理痕迹，也不要复述来源编号。
-- 只输出 JSON，不要任何解释文字。
-
-输出格式：
-{"decisions":[{"card_ids":["..."],"action":"new","title":"...","body":"...","reason":"..."}]}
-merge 时额外带 "target_t3_id"；skip 只需 card_ids 与 reason。"""
+_SYSTEM_PROMPT = memory_prompts.builtin('reflection').render()
 
 _JSON_FENCE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.S)
 
@@ -359,7 +343,7 @@ def _t3_text(settings: Settings, rows: list[dict[str, Any]], ceiling: int) -> st
     limit = _T3_SUMMARY_CHARS
     while True:
         text = _t3_lines(settings, rows, limit)
-        if ceiling <= 0 or len(text) + len(_SYSTEM_PROMPT) + 2000 <= ceiling or limit <= 40:
+        if ceiling <= 0 or len(text) + len(memory_prompts.current("reflection")) + 2000 <= ceiling or limit <= 40:
             return text
         limit //= 2
 
@@ -379,7 +363,7 @@ def _fit_cards(
     ceiling = character_capacity(profile) - _PROMPT_RESERVE_CHARS
     if ceiling <= 0:
         return cards
-    overhead = len(_SYSTEM_PROMPT) + len(t3_text) + 600
+    overhead = len(memory_prompts.current("reflection")) + len(t3_text) + 600
     if overhead + len(_card_lines(cards)) <= ceiling:
         return cards
     share = max((ceiling - overhead) // max(len(cards), 1), 200)
@@ -466,6 +450,7 @@ def _target_t2_sources(conn, entity_id: str, revision_id: str) -> list[str]:
     ).fetchall()]
 
 
+@memory_prompts.scoped("reflection")
 def run_review(
     settings: Settings, persona_id: str, card_ids: list[str], *,
     now: str | None = None,
@@ -532,11 +517,12 @@ def run_review(
         t3_text = _t3_text(settings, t3_rows, ceiling)
         fitted = _fit_cards(cards, t3_text, profile)
         messages = [
-            {"role": "system", "content": _SYSTEM_PROMPT},
+            {"role": "system", "content": memory_prompts.current("reflection")},
             {"role": "user", "content":
                 "## 待整理的反思心语卡\n" + _card_lines(fitted) +
                 "\n\n## 已有认知（可 merge 进其中一条）\n" + t3_text},
         ]
+        memory_prompts.check_capacity(profile, messages)
         value = _extract_json(_request(profile, messages))
         raw = value.get("decisions")
         if not isinstance(raw, list) or not raw:

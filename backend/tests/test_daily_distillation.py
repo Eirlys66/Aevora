@@ -599,7 +599,7 @@ def test_deleted_latest_t1_restores_source_messages(client, settings, monkeypatc
     assert response.status_code == 200, response.text
     chat = _chat_calls(calls)[-1]
     history = _chat_history(chat["messages"])
-    assert any(item["content"] == "message 0" for item in history), "T1 被删后原文必须回到上下文"
+    assert any(item["content"].split("［时间信息结束］\n\n", 1)[-1] == "message 0" for item in history), "T1 被删后原文必须回到上下文"
     assert "蒸馏记忆" not in chat["messages"][0]["content"]
 
 

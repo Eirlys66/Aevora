@@ -348,6 +348,7 @@ class Worker:
         self._stop = threading.Event()
         self._last_reclaim = 0.0
         self._last_checkpoint = 0.0
+        self._last_notifications = 0.0
 
     # ── 生命周期 ──────────────────────────────────────────────
     def install_signal_handlers(self) -> None:
@@ -373,6 +374,13 @@ class Worker:
     # ── 单轮 ──────────────────────────────────────────────────
     def run_once(self) -> bool:
         now = time.monotonic()
+        if now - self._last_notifications >= 30:
+            self._last_notifications = now
+            try:
+                from app.services.notifications import reconcile
+                reconcile(self.settings)
+            except Exception:
+                log.warning("通知状态补查失败，稍后再试", exc_info=True)
         if now - self._last_reclaim >= self.reclaim_interval:
             self._last_reclaim = now
             reclaimed = jobs_svc.reclaim_expired_leases(self.settings)

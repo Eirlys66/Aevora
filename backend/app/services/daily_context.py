@@ -457,11 +457,15 @@ def build_history(
     # 本次重建中已实际注入正文的主题段落键（跨回合累积）：后续去重引用
     # 只有在正文确实仍由更早承载者注入时才跳过（审计 P2-5）。
     reconstructed_keys: set[tuple[str, str, str, int]] = set()
+    from .daily_time import message_time
     for item in undistilled:
         message_start = len(history)
         turn_id = item["turn_id"]
         role = "user" if item["kind"] == "user" else "assistant"
         content = item["content"] or ""
+        time_info = message_time(conn, settings, item, current_turn_id)
+        if time_info:
+            content = time_info + "\n\n" + content
         if role == "user":
             tool_rows: list[dict[str, Any]] = []
             if history_items.get(turn_id):
@@ -539,6 +543,8 @@ def build_history(
                             "role": "assistant",
                             "content": payload.get("content"),
                             "tool_calls": payload.get("tool_calls") or [],
+                            **({"_response_items": payload["response_items"], "_response_scope": payload["response_scope"]}
+                               if payload.get("response_items") else {}),
                         })
                     else:
                         history.append({

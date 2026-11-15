@@ -265,6 +265,7 @@ def _save_revision(
     topic_id: str | None = None,
     conn: sqlite3.Connection | None = None,
     memory_kind: Literal["event", "batch"] | None = None,
+    edit_actor: str | None = None,
 ) -> dict[str, Any]:
     """写入一个记忆/卡片版本。
 
@@ -302,6 +303,7 @@ def _save_revision(
         "title": title,
         "body": clean_body,
         "sources": refs,
+        **({"edit_actor": edit_actor, "edit_basis": expected_revision_id} if edit_actor else {}),
         "memory_ids": linked_memory_ids,
         "link_source": link_source if kind == "card" else None,
         "card_type": card_type if kind == "card" else None,
@@ -463,7 +465,7 @@ def _save_revision(
                     conn,
                     persona_id=persona_id,
                     event_type=f"{spec['event_prefix']}.revision_prepared",
-                    payload={"revision_no": revision_no},
+                    payload={"revision_no": revision_no, **({"edit_actor": edit_actor} if edit_actor else {})},
                     **{entity_field: entity_id, revision_field: revision_id},
                 )
                 revision_state = "pending"
