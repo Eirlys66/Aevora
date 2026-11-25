@@ -2,7 +2,7 @@
 
 ### 让过去有归处，让未来有可能
 
-**Aevora — An Evolving AI Companion & Memory System**
+**Aevora — An Evolving AI System for Memory & Companionship**
 
 [![Aevora 总体架构图](docs/assets/aevora-overview.png)](docs/assets/aevora-overview.png)
 
