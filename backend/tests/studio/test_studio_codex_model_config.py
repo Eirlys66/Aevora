@@ -268,3 +268,26 @@ def test_real_cli_argv_explicit_model_effort_on_exec_resume_and_midturn_change(c
     assert r6["turn"]["config_verification"] == "mismatch"
     assert "模型不一致" in (r6["turn"]["config_mismatch_detail"] or "")
     assert "思考等级不一致" in (r6["turn"]["config_mismatch_detail"] or "")
+
+
+def test_read_rollout_actual_model_effort_uses_latest_turn_context_and_rejects_traversal(tmp_path):
+    import json
+    from app.services.studio_codex import _read_rollout_actual_model_effort
+
+    codex_home = tmp_path / "studio-codex"
+    tid = "01a2945a-ebb0-7410-b868-64ee1ca55b53"
+    rollout_dir = codex_home / "sessions" / "2026" / "12" / "21"
+    rollout_dir.mkdir(parents=True)
+    rollout_file = rollout_dir / f"rollout-2026-12-21T00-48-37-{tid}.jsonl"
+    rollout_file.write_text(
+        "\n".join([
+            json.dumps({"type": "session_meta", "payload": {"id": tid}}),
+            json.dumps({"type": "turn_context", "payload": {"model": "gpt-6-astra", "effort": "high"}}),
+            json.dumps({"type": "turn_context", "payload": {"model": "gpt-6-sol", "effort": "medium"}}),
+        ]) + "\n",
+        encoding="utf-8",
+    )
+
+    assert _read_rollout_actual_model_effort(str(codex_home), tid) == ("gpt-6-sol", "medium")
+    assert _read_rollout_actual_model_effort(str(codex_home), "nonexistent-tid") == (None, None)
+    assert _read_rollout_actual_model_effort(str(codex_home), "../escape") == (None, None)

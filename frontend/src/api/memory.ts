@@ -1,20 +1,6 @@
 /** Memory browser, atomic sources, topics, reviews, prompts and private letters. */
 import { request } from "./client";
 
-export interface UnattachedEmotionCardReminder {
-  id: string;
-  title: string;
-  created_at: string;
-  revision_id: string;
-  revision_no: number;
-  overdue: boolean;
-}
-
-export const listUnattachedEmotionCardReminders = (personaId: string) =>
-  request<{ cards: UnattachedEmotionCardReminder[]; count: number; overdue_after_hours: number }>(
-    `/daily/personas/${encodeURIComponent(personaId)}/emotion-cards/unattached?overdue_only=true&limit=50`,
-  );
-
 export interface TopicDigestActive {
   nightly_locked?: boolean;
   id: string;

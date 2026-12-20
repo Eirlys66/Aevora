@@ -153,3 +153,51 @@ def test_timestamp_writers_use_utc_seconds(settings):
     assert iso_utc(datetime.fromisoformat('2026-11-11T08:00:00.123456+08:00')) == '2026-11-11T00:00:00Z'
     assert daily_recall_index._lease_until('2026-11-11T00:00:00.123456Z').endswith('Z')
     assert '.' not in daily_executor._now()
+
+
+def test_slow_tx_splits_lock_wait_and_exec_timing(settings, caplog):
+    import re
+    import threading
+
+    # Case 1: Slow work inside transaction -> exec dominates, lock_wait small
+    conn = connect(settings.db_path)
+    try:
+        with caplog.at_level("WARNING", logger="aevora.db"):
+            with tx(conn):
+                time.sleep(0.23)
+    finally:
+        conn.close()
+    m1 = re.search(r"slow transaction ([0-9.]+) ms \(lock_wait=([0-9.]+) ms, exec=([0-9.]+) ms\)", caplog.text)
+    assert m1 is not None, caplog.text
+    assert float(m1.group(3)) >= 200.0
+    assert float(m1.group(2)) < 150.0
+
+    # Case 2: Competing write lock -> lock_wait dominates, exec small
+    caplog.clear()
+    waiter = connect(settings.db_path)
+    locked = threading.Event()
+
+    def hold_lock():
+        holder = connect(settings.db_path)
+        try:
+            holder.execute("BEGIN IMMEDIATE")
+            locked.set()
+            time.sleep(0.25)
+            holder.execute("COMMIT")
+        finally:
+            holder.close()
+
+    t = threading.Thread(target=hold_lock)
+    t.start()
+    try:
+        assert locked.wait(timeout=2)
+        with caplog.at_level("WARNING", logger="aevora.db"):
+            with tx(waiter):
+                waiter.execute("SELECT 1")
+    finally:
+        t.join(timeout=3)
+        waiter.close()
+    m2 = re.search(r"slow transaction ([0-9.]+) ms \(lock_wait=([0-9.]+) ms, exec=([0-9.]+) ms\)", caplog.text)
+    assert m2 is not None, caplog.text
+    assert float(m2.group(2)) >= 180.0
+    assert float(m2.group(3)) < 150.0

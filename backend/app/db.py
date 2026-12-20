@@ -51,8 +51,10 @@ def tx(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
     """
     caller = traceback.extract_stack(limit=3)[0]
     started = time.monotonic()
+    exec_started: float | None = None
     try:
         conn.execute("BEGIN IMMEDIATE")
+        exec_started = time.monotonic()
         try:
             yield conn
             conn.execute("COMMIT")
@@ -61,10 +63,18 @@ def tx(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
                 conn.execute("ROLLBACK")
             raise
     finally:
-        elapsed_ms = (time.monotonic() - started) * 1000
+        finished = time.monotonic()
+        elapsed_ms = (finished - started) * 1000
+        if exec_started is None:
+            lock_wait_ms = elapsed_ms
+            exec_ms = 0.0
+        else:
+            lock_wait_ms = (exec_started - started) * 1000
+            exec_ms = (finished - exec_started) * 1000
         if elapsed_ms > 200:
             logging.getLogger("aevora.db").warning(
-                "slow transaction %.1f ms at %s:%s (%s)", elapsed_ms,
+                "slow transaction %.1f ms (lock_wait=%.1f ms, exec=%.1f ms) at %s:%s (%s)",
+                elapsed_ms, lock_wait_ms, exec_ms,
                 caller.filename, caller.lineno, caller.name,
             )
 

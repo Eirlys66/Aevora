@@ -1,8 +1,11 @@
 .codex-workbench { display:flex; flex-direction:column; min-width:0; padding:0; }
 .codex-heading {display:flex;align-items:center;gap:12px;padding:12px 20px 10px;border-bottom:1px solid var(--ui-line-soft)}
+.codex-title-wrap {min-width:0;flex:1}
 .codex-heading h2 {margin:2px 0 0;font-family:var(--ui-serif);font-size:18px;font-weight:500;overflow-wrap:anywhere}
 .codex-heading .badge {margin-left:auto;white-space:nowrap}
-.codex-back {display:none}
+.codex-back {display:none;flex-shrink:0}
+.codex-controls-toggle {display:none;flex-shrink:0;white-space:nowrap}
+.codex-collapsible {display:contents}
 .codex-scope {padding:6px 20px;color:var(--ui-muted);font-size:12px;background:var(--ui-panel-alt)}
 .codex-feed {flex:1;min-height:140px;overflow:auto;overscroll-behavior:contain;padding:18px 20px;scrollbar-gutter:stable}
 .codex-empty {max-width:560px;margin:8vh auto 30px;line-height:1.9}
@@ -23,7 +26,6 @@
 .codex-composer textarea:focus-visible {outline:2px solid var(--ui-focus);outline-offset:2px}
 .codex-compose-actions {display:flex;align-items:center;justify-content:space-between;gap:12px;padding-top:10px}
 .codex-workbench>.banner {margin:8px 24px;display:flex;align-items:center;justify-content:space-between;gap:12px}
-@media(max-width:900px){.codex-back {display:block}.codex-heading {padding:16px;gap:10px}.codex-heading h2 {font-size:19px}.codex-scope {padding:10px 16px}.codex-feed {padding:18px 16px}.codex-composer {padding:12px 16px}.codex-user {margin-left:4%}.codex-compose-actions>.small {max-width:70%;font-size:11px}}
 
 .codex-composer .sr-only {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 
@@ -37,8 +39,46 @@
 .codex-buttons {display:flex;gap:8px;flex-shrink:0}
 .codex-supplement {background:var(--ui-field);padding:10px 14px;margin:12px 0;border-radius:8px}
 .codex-older {display:block;margin:0 auto 24px}
-@media(max-width:900px){.codex-model-bar{padding:10px 16px}.codex-compose-actions>.small{max-width:45%}}
 
 .codex-focus-toggle {margin-left:auto;white-space:nowrap}
 .codex-focus-toggle + .badge {margin-left:0}
 @media(max-width:960px){.codex-focus-toggle{display:none}}
+
+/* ── 手机端工作区可读性与空间优化 ───────────────────────── */
+@media(max-width:900px){
+  .codex-back {display:inline-flex;padding:5px 9px}
+  .codex-controls-toggle {display:inline-flex;padding:5px 9px}
+  .codex-heading {padding:8px 12px;gap:8px}
+  .codex-kicker {display:none}
+  .codex-heading h2 {margin:0;font-size:15.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .codex-heading .badge {margin-left:0;font-size:11px;padding:2px 6px}
+  .codex-collapsible {display:none}
+  .codex-collapsible.is-open {display:block;border-bottom:1px solid var(--ui-line-soft);background:var(--ui-panel)}
+  .codex-scope {padding:7px 12px;font-size:11.5px;line-height:1.45}
+  .codex-model-bar {padding:10px 12px;gap:8px;border-bottom:0}
+  .codex-selector {flex:1 1 100%;justify-content:space-between}
+  .codex-selector select {flex:1;min-width:0}
+  .codex-feed {padding:12px 12px 16px;scrollbar-gutter:auto;-webkit-overflow-scrolling:touch}
+  .codex-empty {margin:4vh auto 20px;line-height:1.75}
+  .codex-empty h3 {font-size:20px;margin-bottom:12px}
+  .codex-turn {margin:0 auto 16px;padding-bottom:14px;border-bottom:1px solid var(--ui-line-soft)}
+  .codex-turn:last-child {border-bottom:0;margin-bottom:4px;padding-bottom:0}
+  .codex-user {margin-left:14px;margin-bottom:12px;padding:10px 13px;border-radius:12px 12px 3px 12px;font-size:14.5px}
+  .codex-user-text {line-height:1.65}
+  .codex-agent {padding:0 2px;font-size:14.5px;line-height:1.7}
+  .codex-agent .msg-head,.codex-user .msg-head {flex-wrap:wrap;gap:2px 8px;margin-bottom:6px;font-size:11.5px}
+  .codex-agent .msg-head span {text-align:left;width:100%}
+  .codex-process {margin:8px 0;padding:6px 10px;font-size:12.5px}
+  .codex-process pre {padding:8px 10px;font-size:12px;line-height:1.45;max-height:240px}
+  .codex-supplement {padding:8px 11px;margin:8px 0}
+  .codex-older {margin:0 auto 14px}
+  .codex-notice {margin:6px 12px;font-size:12.5px}
+  .codex-workbench>.banner {margin:6px 12px;padding:8px 10px;font-size:12.5px}
+  .codex-composer {padding:8px 12px calc(8px + env(safe-area-inset-bottom, 0px))}
+  .codex-composer textarea {min-height:40px;max-height:132px;padding:8px 11px;font-size:15px;line-height:1.5;border-radius:10px}
+  .codex-compose-actions {padding-top:6px;justify-content:flex-end}
+  .codex-compose-actions>.small {display:none}
+}
+@media(max-width:520px){
+  .codex-heading .badge {display:none}
+}

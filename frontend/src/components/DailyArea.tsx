@@ -1,96 +1,34 @@
-import { ActionContext, EditComposer, reference, useMessageMenu } from "./MessageActions";
+import { ActionContext, EditComposer, reference } from "./MessageActions";
 import { useMessageActions } from "../ui/useMessageActions";
 import type { TurnOperation } from "../api/chat";
 import { useDailyHistory } from "../ui/useDailyHistory";
 import { distillationFeedback } from "../ui/dailyDistillationFeedback";
 import { useDailyModelSettings } from "../ui/useDailyModelSettings";
-import MessageAssetList from "./MessageAssetList";
 import NewConversationDialog from "./NewConversationDialog";
 import ConversationManageDialog from "./ConversationManageDialog";
 import DailyFeaturePanel from "./DailyFeaturePanel";
 import { useSeenReplies } from "../ui/useSeenReplies";
-import { FormEvent, memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import * as api from "../api";
-import type { DailyConversation, DailyDistillMode, DailyDistillationStatus, DailyMessage, DailyPersona, UnattachedEmotionCardReminder } from "../api";
+import type { DailyConversation, DailyDistillMode, DailyDistillationStatus, DailyPersona } from "../api";
 import ChatStreamView from "./ChatStreamView";
 import ToolApprovalPanel from "./ToolApprovalPanel";
-import MarkdownMessage from "./MarkdownMessage";
 import { follow, terminal, throwIfFailed } from "../dailyStreaming";
 import DailyModelSettings from "./DailyModelSettings";
 import { ChatAvatar, ChatIcon } from "./ChatChrome";
 import { ConversationDrawer, ChatFunctionCenter, type DailyPanel } from "./ChatNavigation";
 import ChatSettings from "./ChatSettings";
-import MessageRecall from "./MessageRecall";
-import MessageTools from "./MessageTools";
-import MessagePresentation from "./ChatPresentation";
 import ChatMemoryStatus, { MEMORY_MODE_LABELS } from "./ChatMemoryStatus";
 import { useChatPreferences, readChatDraft, saveChatDraft } from "../ui/chatPreferences";
 import { CHAT_BACKGROUNDS } from "../ui/chatBackgrounds";
 import { useTheme } from "../ui/useTheme";
+import { DISTILL_POLL_INTERVAL_MS, clearPendingTurn, readPendingTurn, savePendingTurn } from "../ui/dailyPendingTurn";
+import { DailyMessageList } from "./DailyMessageList";
+import { DailyComposer, guessAssetKind, type ComposerAsset } from "./DailyComposer";
 import "./DailyChat.css";
 
 type Props = { personaId: string; initialConversationId?: string; initialMessageId?: string; initialPanel?: "models"|"memoryCenter"; initialMemoryKind?: "batch"|"topic"; initialMemoryId?: string; initialSettings?:"memory"; onBack: () => void; onError: (message: string | null) => void };
 
-/** 刷新后接管"整理仍在进行"的轮询间隔：状态以服务端为准，完成后就地更新提示。 */
-const DISTILL_POLL_INTERVAL_MS = 2000;
-
-function pendingStorageKey(conversationId: string) {
-  return `aevora_daily_pending:${conversationId}`;
-}
-
-function savePendingTurn(conversationId: string, content: string, key: string, assetIds: string[], draftEdited = false, quoteKey = "") {
-  try {
-    window.sessionStorage.setItem(
-      pendingStorageKey(conversationId),
-      JSON.stringify({ content, key, assetIds, draftEdited, quoteKey }),
-    );
-  } catch {
-    // Memory-only retry still works if browser storage is unavailable.
-  }
-}
-
-function clearPendingTurn(conversationId: string) {
-  try {
-    window.sessionStorage.removeItem(pendingStorageKey(conversationId));
-  } catch {
-    // A stale retry key is harmless after the server has completed the turn.
-  }
-}
-
-function readPendingTurn(conversationId: string) {
-  try {
-    const raw = window.sessionStorage.getItem(pendingStorageKey(conversationId));
-    if (!raw) return null;
-    const value = JSON.parse(raw) as { content?: unknown; key?: unknown; assetIds?: unknown; draftEdited?: unknown; quoteKey?: unknown };
-    const assetIds = Array.isArray(value.assetIds)
-      ? value.assetIds.filter((item): item is string => typeof item === "string") : [];
-    return typeof value.content === "string" && typeof value.key === "string"
-      ? { conversationId, content: value.content, key: value.key, assetIds, quoteKey:typeof value.quoteKey==="string"?value.quoteKey:"", draftEdited: value.draftEdited === true }
-      : null;
-  } catch {
-    return null;
-  }
-}
-
-// ── 附件（方案 §10：输入区多图预览、文件卡片、移除、失败提示、单独发送）──
-
-/** 输入区一条待发附件：本地上传中或已就绪（含刷新恢复的已上传资源）。 */
-type ComposerAsset = {
-  localKey: string;
-  file?: File;
-  kind: "image" | "file";
-  previewUrl: string | null;
-  /** ready = 已上传成功（assetId 有效）；error = 上传失败可重试/移除。 */
-  state: "uploading" | "ready" | "error";
-  assetId?: string;
-  filename: string;
-  sizeBytes: number;
-  errorMessage?: string;
-};
-
-function guessAssetKind(file: File): "image" | "file" {
-  return file.type.startsWith("image/") ? "image" : "file";
-}
 
 export default function DailyArea({ personaId: requestedPersonaId, initialConversationId, initialMessageId, initialPanel, initialMemoryKind, initialMemoryId, initialSettings, onBack, onError }: Props) {
   const [preferences] = useChatPreferences();
@@ -108,9 +46,6 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
   const { messages, setMessages, refresh: refreshHistory, load: loadHistory } = history;
   const [contextNotice, setContextNotice] = useState<{ seq: number } | null>(null);
   const draftEditVersion = useRef(0);
-  const [unattachedCardReminders, setUnattachedCardReminders] = useState<UnattachedEmotionCardReminder[]>([]);
-  const [unattachedCardReminderCount, setUnattachedCardReminderCount] = useState(0);
-  const [cardReminderLoadError, setCardReminderLoadError] = useState(false);
   const [draftSeed, setDraftSeed] = useState<{ seq: number; conversationId: string; value: string }>(() => ({ seq: 0, conversationId: "", value: "" }));
   const seedDraft = useCallback((cid: string, value: string) => { setDraftSeed((old) => ({ seq: old.seq + 1, conversationId: cid, value })); }, []);
   const [busy, setBusy] = useState(false);
@@ -123,6 +58,7 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
   const [reconnecting, setReconnecting] = useState(false);
   const chatSubscription = useRef<AbortController | null>(null);
   const followBottom = useRef(true);
+  const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const [distillNotice, setDistillNotice] = useState<string | null>(null);
   const [distillFailure, setDistillFailure] = useState<string | null>(null);
   const [manualCheckNotice, setManualCheckNotice] = useState<string | null>(null);
@@ -216,17 +152,6 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
     await refreshHistory(id);
   }, [refreshHistory]);
 
-  const refreshCardReminders = useCallback(async (id: string) => {
-    try {
-      const result = await api.listUnattachedEmotionCardReminders(id);
-      setUnattachedCardReminders(result.cards);
-      setUnattachedCardReminderCount(result.count);
-      setCardReminderLoadError(false);
-    } catch {
-      setCardReminderLoadError(true);
-    }
-  }, []);
-
   const loadPersonas = useCallback(async (preferredId: string, isCurrent: () => boolean) => {
     setLoading(true);
     const canPrefetchConversations = Boolean(
@@ -295,27 +220,6 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
     if (preferences.preserveDraft) return;
     try { Object.keys(sessionStorage).filter((key) => key.startsWith("aevora_chat_draft:")).forEach((key) => sessionStorage.removeItem(key)); } catch { /* Optional. */ }
   }, [preferences.preserveDraft]);
-  useEffect(() => {
-    if (!personaId) {
-      setUnattachedCardReminders([]); setUnattachedCardReminderCount(0); setCardReminderLoadError(false);
-      return;
-    }
-    let current = true;
-    const refresh = () => api.listUnattachedEmotionCardReminders(personaId)
-      .then((result) => {
-        if (current) {
-          setUnattachedCardReminders(result.cards);
-          setUnattachedCardReminderCount(result.count);
-          setCardReminderLoadError(false);
-        }
-      })
-      .catch(() => {
-        if (current) setCardReminderLoadError(true);
-      });
-    void refresh();
-    const timer = window.setInterval(() => void refresh(), 5 * 60 * 1000);
-    return () => { current = false; window.clearInterval(timer); };
-  }, [personaId]);
   useEffect(() => {
     if (!conversationId) return;
     const refreshIfIdle = () => {
@@ -1020,7 +924,6 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
       return;
     }
     if (activeConversationRef.current === conversationId) actions.setQuote(null);
-    if (personaId) void refreshCardReminders(personaId);
 
     clearPendingTurn(conversationId);
     if (pendingRef.current?.key === key) pendingRef.current = null;
@@ -1135,15 +1038,6 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
           <summary>工具加载 warning · {toolWarnings.length} 项，聊天可继续</summary>
           <ul>{toolWarnings.map((message, index) => <li key={index}>{message}</li>)}</ul>
         </details>}
-        {unattachedCardReminderCount > 0 && <div className="daily-card-reminder" role="status" aria-live="polite">
-          <strong>{unattachedCardReminderCount} 张心语卡已超过 24 小时，尚未挂靠到日常记忆。</strong>
-          <span>{unattachedCardReminders.slice(0, 4).map((card) => card.title).join("、")}
-            {unattachedCardReminders.length > 4 ? "…" : ""}</span>
-          <small>需要时可以在对话中让助手查看并挂靠到对应记忆。</small>
-        </div>}
-        {cardReminderLoadError && <div className="daily-card-reminder" role="status">
-          暂时无法检查未挂靠心语卡状态；请稍后刷新页面。
-        </div>}
 
         {!personas.length && !loading ? (
           <section className="daily-welcome">
@@ -1163,7 +1057,9 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
           <>
             <div className="daily-messages" ref={messageScroller} style={{ overflowAnchor: "none" }} onScroll={(event) => {
               const element = event.currentTarget;
-              followBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 100;
+              const dist = element.scrollHeight - element.scrollTop - element.clientHeight;
+              followBottom.current = dist < 100;
+              setShowScrollToBottom(dist > 240);
             }}>
               {history.hasOlder && <div className="chat-history-control"><button className="daily-secondary" disabled={history.loading} onClick={() => void browseHistory("older")}>{history.loading ? "正在加载…" : "加载更早消息"}</button></div>}
               <ActionContext.Provider value={actions.context}>
@@ -1201,6 +1097,12 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
               key={actions.edit.id} message={actions.edit} busy={busy} cancel={()=>actions.setEdit(null)}
               stop={()=>void api.stopDailyTurn(conversationId).catch(e=>onError(e.message))}
               submit={(text, assets, topics)=>void actions.replace(actions.edit!, "edit_resend", text, assets, topics)}/>}
+            {showScrollToBottom && <button type="button" className="chat-scroll-bottom" aria-label="回到底部" title="回到底部" onClick={() => {
+              followBottom.current = true;
+              setShowScrollToBottom(false);
+              const el = messageScroller.current;
+              if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+            }}>↓</button>}
             <DailyComposer
               hidden={!!actions.edit}
               quote={actions.quote}
@@ -1278,299 +1180,5 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
         initialSelection={initialPanel === "memoryCenter" && initialMemoryKind && initialMemoryId ? { kind: initialMemoryKind, id: initialMemoryId, title: "通知关联记录" } : undefined}
         initialKind={panel === "memoryCenter" && initialMemoryKind ? initialMemoryKind : panel === "topicDigest" ? "topic" : panel === "reflectionReview" ? "card" : panel === "cognitionReview" ? "cognition" : "batch"} />}
     </div>
-  );
-}
-
-
-const timeFormatCache = new Map<string, { full: string; short: string }>();
-function formatMessageTimes(iso: string): { full: string; short: string } {
-  const cached = timeFormatCache.get(iso);
-  if (cached) return cached;
-  const date = new Date(iso);
-  const value = {
-    full: date.toLocaleString("zh-CN"),
-    short: date.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" }),
-  };
-  if (timeFormatCache.size >= 500) timeFormatCache.clear();
-  timeFormatCache.set(iso, value);
-  return value;
-}
-
-const DailyMessageRow = memo(function DailyMessageRow({
-  message, liveTurnId, personaId, personaLabel, card, avatarName, processDetail, autoCollapse,
-}: {
-  message: DailyMessage;
-  liveTurnId: string | null | undefined;
-  personaId: string;
-  personaLabel: string;
-  card: api.DailyHomeCard | null | undefined;
-  avatarName: string;
-  processDetail: "compact" | "detailed";
-  autoCollapse: boolean;
-}) {
-  const menu = useMessageMenu(message);
-  if (message.source_kind === "cognition_introspect") {
-    const firstLine = (message.content || "").split("\n")[0] || "夜间认知内省";
-    const timeLabel = new Date(message.created_at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
-    return (
-      <details className="daily-wake-notice daily-introspect-notice" data-message-id={message.id}>
-        <summary>
-          <span>{firstLine}</span>
-          <time>{timeLabel}</time>
-        </summary>
-        <pre className="daily-introspect-body">{message.content}</pre>
-      </details>
-    );
-  }
-  if (message.source_kind === "autonomous_wake" || message.role === "system") {
-    return (
-      <div className="daily-wake-notice" data-message-id={message.id} role="status">
-        <span>{message.content}</span>
-        <time>{new Date(message.created_at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}</time>
-      </div>
-    );
-  }
-  const times = formatMessageTimes(message.created_at);
-  return (
-    <>
-    <article id={`msg-${message.id}`} className={`daily-message ${message.role}`}>
-      <div className="daily-avatar">{message.role === "user" ? "我" : <ChatAvatar card={card ?? undefined} label={avatarName} />}</div>
-      <div className="daily-message-column">
-        <div className="daily-message-body" {...menu.gesture}>
-          <div className="daily-message-meta">
-            {message.role === "user" ? "你" : personaLabel}
-            <time dateTime={message.created_at} title={times.full}>{times.short}</time>
-            {menu.controls}
-          </div>
-          {menu.quoted}
-          {message.role === "assistant" && message.presentation_attempts?.length ? (
-            <MessagePresentation
-              key={`${message.conversation_id}:${message.id}:${message.fingerprint}`}
-              conversation={message.conversation_id}
-              turn={message.turn_id}
-              attempts={message.presentation_attempts}
-              detail={processDetail}
-              autoCollapse={autoCollapse}
-            />
-          ) : message.content && (
-            message.role === "assistant"
-              ? <MarkdownMessage content={message.content} />
-              : <div className="daily-message-content">{message.content}</div>
-          )}
-          {message.assets && message.assets.length > 0 && <MessageAssetList personaId={personaId} assets={message.assets} />}
-          {message.role === "assistant" && message.model_name && <small className="daily-model-stamp">{message.model_name}</small>}
-        </div>
-        {message.role === "assistant" && <MessageRecall key={`${message.conversation_id}:${message.id}:${message.fingerprint}`} conversationId={message.conversation_id} messageId={message.id} />}
-        {message.replacement_failed && <p className="unfinished-note">本次替换未完成，已保留原回答。</p>}
-        {message.role === "assistant" && !message.presentation_attempts?.length && (message.tool_call_count ?? 0) > 0 && (
-          <MessageTools key={`tools:${message.id}`} conversationId={message.conversation_id} messageId={message.id} count={message.tool_call_count!} />
-        )}
-        {message.role === "assistant" && <span data-seen-reply={message.id} className="chat-seen-marker" aria-hidden="true" />}
-      </div>
-    </article>
-    {message.role === "user" && (message.unfinished || !!message.presentation_attempts?.length)
-      && liveTurnId !== message.turn_id && <article className="daily-message assistant chat-unfinished">
-        <div className="daily-avatar"><ChatAvatar card={card ?? undefined} label={avatarName}/></div>
-        <div className="daily-message-column"><div className="daily-message-body">
-          <div className="daily-message-meta">{personaLabel}</div>
-          {!!message.presentation_attempts?.length && <MessagePresentation
-            key={message.presentation_attempts[0].attempt_id} conversation={message.conversation_id}
-            turn={message.turn_id} attempts={message.presentation_attempts} detail={processDetail} autoCollapse={autoCollapse}/>}
-          <p className="unfinished-note" role="alert">{message.unfinished === "reasoning_only" ? "这次没有生成回复正文。"
-            : message.unfinished === "server_interrupted" ? "服务重启中断了本次回复，已保留过程。"
-            : message.unfinished === "interrupted" ? "回复已中断。"
-            : message.unfinished === "model_provider_failed" ? "模型未能完成回复。" : "本轮未完成。"}</p>
-          {menu.retry}
-        </div></div>
-      </article>}
-    </>
-  );
-});
-
-const DailyMessageList = memo(function DailyMessageList({
-  messages, hiddenMessageId, liveTurnId, personaId, personaLabel, card, avatarName, processDetail, autoCollapse,
-}: {
-  messages: DailyMessage[];
-  hiddenMessageId: string | null;
-  liveTurnId: string | null | undefined;
-  personaId: string;
-  personaLabel: string;
-  card: api.DailyHomeCard | null | undefined;
-  avatarName: string;
-  processDetail: "compact" | "detailed";
-  autoCollapse: boolean;
-}) {
-  return (
-    <>
-      {messages
-        .filter((message) => message.id !== hiddenMessageId)
-        .map((message) => (
-          <DailyMessageRow
-            key={message.id}
-            message={message}
-            liveTurnId={message.role === "user" ? liveTurnId : null}
-            personaId={personaId}
-            personaLabel={personaLabel}
-            card={card}
-            avatarName={avatarName}
-            processDetail={processDetail}
-            autoCollapse={autoCollapse}
-          />
-        ))}
-    </>
-  );
-});
-
-function DailyComposer({
-  conversationId, draftSeed, composerAssets, busy, uploading, preserveDraft, sendMode,
-  onRemoveAsset, onAddFiles, onStop, onSubmit, onEdit, hidden, quote, cancelQuote,
-}: {
-  hidden: boolean;
-  quote: DailyMessage | null;
-  cancelQuote: () => void;
-  conversationId: string;
-  draftSeed: { seq: number; conversationId: string; value: string };
-  composerAssets: ComposerAsset[];
-  busy: boolean;
-  uploading: boolean;
-  preserveDraft: boolean;
-  sendMode: "enter" | "modified";
-  onRemoveAsset: (localKey: string) => void;
-  onAddFiles: (files: FileList | null) => void;
-  onStop: () => void;
-  onSubmit: (rawDraft: string) => void;
-  onEdit: () => void;
-}) {
-  const [draft, setDraft] = useState("");
-  const [attachmentsOpen, setAttachmentsOpen] = useState(false);
-  const debounceTimer = useRef<number | undefined>(undefined);
-  const pendingSave = useRef<{ cid: string; text: string } | null>(null);
-
-  const cancelPendingSave = useCallback(() => {
-    if (debounceTimer.current !== undefined) {
-      window.clearTimeout(debounceTimer.current);
-      debounceTimer.current = undefined;
-    }
-    pendingSave.current = null;
-  }, []);
-
-  const flushPendingSave = useCallback(() => {
-    if (debounceTimer.current !== undefined) {
-      window.clearTimeout(debounceTimer.current);
-      debounceTimer.current = undefined;
-    }
-    if (pendingSave.current && preserveDraft) {
-      saveChatDraft(pendingSave.current.cid, pendingSave.current.text);
-    }
-    pendingSave.current = null;
-  }, [preserveDraft]);
-
-  useEffect(() => {
-    if (pendingSave.current && pendingSave.current.cid !== conversationId) {
-      flushPendingSave();
-    }
-    if (draftSeed.conversationId === conversationId) {
-      cancelPendingSave();
-      setDraft(draftSeed.value);
-    }
-  }, [conversationId, draftSeed, cancelPendingSave, flushPendingSave]);
-
-  useEffect(() => {
-    const handlePageHide = () => flushPendingSave();
-    window.addEventListener("pagehide", handlePageHide);
-    return () => {
-      window.removeEventListener("pagehide", handlePageHide);
-      flushPendingSave();
-    };
-  }, [flushPendingSave]);
-
-  function handleDraftChange(next: string) {
-    onEdit();
-    setDraft(next);
-    if (!preserveDraft) return;
-    pendingSave.current = { cid: conversationId, text: next };
-    if (debounceTimer.current !== undefined) window.clearTimeout(debounceTimer.current);
-    debounceTimer.current = window.setTimeout(() => {
-      debounceTimer.current = undefined;
-      if (pendingSave.current) {
-        saveChatDraft(pendingSave.current.cid, pendingSave.current.text);
-        pendingSave.current = null;
-      }
-    }, 300);
-  }
-
-  function handleFormSubmit(event: FormEvent) {
-    event.preventDefault();
-    if (busy || uploading) return;
-    cancelPendingSave();
-    onSubmit(draft);
-  }
-
-  return (
-    <form className="daily-composer" hidden={hidden} onSubmit={handleFormSubmit}>
-      {quote && quote.conversation_id === conversationId && <div className="message-draft-bar">
-        <span>引用{quote.role==="user"?"你":"人格"}　{Array.from(quote.content).slice(0,80).join("") || "［附件］"}</span>
-        <button type="button" disabled={busy} onClick={cancelQuote}>取消引用</button>
-      </div>}
-      {composerAssets.length > 0 && <div className="daily-composer-assets">
-        {composerAssets.map((asset) => (
-          <div key={asset.localKey} className={`daily-composer-asset ${asset.state}`}>
-            {asset.kind === "image" && asset.previewUrl
-              ? <img src={asset.previewUrl} alt={asset.filename} />
-              : <span className="daily-asset-icon">{asset.kind === "image" ? "🖼" : "📄"}</span>}
-            <span className="daily-asset-name" title={asset.filename}>{asset.filename}</span>
-            <small>{asset.state === "ready" ? "已就绪"
-              : asset.state === "error" ? (asset.errorMessage ?? "上传失败")
-              : "待上传"}</small>
-            <button
-              type="button" className="daily-icon-btn small-icon"
-              title="移除附件" aria-label={`移除附件 ${asset.filename}`}
-              disabled={busy || uploading}
-              onClick={() => onRemoveAsset(asset.localKey)}
-            >×</button>
-          </div>
-        ))}
-      </div>}
-      <textarea
-        value={draft} onChange={(event) => handleDraftChange(event.target.value)}
-        placeholder={composerAssets.length > 0 ? "可补充文字，或直接发送附件…" : "发送消息…"}
-        rows={1} maxLength={20000} aria-label="消息内容" onKeyDown={(event) => {
-          if (event.nativeEvent.isComposing || event.key !== "Enter" || matchMedia("(pointer: coarse)").matches) return;
-          const modified = event.ctrlKey || event.metaKey;
-          if ((sendMode === "enter" && !event.shiftKey) || (sendMode === "modified" && modified)) {
-            event.preventDefault(); event.currentTarget.form?.requestSubmit();
-          }
-        }}
-      />
-      <div className="daily-composer-foot">
-        <div className="daily-composer-tools">
-          <button type="button" className="chat-icon-button chat-attach-toggle" aria-label="添加附件" aria-expanded={attachmentsOpen} onClick={() => setAttachmentsOpen(!attachmentsOpen)}><ChatIcon name="plus" /></button>
-          <button
-            type="button" className={`daily-icon-btn chat-attachment-choice ${attachmentsOpen ? "is-open" : ""}`} title="添加图片" aria-label="添加图片"
-            disabled={busy || uploading} onClick={() => document.getElementById("daily-image-input")?.click()}
-          ><ChatIcon name="image" /></button>
-          <button
-            type="button" className={`daily-icon-btn chat-attachment-choice ${attachmentsOpen ? "is-open" : ""}`} title="添加文件" aria-label="添加文件"
-            disabled={busy || uploading} onClick={() => document.getElementById("daily-file-input")?.click()}
-          ><ChatIcon name="file" /></button>
-          <input
-            id="daily-image-input" type="file" accept="image/jpeg,image/png,image/gif,image/webp"
-            multiple hidden disabled={busy || uploading}
-            onChange={(event) => { onAddFiles(event.target.files); event.target.value = ""; }}
-          />
-          <input
-            id="daily-file-input" type="file" multiple hidden disabled={busy || uploading}
-            onChange={(event) => { onAddFiles(event.target.files); event.target.value = ""; }}
-          />
-          <span className="chat-send-hint">{uploading ? "附件上传中…" : sendMode === "enter" ? "Enter 发送 · Shift + Enter 换行" : "Ctrl / ⌘ + Enter 发送"}</span>
-        </div>
-        {busy ? <button type="button" className="daily-secondary chat-stop-button" onClick={onStop} aria-label="停止" title="停止回复">停止</button> : <button
-          className="daily-primary chat-send-button" aria-label="发送" title="发送"
-          disabled={busy || uploading || (!draft.trim() && composerAssets.length === 0)}
-        >
-          <ChatIcon name="send" />
-        </button>}
-      </div>
-    </form>
   );
 }

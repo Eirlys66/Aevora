@@ -173,7 +173,6 @@ export type {
 } from "./api/workspace";
 
 export {
-  listUnattachedEmotionCardReminders,
   getTopicDigests,
   getTopicDigest,
   listTopicLinks,
@@ -207,7 +206,6 @@ export {
 } from "./api/memory";
 
 export type {
-  UnattachedEmotionCardReminder,
   TopicDigestActive,
   WorkerHeartbeatState,
   TopicDigestsOverview,

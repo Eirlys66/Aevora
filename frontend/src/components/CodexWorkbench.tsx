@@ -29,6 +29,7 @@ export default function CodexWorkbench({taskId,title,onBack,focused=false,onTogg
   const [loadingDetail,setLoadingDetail]=useState('');
   const [changingModel,setChangingModel]=useState(false);
   const [changingEffort,setChangingEffort]=useState(false);
+  const [mobileControlsOpen,setMobileControlsOpen]=useState(false);
   const feed=useRef<HTMLDivElement>(null);
   const follow=useRef(true);
   const mounted=useRef(true);
@@ -125,10 +126,12 @@ export default function CodexWorkbench({taskId,title,onBack,focused=false,onTogg
   return <main className="col col-workbench codex-workbench">
     <header className="codex-heading">
       <button type="button" className="btn tiny codex-back" onClick={onBack}>返回任务</button>
-      <div><span className="muted small">Codex 工作区</span><h2>{title}</h2></div>
+      <div className="codex-title-wrap"><span className="muted small codex-kicker">Codex 工作区</span><h2>{title}</h2></div>
       {onToggleFocus&&<button type="button" className="btn tiny codex-focus-toggle" onClick={onToggleFocus}>{focused?'展开边栏':'收起边栏'}</button>}
+      <button type="button" className="btn tiny codex-controls-toggle" aria-expanded={mobileControlsOpen} onClick={()=>setMobileControlsOpen(v=>!v)}>{mobileControlsOpen?'收起模型 ▴':'模型 ▾'}</button>
       <span className="badge">test 分支</span>
     </header>
+    <div className={`codex-collapsible${mobileControlsOpen?' is-open':''}`}>
     <div className="codex-scope">直接讨论、修改与测试代码。正式合并和上线未开放。</div>
     <div className="codex-model-bar">
       <div className="codex-selector">
@@ -150,6 +153,7 @@ export default function CodexWorkbench({taskId,title,onBack,focused=false,onTogg
       <button type="button" className="btn tiny" disabled={connection?.checking} onClick={()=>void refreshModels()}>{connection?.checking?'正在检查…':'刷新模型'}</button>
       <span className="muted small">{current?`本轮：${current.actual_model||current.model||'CLI 默认模型'} · ${runEffort(current)} · `:''}模型和思考等级切换从下一轮生效{!efforts.length?' · CLI 尚未提供此模型的可选等级':''}</span>
       {connection?.catalog_error&&<span className="codex-error small">{connection.catalog_error}</span>}
+    </div>
     </div>
     <div className="codex-feed" ref={feed} onScroll={()=>{
       const el=feed.current;if(el)follow.current=el.scrollHeight-el.scrollTop-el.clientHeight<100;
