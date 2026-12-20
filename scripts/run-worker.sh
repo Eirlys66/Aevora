@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 前台启动 Worker（独立进程）。首版执行器为 null，作业会停在 not_implemented。
+# 前台启动后台维护与调度 Worker，按配置运行各项循环。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

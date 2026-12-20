@@ -2,7 +2,7 @@
 
 本文件说明本仓库与哪些外部项目有关系、关系是什么性质，以及在什么情况下需要履行哪些义务。
 
-**一句话结论：本仓库包含 Aevora 自身的源代码（`backend` / `frontend` / `scripts` / `deploy`）与设计文档，不包含任何第三方项目的源代码。** 设计思路参考了下列项目；代码同源度的审计方法与数据见 [`docs/PROVENANCE.md`](docs/PROVENANCE.md)。
+本仓库提供应用源码、界面素材与项目文档。下文保留上游参考和接触情况。2026-11-14 的[历史同源度审计](docs/PROVENANCE.md)只覆盖 `ae77ac6`，没有对当前版本重新进行代码比对。
 
 ---
 
@@ -26,7 +26,7 @@
 | Noto Serif SC | 欢迎页固定文案、日常区标题 | `frontend/public/welcome/FONT-LICENSE.txt`、`frontend/public/daily-home/OFL.txt` |
 | Noto Sans SC | 通用界面正文与表单 | `frontend/public/ui/OFL.txt`、`frontend/public/ui/OFL-sans.txt` |
 
-欢迎页与日常主界面的插画、底图、行星与字标均为 AI 生成或作者自绘，不含第三方图库素材。每份素材的来源、尺寸、哈希与生成提示词记在同目录的 `README.md`、`generation-prompts.json` 与 `sources.json` 中。
+现用列车主题、聊天背景和人格卡片素材随前端分发。原始设计说明、备选图和生成提示词不包含在公开包中。字体许可见上表，另保留 [AionsHome 许可声明](licenses/AionsHome-MIT.txt)。
 
 ## 二、关于心潮念那份 AGPL
 
@@ -48,7 +48,7 @@
 
 写明这点的理由很实际：一份基于「我从没看过」的说明，一旦被证伪就整体失效，连里面真实的部分一起作废；而一份承认接触、并用可复核数据说明「没有复制表达」的说明，对方只能反驳数据，不能反驳态度。
 
-## 四、审计结果摘要
+## 四、历史审计摘要（仅 ae77ac6）
 
 以公开快照 `ae77ac6` 为基线（198 个参与比对的文件、792,731 个 token），对四个上游做了 token 级 6-gram 片段比对（2026-11-14）：
 
@@ -80,4 +80,4 @@ MIT，见 [`LICENSE`](LICENSE)。不附加额外限制。
 
 ---
 
-*本文件最后更新：2026-11-14*
+*说明更新于 2026-12-20，原审计日期未变*

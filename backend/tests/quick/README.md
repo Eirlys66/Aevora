@@ -1,9 +1,13 @@
-# 第 5 步 · 按改动选快套
+# 按改动选择快速回归
 
-在 backend 目录运行，按需只留相关的 @ 文件。pytest 8.3.4 已实测。聊天覆盖流式、模型收发、审批与轮次，记忆覆盖导入、近况、召回排名与夜间整理，工作区覆盖产物、Codex 对话、授权与提交。
+在 backend 目录使用 requirements-dev.txt 中的 pytest，可单独运行任一清单。
 
-```sh
+```bash
 .venv/bin/python -m pytest -q -p no:cacheprovider @tests/quick/chat.txt @tests/quick/memory.txt @tests/quick/workspace.txt
 ```
 
-2026-12-16 三份合跑，312 项通过，40.51 秒，退出码 0。快套只做开发反馈，按实际变更补专项。公共夹具、进程恢复、迁移等跨模块行为不能靠快套验收。默认全量和历史专项入口保持原样，发布前仍需完整验证。
+- chat 覆盖流式消息、模型收发、审批恢复与轮次。
+- memory 覆盖导入、用户近况、召回排序与夜间整理。
+- workspace 覆盖旧接口退役、上传限制、人格工作室基础、修理区 Codex 对话、认证与提交。
+
+从项目根目录运行 `bash scripts/smoke.sh` 可另测 API 与 Worker 进程重启恢复。发布前仍需完整回归，涉及历史升级器时另跑对应历史专项。
