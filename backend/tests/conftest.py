@@ -9,7 +9,13 @@ from __future__ import annotations
 import os
 import shutil
 import tempfile
+import sys
 from pathlib import Path
+
+_TESTS_DIR = Path(__file__).resolve().parent
+for _p in (_TESTS_DIR, _TESTS_DIR / 'migrations', _TESTS_DIR / 'studio', _TESTS_DIR / 'regressions'):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 
 TEST_ROOT = Path(tempfile.mkdtemp(prefix="aevora-test-"))
 os.environ["AEVORA_ROOT"] = str(TEST_ROOT)

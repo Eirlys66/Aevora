@@ -1,6 +1,6 @@
 tests/test_legacy_ticket_cleanup.py
 tests/test_upload_limit.py
-tests/test_studio_a2_foundation.py
+tests/studio/test_studio_a2_foundation.py
 tests/test_workspace_codex.py
 tests/test_workspace_codex_auth.py
 tests/test_workspace_codex_commit.py

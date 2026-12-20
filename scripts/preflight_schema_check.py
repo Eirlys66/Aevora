@@ -138,7 +138,7 @@ def touches_guard(src_text):
 
 tests_dir = ROOT / "backend/tests"
 upgraded_tests = []
-for p in sorted(tests_dir.glob("test_*.py")):
+for p in sorted(tests_dir.rglob("test_*.py")):
     txt = read(p)
     own = re.match(r"test_upgrade_v(\d+)\.py", p.name)
     own_v = own.group(1) if own else None

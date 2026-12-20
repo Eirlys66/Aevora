@@ -81,7 +81,7 @@ bash scripts/run-api.sh
 ```bash
 (cd frontend && node --test tests/*.test.mjs)
 (cd backend && .venv/bin/python -m pytest -q tests/test_daily_home.py tests/test_legacy_ticket_cleanup.py)
-(cd backend && .venv/bin/python -m pytest -q --historical-only tests/test_upgrade_v120.py)
+(cd backend && .venv/bin/python -m pytest -q --historical-only tests/migrations/test_upgrade_v120.py)
 ```
 
 历史迁移测试使用固定版本的 SQL 结构，测试中的人物、消息和记忆样本均为合成数据，用于验证读写与隔离；部分联测需要本地浏览器、Git 或 Codex CLI。
