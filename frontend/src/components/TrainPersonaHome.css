@@ -1,0 +1,111 @@
+/* Scope to the persona landing page (light and dark), not the album or chat. */
+.daily-home.daily-train {
+  --dh-ink: var(--train-ink); --dh-muted: var(--train-muted);
+  color: var(--train-ink); background: var(--train-paper);
+  scrollbar-color: var(--train-scroll) var(--train-paper);
+}
+.daily-train .daily-home-content { width: min(100%, 900px); padding: max(20px, env(safe-area-inset-top)) 24px max(24px, env(safe-area-inset-bottom)); }
+.daily-train .daily-home-heading { display: flex; align-items: center; gap: 14px; padding: 0 0 12px; border-bottom: 1px solid var(--train-border-strong); text-align: left; }
+.daily-train .daily-home-heading h1 { font-size: 25px; letter-spacing: .1em; padding: 0; margin: 0; line-height: 1.3; }
+.daily-train .daily-home-back { position: static; width: 40px; height: 40px; color: var(--train-green); background: transparent; border: 0; border-radius: 8px; }
+.daily-train-dark .daily-home-back { color: var(--train-brass); }
+.daily-train .daily-home-greeting { text-align: left; margin: 22px 0 20px; }
+.daily-train .daily-home-greeting h2 { font-size: 28px; letter-spacing: .03em; margin-bottom: 4px; }
+.daily-train .daily-home-greeting p { color: var(--dh-muted); font-size: 16px; letter-spacing: .04em; }
+.daily-train .daily-home-cards { gap: 12px; }
+.daily-train .daily-home-card {
+  aspect-ratio: 1440/778; overflow: hidden; background: var(--train-paper);
+  border: 0; border-radius: 20px; color: var(--train-ink); box-shadow: none;
+}
+.daily-train-dark .daily-home-card {
+  background: var(--train-surface);
+  border: 1px solid #d2b27438;
+  box-shadow: 0 10px 26px -14px #060a08cc;
+}
+.daily-train .daily-home-card::after { display: none; }
+.daily-train .daily-train-scene { position: absolute; inset: 0; z-index: 0; }
+.daily-train-dark .daily-train-scene.train-art-night-grade::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    rgba(22, 29, 25, 0.92) 0%,
+    rgba(22, 29, 25, 0.90) 34%,
+    rgba(22, 29, 25, 0.36) 46%,
+    rgba(22, 29, 25, 0.04) 58%,
+    rgba(22, 29, 25, 0.14) 100%
+  );
+}
+.daily-train .daily-home-card-copy {
+  left: 7%; right: auto; width: 25%; top: 12%; bottom: 10%;
+  align-items: flex-start; justify-content: space-between; text-align: left;
+  z-index: 1;
+}
+.daily-train .daily-home-card-name { display: flex; flex-direction: column; order: 0; color: var(--train-green); font-size: 40px; line-height: 1.2; letter-spacing: .05em; text-shadow: none; }
+.daily-train-dark .daily-home-card-name { color: #f4ecda; text-shadow: 0 2px 10px #0a100c99; }
+.daily-train .daily-home-card-name [lang] { margin-top: 3px; font-size: 20px; letter-spacing: .05em; }
+.daily-train-dark .daily-home-card-name [lang] { color: var(--train-brass); }
+.daily-train .daily-home-emblem { order: 1; width: 66px; height: 58px; object-fit: contain; margin: 0; animation: none; }
+.daily-train .daily-home-card-line { display: none; }
+.daily-train .daily-home-card-motif { order: 2; color: var(--train-motif); font-size: 15px; line-height: 1.5; letter-spacing: .02em; white-space: normal; }
+.daily-train .daily-home-card-action { order: 3; gap: 6px; margin: 0; padding: 7px 12px; border: 1px solid var(--train-brass); border-radius: 7px; font-size: 16px; letter-spacing: .04em; background: var(--train-green); color: #fffaf0; box-shadow: 0 0 0 2px #31544218; white-space: nowrap; }
+.daily-train-dark .daily-home-card-action {
+  background: #2f5441;
+  color: #f6f1e4;
+  border-color: #d2b274b3;
+  box-shadow: 0 2px 10px #080d0a80;
+}
+.daily-train .daily-home-card-action svg { width: 18px; height: 18px; }
+.daily-train .daily-home-functions { margin-top: 22px; }
+.daily-train .daily-home-functions h2 { justify-content: flex-start; gap: 12px; margin-bottom: 10px; color: var(--train-green); font-size: 20px; letter-spacing: .04em; }
+.daily-train-dark .daily-home-functions h2 { color: var(--train-brass); }
+.daily-train .daily-home-functions h2 span:first-child { display: none; }
+.daily-train .daily-home-functions h2 span:last-child { flex: 1; width: auto; background: var(--train-border); }
+.daily-train .daily-home-function-grid { gap: 0; }
+.daily-train .daily-home-function { min-height: 116px; gap: 0; border: 0; border-right: 1px solid var(--train-border); border-radius: 0; background: transparent; box-shadow: none; font-size: 18px; letter-spacing: .04em; color: var(--train-ink); }
+.daily-train .daily-home-function:last-child { border-right: 0; }
+.daily-train .daily-home-function .train-entry-icon { width: 50px; height: 56px; color: var(--train-brass); stroke: currentColor; stroke-width: 1.5; }
+.daily-train .daily-home-function .train-unavailable { margin-top: 4px; font-size: 10px; }
+.daily-train .daily-home-footer { margin-top: 16px; color: var(--train-brass); }
+.daily-train .daily-home-footer span { background: var(--train-footer-line); }
+.daily-train .daily-home-existing { color: var(--train-muted); }
+.daily-train .daily-home-existing button { color: var(--train-ink); border-color: var(--train-border-mid); background: var(--train-surface-alt); }
+.daily-train .daily-home-loading { color: var(--train-muted); }
+.daily-train .daily-home-dialog .daily-home-dialog-kicker { font-family: Georgia, AevoraDaily, AevoraUISans, serif; }
+.daily-train .daily-home-notice { border-color: var(--train-border-mid); background: var(--train-surface-alt); color: var(--train-ink); }
+.daily-train .daily-home-notice button { color: var(--train-green); }
+.daily-train :is(button, a, input, textarea, select, summary):focus-visible { outline: 3px solid var(--train-focus); outline-offset: 3px; }
+.daily-train .daily-home-enter { animation: none; }
+@media (hover: hover) {
+  .daily-train .daily-home-card:hover:not(:disabled) { transform: translateY(-2px); box-shadow: 0 4px 12px #24463816; }
+  .daily-train-dark .daily-home-card:hover:not(:disabled) { box-shadow: 0 12px 28px -12px #050806e0; border-color: #d2b27470; }
+  .daily-train .daily-home-function:hover { background: var(--train-hover); transform: none; }
+}
+@media (max-width: 680px) {
+  .daily-train .daily-home-content { padding-right: 14px; padding-left: 14px; }
+  .daily-train .daily-home-greeting { margin: 18px 5px; }
+  .daily-train .daily-home-greeting h2 { font-size: 25px; }
+  .daily-train .daily-home-greeting p { font-size: 14px; }
+  .daily-train .daily-home-card { border-radius: 12px; }
+  .daily-train .daily-home-card-copy { top: 12%; bottom: 10%; }
+  .daily-train .daily-home-card-name { font-size: clamp(22px, 6vw, 36px); }
+  .daily-train .daily-home-card-name [lang] { font-size: clamp(12px, 3.3vw, 18px); }
+  .daily-train .daily-home-emblem { width: 37px; height: 27px; }
+  .daily-train .daily-home-card-motif { font-size: clamp(11px, 2.9vw, 14px); line-height: 1.3; letter-spacing: 0; }
+  .daily-train .daily-home-card-action { font-size: clamp(11px, 2.9vw, 15px); padding: 4px 6px; line-height: 1.5; gap: 2px; border-radius: 4px; }
+  .daily-train .daily-home-card-action svg { width: 13px; height: 13px; }
+  .daily-train .daily-home-functions { margin-top: 18px; }
+  .daily-train .daily-home-functions h2 { font-size: 18px; margin-bottom: 8px; }
+  .daily-train .daily-home-function { min-height: 100px; font-size: 16px; }
+  .daily-train .daily-home-function .train-entry-icon { width: 44px; height: 48px; }
+}
+@media (max-width: 350px) {
+  .daily-train .daily-home-greeting h2 { font-size: 22px; }
+  .daily-train .daily-home-card-copy { top: 11%; bottom: 9%; }
+  .daily-train .daily-home-emblem { height: 20px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .daily-train .daily-home-card { transition: none; transform: none; }
+}

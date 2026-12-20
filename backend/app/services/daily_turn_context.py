@@ -180,6 +180,12 @@ def load_execution_items(
       其余（较早失败）attempt 的记录渲染恢复状态；否则全部渲染恢复
       状态。都不能静默丢弃，也不能当成"没发生过"。
     """
+    # Background has its own verified reconstruction path. Mixing it into this
+    # stream duplicates recall and can replay unverified/stale background.
+    execution_kinds = {"tool_call_batch", "tool_result"}
+    selected_kinds = execution_kinds if kinds is None else execution_kinds & kinds
+    if not selected_kinds:
+        return [], None
     attempts = conn.execute(
         "SELECT a.id, a.status, a.attempt_no FROM daily_turn_attempts a "
         "WHERE a.turn_id=? AND EXISTS (SELECT 1 FROM daily_turn_context_items x "
@@ -192,7 +198,7 @@ def load_execution_items(
         return [], None
     items: list[dict[str, Any]] = []
     for row in attempts:
-        for item in load_items(conn, turn_id, attempt_id=str(row["id"]), kinds=kinds):
+        for item in load_items(conn, turn_id, attempt_id=str(row["id"]), kinds=selected_kinds):
             item["attempt_no"] = int(row["attempt_no"])
             item["attempt_status"] = str(row["status"])
             items.append(item)
@@ -253,6 +259,41 @@ def successful_attempt_id(conn, turn_id: str) -> str | None:
         (turn_id,),
     ).fetchone()
     return str(row["id"]) if row is not None else None
+
+
+def recent_injected_keys(
+    conn, conversation_id: str, current_turn_id: str, *, turns: int = 5,
+) -> set[tuple[str, str, str, int]]:
+    """最近 N 个成功回合实际注入过的段落键（§6.3 Step 3 精排后冷却）。
+
+    只认 ``recalled_memory`` / ``explicit_topic`` 两类背景记录；键用
+    ``(source_kind, entity_id, revision_id, paragraph_no)``，与 ``visible_keys``
+    同一形状。冷却只影响"这一轮要不要再主动注入"，不代表内容失效：正文
+    换个段落、换一版仍可召回，真实在窗口可见的条目走的是另一条去重路径。
+    """
+    rows = conn.execute(
+        "SELECT id FROM daily_turns "
+        "WHERE conversation_id=? AND status='completed' AND id<>? "
+        "ORDER BY COALESCE(seq, 0) DESC, created_at DESC LIMIT ?",
+        (conversation_id, current_turn_id, max(1, turns)),
+    ).fetchall()
+    turn_ids = [str(row["id"]) for row in rows]
+    if not turn_ids:
+        return set()
+    placeholders = ",".join("?" * len(turn_ids))
+    keys: set[tuple[str, str, str, int]] = set()
+    for row in conn.execute(
+        "SELECT source_kind, entity_id, revision_id, paragraph_no "
+        "FROM daily_turn_context_items "
+        f"WHERE turn_id IN ({placeholders}) "
+        "AND kind IN ('recalled_memory','explicit_topic') "
+        "AND source_kind IS NOT NULL AND entity_id IS NOT NULL "
+        "AND revision_id IS NOT NULL AND paragraph_no IS NOT NULL",
+        turn_ids,
+    ):
+        keys.add((str(row["source_kind"]), str(row["entity_id"]),
+                  str(row["revision_id"]), int(row["paragraph_no"])))
+    return keys
 
 
 def assert_calls_paired(messages: list[dict[str, Any]]) -> None:

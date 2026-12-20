@@ -17,7 +17,7 @@ worker 写入。
 
 用法（先指向备份副本验证，再指真实库）::
 
-    /opt/aevora/backend/.venv/bin/python scripts/upgrade_v119.py <库路径>
+    /opt/Aevora/backend/.venv/bin/python scripts/upgrade_v119.py <库路径>
 """
 
 from __future__ import annotations

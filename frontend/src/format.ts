@@ -53,22 +53,6 @@ export function eventLabel(type: string): string {
   return EVENT_LABELS[type] ?? type;
 }
 
-const PHASE_LABELS: Record<string, string> = {
-  discussion: "讨论中",
-  proposal: "待确认提案",
-  authorized: "已授权",
-  executing: "执行中",
-  awaiting_review: "待验收",
-  accepted: "已验收",
-  failed: "失败",
-  needs_verification: "待核实",
-  cancelled: "已取消",
-};
-
-export function phaseLabel(phase: string): string {
-  return PHASE_LABELS[phase] ?? phase;
-}
-
 export function errorMessage(error: unknown): string {
   if (error instanceof Error) return error.message;
   return String(error);

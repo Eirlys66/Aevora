@@ -1,23 +1,21 @@
-"""本地 JSON Schema 校验：调用前把参数结构和授权版本对齐，不联网。
+"""本地 JSON Schema 子集检查，不解析引用或发起网络请求。
 
-为什么不用现成库：`jsonschema` 会为远程 ``$ref`` 发起网络请求，而这里处理的是
-**远端 MCP 提供的、不可信的** Schema。让它去解析远程引用等于把"某个字段写错"
-变成"向任意地址发请求"。所以只实现一个自足子集，遇到不支持的结构在加载阶段
-就明确拒绝，而不是运行时悄悄跳过校验。
+外部工具遇到未知约束时，按用户决定保留工具、明确警告并将整个参数Schema
+交给远端校验；原始Schema仍用于授权摘要。内部工具继续使用既有严格校验。
+已知结构损坏或过深不属于未知约束兼容范围。
 
 支持范围（覆盖 MCP 工具实际会用的部分）：
 
 * ``type``（含 type 数组）、``enum``、``const``
-* ``object``：``properties`` / ``required`` / ``additionalProperties``（bool）
-* ``array``：``items`` / ``minItems`` / ``maxItems``
+* ``object``：``properties`` / ``required`` / ``additionalProperties`` / ``dependentRequired``
+* ``array``：``items`` / ``minItems`` / ``maxItems`` / ``uniqueItems``
 * ``string``：``minLength`` / ``maxLength`` / ``pattern``（只接受可编译的）
 * ``number`` / ``integer``：``minimum`` / ``maximum`` / ``exclusiveMinimum``
   / ``exclusiveMaximum`` / ``multipleOf``
 * ``anyOf`` / ``oneOf`` / ``allOf``（递归，但不含远程引用）
 
-明确不支持并拒绝：``$ref``（任何形式）、``if/then/else``、``dependentSchemas``、
-``patternProperties``、``unevaluatedProperties``。拒绝发生在**加载**时，
-被拒的工具不会出现在 ``tools`` 数组里，理由写进 ``SkippedPackage``。
+``$ref``、``if/then/else``、``dependentSchemas``等未知形式不在本地求值；
+严格能力检查仍会报不支持，外部兼容入口返回未知关键字并跳过本地参数校验。
 """
 
 from __future__ import annotations
@@ -25,14 +23,14 @@ from __future__ import annotations
 import re
 from typing import Any
 
-#: 允许出现的 Schema 关键字。出现白名单外的键就拒绝——静默忽略未知约束，
-#: 会让"校验通过"比"没校验"更危险。
+#: 本地能检查的关键字；不在此表中的外部约束必须明确标注为远端校验。
 _ALLOWED_KEYS = frozenset({
     "type", "enum", "const", "properties", "required", "additionalProperties",
     "items", "minItems", "maxItems", "minLength", "maxLength", "pattern",
     "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf",
     "anyOf", "oneOf", "allOf", "title", "description", "default", "examples",
     "format", "deprecated", "readOnly", "writeOnly",
+    "uniqueItems", "dependentRequired",
 })
 
 #: 这些键即使出现在白名单里也只当注释，不参与校验（避免据 format 猜出
@@ -46,7 +44,7 @@ _MAX_DEPTH = 16
 
 
 class SchemaUnsupported(ValueError):
-    """Schema 用了本校验器不支持的结构：加载阶段就该拒绝这个工具。"""
+    """严格检查不支持，或Schema已知结构损坏／嵌套过深。"""
 
 
 class SchemaViolation(ValueError):
@@ -84,19 +82,33 @@ def _matches_type(value: Any, expected: str) -> bool:
     return actual == expected
 
 
-def check_supported(schema: Any, *, depth: int = 0) -> None:
-    """加载时调用：不支持就抛 `SchemaUnsupported`，绝不降级为"跳过校验"。"""
+def check_supported(schema: Any, *, depth: int = 0,
+                    unknown_constraints: list[str] | None = None) -> None:
+    """Strict by default; an explicit collector permits unknown keywords only."""
     if depth > _MAX_DEPTH:
         raise SchemaUnsupported("Schema 嵌套过深")
     if not isinstance(schema, dict):
         raise SchemaUnsupported("Schema 必须是 JSON 对象")
-    # $ref 优先判定：它是最常见的"悄悄联网"入口，报错要直接点明原因，
-    # 不能被"未知关键字"这句泛化信息盖住。
-    if "$ref" in schema or "$dynamicRef" in schema:
+    # Strict capability checks explain references explicitly. Compatibility
+    # collection records their keyword only; it never resolves their value.
+    if unknown_constraints is None and ("$ref" in schema or "$dynamicRef" in schema):
         raise SchemaUnsupported("不支持 $ref（不允许联网解析远程引用）")
     unknown = sorted(set(schema) - _ALLOWED_KEYS)
     if unknown:
-        raise SchemaUnsupported(f"不支持的 Schema 关键字：{'、'.join(unknown[:5])}")
+        if unknown_constraints is None:
+            raise SchemaUnsupported(f"不支持的 Schema 关键字：{'、'.join(unknown[:5])}")
+        unknown_constraints.extend(unknown)
+    if 'uniqueItems' in schema and type(schema['uniqueItems']) is not bool:
+        raise SchemaUnsupported('uniqueItems 必须是布尔值')
+    if 'dependentRequired' in schema:
+        dependencies = schema['dependentRequired']
+        if not isinstance(dependencies, dict) or any(
+            not isinstance(name, str) or not isinstance(required, list)
+            or any(not isinstance(field, str) for field in required)
+            or len(set(required)) != len(required)
+            for name, required in dependencies.items()
+        ):
+            raise SchemaUnsupported('dependentRequired 必须映射到不重复的字段名数组')
     for key in ("anyOf", "oneOf", "allOf"):
         branches = schema.get(key)
         if branches is None:
@@ -104,24 +116,24 @@ def check_supported(schema: Any, *, depth: int = 0) -> None:
         if not isinstance(branches, list) or not branches:
             raise SchemaUnsupported(f"{key} 必须是非空数组")
         for branch in branches:
-            check_supported(branch, depth=depth + 1)
+            check_supported(branch, depth=depth + 1, unknown_constraints=unknown_constraints)
     properties = schema.get("properties")
     if properties is not None:
         if not isinstance(properties, dict):
             raise SchemaUnsupported("properties 必须是对象")
         for subschema in properties.values():
-            check_supported(subschema, depth=depth + 1)
+            check_supported(subschema, depth=depth + 1, unknown_constraints=unknown_constraints)
     items = schema.get("items")
     if items is not None:
         if isinstance(items, list):
             # 元组式 items 在 MCP 里几乎不出现，逐个递归反而容易误判。
             for subschema in items:
-                check_supported(subschema, depth=depth + 1)
+                check_supported(subschema, depth=depth + 1, unknown_constraints=unknown_constraints)
         else:
-            check_supported(items, depth=depth + 1)
+            check_supported(items, depth=depth + 1, unknown_constraints=unknown_constraints)
     additional = schema.get("additionalProperties")
     if additional is not None and not isinstance(additional, bool):
-        check_supported(additional, depth=depth + 1)
+        check_supported(additional, depth=depth + 1, unknown_constraints=unknown_constraints)
     pattern = schema.get("pattern")
     if pattern is not None:
         if not isinstance(pattern, str):
@@ -132,8 +144,40 @@ def check_supported(schema: Any, *, depth: int = 0) -> None:
             raise SchemaUnsupported(f"pattern 无法编译：{exc}") from None
 
 
+def unrecognized_constraints(schema: Any) -> tuple[str, ...]:
+    """Inspect known structure without interpreting unknown values or refs."""
+    unknown: list[str] = []
+    check_supported(schema, unknown_constraints=unknown)
+    return tuple(sorted(set(unknown)))
+
+
+def validate_external(schema: Any, arguments: Any) -> tuple[str, ...]:
+    """Return deferred keywords, or fully validate a locally supported schema."""
+    unknown = unrecognized_constraints(schema)
+    if not unknown:
+        validate(schema, arguments)
+    return unknown
+
+
 def _fail(message: str, path: str) -> None:
     raise SchemaViolation(f"{path or '参数'}：{message}", path=path)
+
+
+def _json_equality_key(value: Any):
+    """JSON equality: booleans differ from numbers; object order is irrelevant."""
+    if value is None:
+        return ('null',)
+    if isinstance(value, bool):
+        return ('boolean', value)
+    if isinstance(value, (int, float)):
+        return ('number', value)
+    if isinstance(value, str):
+        return ('string', value)
+    if isinstance(value, list):
+        return ('array', tuple(_json_equality_key(item) for item in value))
+    if isinstance(value, dict):
+        return ('object', frozenset((name, _json_equality_key(item)) for name, item in value.items()))
+    raise SchemaViolation('参数必须是有效 JSON 值')
 
 
 def _check_value(schema: dict[str, Any], value: Any, path: str) -> None:
@@ -213,6 +257,13 @@ def _check_value(schema: dict[str, Any], value: Any, path: str) -> None:
                 _fail("格式不符合 pattern", path)
 
     if isinstance(value, list):
+        if schema.get('uniqueItems') is True:
+            seen = set()
+            for index, item in enumerate(value):
+                key = _json_equality_key(item)
+                if key in seen:
+                    _fail('数组元素不得重复', f'{path}[{index}]')
+                seen.add(key)
         items = schema.get("items")
         if isinstance(items, dict):
             for index, item in enumerate(value):
@@ -229,6 +280,11 @@ def _check_value(schema: dict[str, Any], value: Any, path: str) -> None:
             _fail(f"元素不得多于 {max_items} 个", path)
 
     if isinstance(value, dict):
+        for trigger, required_fields in schema.get('dependentRequired', {}).items():
+            if trigger in value:
+                missing = [name for name in required_fields if name not in value]
+                if missing:
+                    _fail(f"字段 {trigger} 依赖 {'、'.join(missing)}", path)
         properties = schema.get("properties")
         properties = properties if isinstance(properties, dict) else {}
         required = schema.get("required")

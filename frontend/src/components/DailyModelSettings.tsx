@@ -1,14 +1,21 @@
 import { useCallback, useEffect, useState } from "react";
 import * as api from "../api";
 import type { ChatGPTAccount, DailyModelProfile } from "../api";
+import SearchApiCard from "./SearchApiCard";
 import ChatGPTConnections from "./ChatGPTConnections";
 import AevoraDialog from "../ui/AevoraDialog";
 import "./DailyModelSettings.css";
 
 export type ModelDraft = {
+  temperature?: string | number;
+  reasoning_effort?:string; background_reasoning_effort?:string;
   provider?: string; account_id?: string; model_context_tokens: string | number;
   base_url: string; model: string; api_key: string; clear_credential: boolean;
   max_input_tokens: string | number; hard_input_tokens: string | number;
+  /** 精排协议（仅 reranker）：聊天模型打分，或专用 rerank 接口。 */
+  protocol: "chat" | "api";
+  /** 精排阈值（0–1，仅 reranker）：两种协议尺度不同，各自校准。 */
+  threshold: string | number;
 };
 export type ModelNotice = { kind: "success" | "error"; message: string };
 type Props = {
@@ -23,6 +30,21 @@ type Props = {
   onSave: (role: string) => void;
   onClose: () => void;
 };
+
+function ReasoningControl({value,onChange,label="思考设置"}:{value:ModelDraft;onChange:(patch:Partial<ModelDraft>)=>void;label?:string}) {
+  const [options,setOptions]=useState<string[]>(['default']);
+  const [error,setError]=useState(false);
+  useEffect(()=>{ const controller=new AbortController();setError(false);
+    api.getReasoningOptions(value.model,value.provider??'openai_compatible',controller.signal)
+      .then(data=>{if(!controller.signal.aborted)setOptions(data.options);})
+      .catch(()=>{if(!controller.signal.aborted)setError(true);});
+    return()=>controller.abort();
+  },[value.model,value.provider]);
+  const labels:Record<string,string>={default:'跟随平台',enabled:'开启思考',disabled:'关闭思考',low:'low',medium:'medium',high:'high',xhigh:'xhigh',max:'max'};
+  return <label className="aevora-field">{label}<select aria-label={label} value={value.reasoning_effort??'default'} onChange={e=>onChange({reasoning_effort:e.target.value})}>
+    {[...new Set([...options,value.reasoning_effort??'default'])].map(v=><option key={v} value={v}>{labels[v]??v}{!options.includes(v)?'（请重新确认）':''}</option>)}
+  </select><small>{error?'暂时无法读取可用设置，保存时会再次校验。':options.length===1?'当前模型暂未接入手动调节，保持平台默认。':'保存后下一轮生效；同轮工具续答沿用此设置。'}思考内容的展开显示单独控制。</small></label>;
+}
 
 export default function DailyModelSettings({ profiles, drafts, availableModels, notices, fetchingRole, savingRole, onChange, onFetch, onSave, onClose }: Props) {
   const [accounts, setAccounts] = useState<ChatGPTAccount[]>([]);
@@ -73,8 +95,11 @@ export default function DailyModelSettings({ profiles, drafts, availableModels, 
           <div className="aevora-model-card-heading">
             <span className="aevora-model-symbol" aria-hidden="true">✧</span>
             <div><span className="aevora-eyebrow">MODEL {String(index + 1).padStart(2, "0")}</span><h3 id={headingId}>{profile.title}</h3></div>
-            <span className={`aevora-badge ${profile.used_in_daily_chat ? "is-current" : ""}`}>{profile.used_in_daily_chat ? "日常聊天使用中" : "预留配置"}</span>
+            <span className={`aevora-badge ${profile.used_in_daily_chat ? "is-current" : ""}`}>{profile.role === "cognition_processing" ? "认知整理专用" : profile.role === "user_profile" ? "用户近况专用" : profile.role === "nightly_processing" ? "夜间整理专用" : profile.used_in_daily_chat ? "日常聊天使用中" : "预留配置"}</span>
           </div>
+          {profile.role === "cognition_processing" && <p className="aevora-notice">用于反思心语卡整理、月度认知整理规划／正文生成与核心记忆常驻评估；未配置时不会借用主聊天模型。</p>}
+          {profile.role === "user_profile" && <p className="aevora-notice">用于共享用户近况的逐消息维护与手动七日初始化；未配置时不会借用主聊天模型。自动维护还需在用户近况页开启。</p>}
+          {profile.role === "nightly_processing" && <p className="aevora-notice">用于夜间主题规划、覆盖核对和摘要生成。接口、密钥、温度与思考设置独立保存；未配置时不会借用主聊天模型。</p>}
           <fieldset className="aevora-model-fields" disabled={busy}>
             <legend className="aevora-visually-hidden">{profile.title}配置项</legend>
             {chatRole && <label className="aevora-field">接入方式<select aria-label="接入方式" value={value.provider ?? "openai_compatible"} onChange={e => {
@@ -82,20 +107,33 @@ export default function DailyModelSettings({ profiles, drafts, availableModels, 
               const choice = profile.connections?.[provider === "chatgpt_subscription" ? "chatgpt_subscription" : "openai_compatible"];
               setChecks(old => ({ ...old, [profile.role]: "" }));
               onChange(profile.role, { provider, base_url: choice?.base_url ?? (provider === "chatgpt_subscription" ? "https://api.openai.com/v1" : profile.provider !== "chatgpt_subscription" ? profile.base_url : ""),
+                reasoning_effort: choice?.reasoning_effort ?? "default", background_reasoning_effort:choice?.background_reasoning_effort??"default",
+                temperature: provider === "chatgpt_subscription" ? "" : choice?.temperature ?? "",
                 model: choice?.model ?? (provider === profile.provider ? profile.model : ""), account_id: choice?.account_id ?? (provider === "chatgpt_subscription" ? accounts.find(account => account.connected && account.plan_enabled)?.id ?? "" : ""), api_key: "", clear_credential: false,
                 model_context_tokens: choice?.model_context_tokens ?? "",
                 max_input_tokens: choice?.max_input_tokens ?? (provider === "chatgpt_subscription" ? 110000 : ""), hard_input_tokens: choice?.hard_input_tokens ?? (provider === "chatgpt_subscription" ? 110000 : "") });
             }}><option value="openai_compatible">API · OpenAI 兼容接口</option><option value="chatgpt_subscription">ChatGPT 订阅</option></select><small>切换后需要保存才会生效，原有 API 配置会保留。</small></label>}
-            {subscription && <label className="aevora-field">ChatGPT 账号<select aria-label="ChatGPT 账号" value={value.account_id ?? ""} onChange={e => { onChange(profile.role, { account_id: e.target.value, model: "" }); setChecks(old => ({ ...old, [profile.role]: "" })); }}><option value="">请选择已连接的账号</option>{accounts.map(account => <option key={account.id} value={account.id} disabled={!account.connected || !account.plan_enabled}>{account.label} · {account.id.slice(0, 6)}{!account.connected ? "（需重新连接）" : !account.plan_enabled ? "（未允许使用订阅）" : ""}</option>)}</select></label>}
-            {!subscription && <label className="aevora-field">接口地址<input value={value.base_url} onChange={(e) => onChange(profile.role, { base_url: e.target.value })} placeholder="https://provider.example/v1" autoCapitalize="none" spellCheck={false} /></label>}
-            <label className="aevora-field">模型名称<span className="aevora-select-wrap"><select aria-label="模型名称" value={value.model} onChange={(e) => onChange(profile.role, { model: e.target.value })}>
+            {subscription && <label className="aevora-field">ChatGPT 账号<select aria-label="ChatGPT 账号" value={value.account_id ?? ""} onChange={e => { onChange(profile.role, { account_id: e.target.value, model: "", reasoning_effort:"default",background_reasoning_effort:"default" }); setChecks(old => ({ ...old, [profile.role]: "" })); }}><option value="">请选择已连接的账号</option>{accounts.map(account => <option key={account.id} value={account.id} disabled={!account.connected || !account.plan_enabled}>{account.label} · {account.id.slice(0, 6)}{!account.connected ? "（需重新连接）" : !account.plan_enabled ? "（未允许使用订阅）" : ""}</option>)}</select></label>}
+            {!subscription && <label className="aevora-field">接口地址<input value={value.base_url} onChange={(e) => onChange(profile.role, { base_url: e.target.value, reasoning_effort:"default",background_reasoning_effort:"default",temperature:"" })} placeholder="https://provider.example/v1" autoCapitalize="none" spellCheck={false} /></label>}
+            <label className="aevora-field">模型名称<span className="aevora-select-wrap"><select aria-label="模型名称" value={value.model} onChange={(e) => onChange(profile.role, { model: e.target.value, reasoning_effort:"default",background_reasoning_effort:"default",temperature:"" })}>
               <option value="">先拉取模型列表并选择</option>
               {value.model && !models.includes(value.model) && <option value={value.model}>{value.model}（当前配置）</option>}
               {models.map((model) => <option key={model} value={model}>{model}</option>)}
             </select><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5" /></svg></span></label>
+            {!["embedding","reranker"].includes(profile.role) && <ReasoningControl value={value} onChange={patch=>onChange(profile.role,patch)} />}
+            {!subscription && !["embedding","reranker"].includes(profile.role) && <label className="aevora-field">温度<input aria-label="温度" type="number" inputMode="decimal" min="0" max="2" step="0.1" value={value.temperature ?? ""} onChange={e=>onChange(profile.role,{temperature:e.target.value})} placeholder="跟随平台默认" /><small>留空不传温度；可填 0–2，具体支持范围由模型接口决定。不支持时请留空。保存后下一轮生效，同轮工具续答沿用原值。{chatRole ? "复用此连接的后台任务不继承聊天温度。" : "仅用于此模型角色。"}</small></label>}
+            {subscription && <p className="aevora-notice">当前订阅连接的温度跟随平台。</p>}
+            {chatRole&&<ReasoningControl label="后台思考设置" value={{...value,reasoning_effort:value.background_reasoning_effort??"default"}} onChange={patch=>onChange(profile.role,{background_reasoning_effort:patch.reasoning_effort})}/>}
             {!subscription && <label className="aevora-field">API 密钥<input type="password" autoComplete="new-password" value={value.api_key} onChange={(e) => onChange(profile.role, { api_key: e.target.value })} placeholder={(profile.connections?.openai_compatible.credential_configured ?? profile.credential_configured) ? "已配置；留空则保持不变" : "输入 API 密钥"} /></label>}
             {!subscription && (profile.connections?.openai_compatible.credential_configured ?? profile.credential_configured) && <label className="aevora-check"><input type="checkbox" checked={value.clear_credential} onChange={(e) => onChange(profile.role, { clear_credential: e.target.checked })} />清除已保存密钥</label>}
             {subscription && <label className="aevora-field">模型上下文窗口 <span className="aevora-field-unit">tokens · 可选</span><input inputMode="numeric" value={value.model_context_tokens} onChange={e => onChange(profile.role, { model_context_tokens: e.target.value })} placeholder="按模型官方规格填写" /><small>订阅模型列表可能不提供容量。起始输入限制为 110000 tokens，请按实际模型调整；容量未知时会明确提示。</small></label>}
+            {profile.role === "reranker" && <div className="aevora-model-capacity">
+              <label className="aevora-field">精排协议<select aria-label="精排协议" value={value.protocol} onChange={(e) => onChange(profile.role, { protocol: e.target.value as "chat" | "api" })}>
+                <option value="api">专用 rerank 接口（推荐）</option>
+                <option value="chat">聊天模型打分（兼容）</option>
+              </select><small>专用接口失败时不会退回聊天打分，本轮改用保守检索。</small></label>
+              <label className="aevora-field">精排阈值 <span className="aevora-field-unit">0–1 · 可选</span><input inputMode="decimal" value={value.threshold} onChange={(e) => onChange(profile.role, { threshold: e.target.value })} placeholder={value.protocol === "api" ? "缺省 0.40（专用接口校准值）" : "缺省 0.65"} /><small>两种协议的分数不可换算，换协议要重新校准。</small></label>
+            </div>}
             <div className="aevora-model-capacity">
               <label className="aevora-field">工作窗口 <span className="aevora-field-unit">tokens · 可选</span><input inputMode="numeric" value={value.max_input_tokens} onChange={(e) => onChange(profile.role, { max_input_tokens: e.target.value })} placeholder="缺省 200000" /><small>保留模式使用此窗口</small></label>
               <label className="aevora-field">输入硬墙 <span className="aevora-field-unit">tokens · 可选</span><input inputMode="numeric" value={value.hard_input_tokens} onChange={(e) => onChange(profile.role, { hard_input_tokens: e.target.value })} placeholder="缺省 900000" /><small>须低于模型实际窗口减输出预留</small></label>
@@ -114,6 +152,7 @@ export default function DailyModelSettings({ profiles, drafts, availableModels, 
         </section>;
       })}
       {profiles.length === 0 && <p className="aevora-notice">暂时没有可配置的模型。</p>}
+      <SearchApiCard />
       <p className="aevora-model-footer">每项单独保存 · 关闭窗口不会提交未保存的修改</p>
     </div>
   </AevoraDialog>;

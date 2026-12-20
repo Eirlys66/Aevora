@@ -304,6 +304,8 @@ def conversation_status(conn, conversation_id: str) -> dict[str, Any]:
     上一段可能仍是 paused 且可继续——状态页会显示"已完成"，把没做完的
     那一段藏起来。所以先找未结束的段，找不到才退回最近一段历史。
     """
+    from .daily_approval_resume import conversation_approvals
+    approval_state = conversation_approvals(conn, conversation_id)
     row = conn.execute(
         "SELECT s.* FROM daily_tool_segments s"
         " JOIN daily_turns t ON t.id = s.turn_id"
@@ -320,12 +322,8 @@ def conversation_status(conn, conversation_id: str) -> dict[str, Any]:
             (conversation_id,),
         ).fetchone()
     if row is None:
-        return {"has_segment": False, "pending_approvals": []}
+        return {"has_segment": False, "pending_approvals": [], **approval_state}
     segment = dict(row)
-    pending = conn.execute(
-        "SELECT * FROM daily_tool_approvals WHERE turn_id=? AND status='pending'"
-        " ORDER BY requested_at", (segment["turn_id"],),
-    ).fetchall()
     result = describe_row(segment)
     turn = conn.execute(
         "SELECT status FROM daily_turns WHERE id=?", (segment["turn_id"],)).fetchone()
@@ -338,11 +336,8 @@ def conversation_status(conn, conversation_id: str) -> dict[str, Any]:
             if result["resumable"] else
             "该段不能直接继续：上下文容量不足，先整理再发新消息。"
         )
-    result["pending_approvals"] = [
-        {"id": item["id"], "tool_id": item["tool_id"], "requested_at": item["requested_at"],
-         "expires_at": item["expires_at"], "scope_sha256": item["scope_sha256"]}
-        for item in pending
-    ]
+    result.update(approval_state)
+    result['pending_approvals'] = [item for item in approval_state['approvals'] if item['status'] == 'pending' and item['actionable']]
     return result
 
 
@@ -423,7 +418,7 @@ def pause_message(reason: str, detail: dict[str, Any] | None = None) -> str:
                 "半路被打断的那一次调用不会自动接上，需要重新发起。")
     if reason == "approval":
         name = detail.get("tool") or "这个操作"
-        return f"{name} 需要你确认后才能执行，我先停下了。确认或拒绝之后我再继续。"
+        return f"{name} 尚未执行，我先停下了。请在本会话的操作确认卡中选择同意或拒绝。"
     if reason == "context_capacity":
         return ("工具返回的内容把上下文占满了，继续下去会超出模型容量。"
                 "可以让我先整理一轮再继续，或换个更小的范围重试。")

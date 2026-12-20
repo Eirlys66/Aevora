@@ -5,18 +5,49 @@ from fastapi import APIRouter, Depends, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 from ..config import Settings
-from ..schemas import DailyTurnCreate
+from ..schemas import DailyTurnCreate, DailyMessageRef, DailyMessageAction
 from ..services import daily_chat_stream as chat
 from .deps import settings_dep
 
 router=APIRouter(prefix='/daily',tags=['daily'])
 
 
+@router.get('/conversations/{conversation_id}/turns/{turn_id}/presentation')
+def presentation(conversation_id:str,turn_id:str,attempt_id:str=Query(...),
+                 after:int=Query(0,ge=0),settings:Settings=Depends(settings_dep)):
+    from ..services import daily_chat_display
+    return daily_chat_display.read(settings,conversation_id,turn_id,attempt_id,after=after)
+
+
+@router.get('/conversations/{conversation_id}/turns/{turn_id}/presentation/{segment_id}')
+def presentation_detail(conversation_id:str,turn_id:str,segment_id:str,attempt_id:str=Query(...),
+                        offset:int=Query(0,ge=0),settings:Settings=Depends(settings_dep)):
+    from ..services import daily_chat_display
+    return daily_chat_display.detail(settings,conversation_id,turn_id,attempt_id,segment_id,offset=offset)
+
+
 @router.post('/conversations/{conversation_id}/turns/start',status_code=202)
 async def start(conversation_id:str,payload:DailyTurnCreate,settings:Settings=Depends(settings_dep)):
     return await chat.submit(settings,conversation_id,payload.content,payload.idempotency_key,
         streaming=True,wait=False,skip_distillation_check=payload.skip_distillation_check,
-        asset_ids=payload.asset_ids,topic_ids=payload.topic_ids)
+        asset_ids=payload.asset_ids,topic_ids=payload.topic_ids,
+        quote=payload.quote.model_dump() if payload.quote else None)
+
+
+@router.post('/conversations/{conversation_id}/turns/action', status_code=202)
+async def message_action(conversation_id: str, payload: DailyMessageAction, settings: Settings = Depends(settings_dep)):
+    from ..errors import InvalidRequest
+    if payload.quote or payload.skip_distillation_check:
+        raise InvalidRequest("本轮操作不能更换引用或跳过整理")
+    return await chat.submit(settings, conversation_id, payload.content, payload.idempotency_key,
+        streaming=True, wait=False, asset_ids=payload.asset_ids, topic_ids=payload.topic_ids,
+        operation=payload.model_dump(include={"turn_id", "turn_version", "action"}))
+
+
+@router.post('/conversations/{conversation_id}/messages/delete')
+def delete_message(conversation_id: str, payload: DailyMessageRef, settings: Settings = Depends(settings_dep)):
+    from ..services import daily_message_actions
+    return daily_message_actions.delete(settings, conversation_id, payload.model_dump())
 
 
 @router.get('/conversations/{conversation_id}/turns/current')

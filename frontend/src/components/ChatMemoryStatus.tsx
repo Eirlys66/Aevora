@@ -56,7 +56,7 @@ export default function ChatMemoryStatus({ status, mode, busy, manualBusy, onOrg
         {capacity?.measured_at && <div><dt>测量时间</dt><dd>{new Date(capacity.measured_at).toLocaleString("zh-CN")}</dd></div>}
         {mode === "idle" && status && <><div><dt>空闲条件</dt><dd>{status.idle_minutes} 分钟／至少 {status.idle_min_messages} 条已完成消息</dd></div><div><dt>已完成未整理消息</dt><dd>{status.undistilled_completed_messages} 条</dd></div></>}
       </dl>
-      <p>{mode === "retain" ? "工作窗口达 50% 时提醒，达 85% 或未整理消息积累到 150 条时，发送前需要整理。整理后按完整回合保留近期原文。" : mode === "idle" ? "回复与工具结束后开始计时；继续聊天会重新计时。数量和空闲时长都达标后，等待后台检查并整理。" : "由你决定何时整理；达到输入上限后，需要先整理再继续。"}</p>
+      <p>{mode === "retain" ? "工作窗口达 50% 时提醒，达 85% 或未整理消息积累到 100 条时，发送前需要整理。整理后按完整回合保留近期原文。" : mode === "idle" ? "回复与工具结束后开始计时；继续聊天会重新计时。数量和空闲时长都达标后，等待后台检查并整理。" : "由你决定何时整理；达到输入上限后，需要先整理再继续。"}</p>
       <p>本轮缓存命中：{cacheText(cache?.cached_tokens, cache?.hit_ratio)}{cache && !cache.complete ? "（部分请求数据缺失）" : ""}</p>
       {cache && <details><summary>逐次请求用量（{cache.requests.length} 次）</summary><dl>{cache.requests.map((request, index) => <div key={index}><dt>请求 {index + 1}</dt><dd>输入 {request.prompt_tokens?.toLocaleString() ?? "未提供"} · 缓存 {cacheText(request.cached_tokens, request.hit_ratio)}</dd></div>)}</dl></details>}
       <p>缓存命中率按供应商返回的输入 tokens 计算，工具续答计入本轮；未返回用量的请求无法计量。</p>

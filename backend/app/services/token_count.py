@@ -25,7 +25,7 @@ _LOCK = RLock()
 
 def calibration_path() -> Path:
     db = os.environ.get("AEVORA_DB_PATH")
-    data = Path(db).parent if db else Path(os.environ.get("AEVORA_ROOT", "/opt/aevora")) / "data"
+    data = Path(db).parent if db else Path(os.environ.get("AEVORA_ROOT", "/opt/Aevora")) / "data"
     return data / "token_calibration.json"
 
 

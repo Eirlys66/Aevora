@@ -85,8 +85,8 @@ def resolve_within(root: Path, relative: str | Path) -> Path:
 
     target_real = os.path.realpath(joined)
 
-    # 用 commonpath 而不是 startswith：避免 /opt/aevora/projectsX 被误判为
-    # /opt/aevora/projects 的子路径。
+    # 用 commonpath 而不是 startswith：避免 /opt/Aevora/projectsX 被误判为
+    # /opt/Aevora/projects 的子路径。
     try:
         common = os.path.commonpath([root_real, target_real])
     except ValueError:

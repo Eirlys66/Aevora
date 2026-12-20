@@ -25,7 +25,7 @@ STDIO_PACKAGE = {
     "instructions": "",
     "transport": "local_stdio",
     "command": "/usr/bin/python3",
-    "args": ["/opt/example-mcp/server.py", "--root", "/tmp"],
+    "args": ["/opt/mcp/server.py", "--root", "/tmp"],
     "env": {"MODE": "read"},
     "timeout": 30,
 }

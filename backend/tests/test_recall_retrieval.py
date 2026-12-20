@@ -15,9 +15,17 @@ import sqlite3
 import uuid
 from pathlib import Path
 
+import pytest
+from cleanup_fixtures import without_legacy_tables
+
+@pytest.fixture(autouse=True)
+def current_schema(client, settings):
+    without_legacy_tables(settings)
+
+
+from app.services import daily_model_io
 from app.db import connect, tx
-from app.services import daily as daily_svc
-from app.services import daily_memories
+from recall_fixtures import make_digest, revise_digest
 from app.services import daily_recall_index as dri
 from app.services import daily_recall_retrieval as drr
 
@@ -53,7 +61,7 @@ def _seed_one_turn(client, settings, monkeypatch, *, key="seed-turn-0001"):
     def fake(profile, messages, tools=None):
         return {"content": "收到。", "tool_calls": []}
 
-    monkeypatch.setattr(daily_svc, "_request_model", fake)
+    monkeypatch.setattr(daily_model_io, "_request_model", fake)
     for role in ("assistant_primary", "memory_processing"):
         _configure(client, role)
     persona = _persona(client)
@@ -97,22 +105,9 @@ T1_BODY = "# 搬家第一批\n\n签约文华苑，定金交了三成。\n\n物�
 DIGEST_BODY = "# 团子健康档案\n\n三针疫苗已全部接种，兽医说体重达标。\n\n下周约绝育手术。"
 
 
-def _create_batch_t1(settings, persona_id, user_id, asst_id, *,
+def _create_recall_digest(settings, persona_id, user_id, asst_id, *,
                      key="t1-key-00000001", body=T1_BODY):
-    return daily_memories.create_memory(
-        settings, persona_id, "搬家执行与待办", body,
-        [{"kind": "user", "id": user_id}, {"kind": "assistant", "id": asst_id}],
-        key, memory_kind="batch",
-    )
-
-
-def _create_event_memory(settings, persona_id, user_id, asst_id, *,
-                         key="event-key-0000001"):
-    return daily_memories.create_memory(
-        settings, persona_id, "一条旧 event", "旧架构事件记忆正文。",
-        [{"kind": "user", "id": user_id}, {"kind": "assistant", "id": asst_id}],
-        key,
-    )
+    return make_digest(settings, persona_id, "搬家执行与待办", body)
 
 
 def _create_active_digest(settings, persona_id, *, body=DIGEST_BODY,
@@ -130,12 +125,8 @@ def _create_active_digest(settings, persona_id, *, body=DIGEST_BODY,
     try:
         with tx(conn):
             conn.execute(
-                "INSERT INTO daily_topics (id,persona_id,name,normalized_name,status,"
-                "origin,current_round_no,round_started_at,round_expires_at,created_at,"
-                "updated_at) VALUES (?,?,?,?,?,'model',1,?,?,?,?)",
-                (topic_id, persona_id, f"主题{token}", f"主题{token}", topic_status,
-                 "2026-11-01T00:00:00+00:00", "2026-11-15T00:00:00+00:00",
-                 "2026-11-01T00:00:00+00:00", "2026-11-01T00:00:00+00:00"),
+                "INSERT INTO daily_topics (id,persona_id,name,normalized_name,status,origin,created_at,updated_at) VALUES (?,?,?,?,?,'model',?,?)",
+                (topic_id,persona_id,f"主题{token}",f"主题{token}",topic_status,"2026-11-01T00:00:00+00:00","2026-11-01T00:00:00+00:00",),
             )
             conn.execute(
                 "INSERT INTO daily_topic_digests (id,persona_id,topic_id,"
@@ -174,8 +165,8 @@ def _t1_revision_path(settings, memory_id):
     conn = connect(settings.db_path)
     try:
         row = conn.execute(
-            "SELECT r.relative_path FROM daily_memories m "
-            "JOIN daily_memory_revisions r ON r.id=m.current_revision_id WHERE m.id=?",
+            "SELECT r.relative_path FROM daily_topic_digests m "
+            "JOIN daily_topic_digest_revisions r ON r.id=m.current_revision_id WHERE m.id=?",
             (memory_id,),
         ).fetchone()
         return Path(settings.db_path.parent) / "memories" / str(row["relative_path"])
@@ -191,15 +182,17 @@ def _t1_revision_path(settings, memory_id):
 def test_snapshot_only_batch_and_active_digests(client, settings, monkeypatch):
     """event、独立体系、材料结论一律不进快照；只有批次 T1 与当前摘要。"""
     persona_id, user_id, asst_id = _seed_one_turn(client, settings, monkeypatch)
-    memory = _create_batch_t1(settings, persona_id, user_id, asst_id)
-    _create_event_memory(settings, persona_id, user_id, asst_id)
+    memory = _create_recall_digest(settings, persona_id, user_id, asst_id)
     digest_id = _create_active_digest(settings, persona_id)
     snapshot = _snapshot_sources(settings, persona_id)
     kinds = {(s["source_kind"], s["entity_id"]) for s in snapshot["sources"]}
-    assert (drr.SOURCE_BATCH, memory["id"]) in kinds
+    assert (drr.SOURCE_DIGEST, memory["id"]) in kinds
     assert (drr.SOURCE_DIGEST, digest_id) in kinds
     assert len(snapshot["sources"]) == 2, "旧 event 不得混入"
     assert snapshot["dropped"] == []
+    # 摘要来源要带版本时间（供“摘要 vs 原子记忆”的时间先后裁决，见上下文前导）。
+    digest_src = next(s for s in snapshot["sources"] if s["source_kind"] == drr.SOURCE_DIGEST)
+    assert digest_src["revised_at"] == "2026-11-01T00:00:00+00:00"
     # 每条来源的正文都验过：body 与 sha256 自洽
     for src in snapshot["sources"]:
         assert hashlib.sha256(src["body"].encode("utf-8")).hexdigest() == src["body_sha256"]
@@ -208,34 +201,32 @@ def test_snapshot_only_batch_and_active_digests(client, settings, monkeypatch):
 def test_absorbed_t1_still_recallable(client, settings, monkeypatch):
     """被摘要吸收的 T1 不因 disposition 丢召回资格：T1 与摘要并列于快照。"""
     persona_id, user_id, asst_id = _seed_one_turn(client, settings, monkeypatch)
-    memory = _create_batch_t1(settings, persona_id, user_id, asst_id)
+    memory = _create_recall_digest(settings, persona_id, user_id, asst_id)
     _create_active_digest(settings, persona_id)
     snapshot = _snapshot_sources(settings, persona_id)
     kinds = {(s["source_kind"], s["entity_id"]) for s in snapshot["sources"]}
-    assert (drr.SOURCE_BATCH, memory["id"]) in kinds, "T1 被吸收后仍在快照"
+    assert (drr.SOURCE_DIGEST, memory["id"]) in kinds, "T1 被吸收后仍在快照"
     assert len(kinds) == 2, "T1 与摘要同时在场，互不排挤"
 
 
 def test_snapshot_excludes_latest_injected(client, settings, monkeypatch):
-    """最新直注 T1 通过 exclude_memory_ids 排除，并记录丢弃原因。"""
-    persona_id, user_id, asst_id = _seed_one_turn(client, settings, monkeypatch)
-    latest = _create_batch_t1(settings, persona_id, user_id, asst_id, key="t1-key-latest")
-    older = _create_batch_t1(
-        settings, persona_id, user_id, asst_id, key="t1-key-older",
-        body="# 往期批次\n\n更早的批次正文，供检索测试。",
-    )
-    snapshot = _snapshot_sources(
-        settings, persona_id, exclude_memory_ids=(latest["id"],))
-    ids = {s["entity_id"] for s in snapshot["sources"]}
-    assert older["id"] in ids and latest["id"] not in ids
-    assert {"source_kind": drr.SOURCE_BATCH, "entity_id": latest["id"],
-            "reason": "excluded_latest_injected"} in snapshot["dropped"]
+    from cleanup_fixtures import seed_atomic
+    case = seed_atomic(client, settings)
+    older = seed_atomic(client, settings, persona=case['p'])
+    conn = connect(settings.db_path)
+    try:
+        snapshot = drr.load_snapshot(conn, settings, persona_id=case['p'], exclude_atomic_ids={case['atomic']['id']})
+    finally:
+        conn.close()
+    ids = {s['entity_id'] for s in snapshot['sources']}
+    assert older['atomic']['id'] in ids and case['atomic']['id'] not in ids
+    assert {'source_kind':drr.SOURCE_ATOMIC,'entity_id':case['atomic']['id'],'reason':'excluded_latest_injected'} in snapshot['dropped']
 
 
 def test_snapshot_drops_tampered_body(client, settings, monkeypatch):
     """正文被篡改（哈希不符）的来源丢弃，绝不注入旧正文。"""
     persona_id, user_id, asst_id = _seed_one_turn(client, settings, monkeypatch)
-    memory = _create_batch_t1(settings, persona_id, user_id, asst_id)
+    memory = _create_recall_digest(settings, persona_id, user_id, asst_id)
     path = _t1_revision_path(settings, memory["id"])
     path.write_text(path.read_text(encoding="utf-8") + "\n被篡改的一行。", encoding="utf-8")
     snapshot = _snapshot_sources(settings, persona_id)
@@ -246,11 +237,11 @@ def test_snapshot_drops_tampered_body(client, settings, monkeypatch):
 def test_snapshot_drops_non_current_revision(client, settings, monkeypatch):
     """版本指针漂移（revision 非 current 状态）的来源丢弃。"""
     persona_id, user_id, asst_id = _seed_one_turn(client, settings, monkeypatch)
-    _create_batch_t1(settings, persona_id, user_id, asst_id)
+    _create_recall_digest(settings, persona_id, user_id, asst_id)
     conn = connect(settings.db_path)
     try:
         with tx(conn):
-            conn.execute("UPDATE daily_memory_revisions SET state='superseded'")
+            conn.execute("UPDATE daily_topic_digest_revisions SET state='superseded'")
     finally:
         conn.close()
     snapshot = _snapshot_sources(settings, persona_id)
@@ -270,8 +261,8 @@ def test_persona_isolation(client, settings, monkeypatch):
     persona_id, user_id, asst_id = _seed_one_turn(client, settings, monkeypatch)
     other = _persona(client)
     other_user, other_asst = _turn_for(client, settings, other["id"], "turn-other-p")
-    _create_batch_t1(settings, other["id"], other_user, other_asst, key="t1-key-other-p")
-    mine = _create_batch_t1(settings, persona_id, user_id, asst_id)
+    _create_recall_digest(settings, other["id"], other_user, other_asst, key="t1-key-other-p")
+    mine = _create_recall_digest(settings, persona_id, user_id, asst_id)
     snapshot = _snapshot_sources(settings, persona_id)
     assert {s["entity_id"] for s in snapshot["sources"]} == {mine["id"]}
 
@@ -283,14 +274,14 @@ def test_persona_isolation(client, settings, monkeypatch):
 
 def test_keyword_hits_rank_units(client, settings, monkeypatch):
     persona_id, user_id, asst_id = _seed_one_turn(client, settings, monkeypatch)
-    _create_batch_t1(settings, persona_id, user_id, asst_id)
+    _create_recall_digest(settings, persona_id, user_id, asst_id)
     _create_active_digest(settings, persona_id)
     snapshot = _snapshot_sources(settings, persona_id)
     hits = drr.keyword_hits("文华苑 定金", snapshot["sources"])
     assert hits, "命中段落不能为空"
     top = hits[0]
     assert "文华苑" in top["content"]
-    assert top["source"]["source_kind"] == drr.SOURCE_BATCH
+    assert top["source"]["source_kind"] == drr.SOURCE_DIGEST
     assert top["score"] > 0
     # 标题与其正文是同一结构单元
     assert any("团子健康档案" in h["content"] or "疫苗" in h["content"]
@@ -300,7 +291,7 @@ def test_keyword_hits_rank_units(client, settings, monkeypatch):
 def test_keyword_works_without_index(client, settings, monkeypatch):
     """索引表完全为空（从未构建/重建中）关键词路照常可用。"""
     persona_id, user_id, asst_id = _seed_one_turn(client, settings, monkeypatch)
-    _create_batch_t1(settings, persona_id, user_id, asst_id)
+    _create_recall_digest(settings, persona_id, user_id, asst_id)
     conn = connect(settings.db_path)
     try:
         count = conn.execute("SELECT COUNT(*) FROM daily_recall_passages").fetchone()[0]
@@ -309,7 +300,7 @@ def test_keyword_works_without_index(client, settings, monkeypatch):
     assert count == 0
     result = drr.retrieve(settings, persona_id=persona_id, query="文华苑 定金")
     assert result["keyword"], "关键词路不得依赖派生索引"
-    assert result["mode"] == "keyword_only"
+    assert result["mode"] == "keyword"
 
 
 # ─────────────────────────────────────────────────────────────
@@ -328,7 +319,7 @@ def test_vector_hits_with_model_filter(client, settings, monkeypatch):
     """配置接口正常路径：profile 解析 → 查询向量 → 与当前模型向量比对。"""
     persona_id, user_id, asst_id = _seed_one_turn(client, settings, monkeypatch)
     _configure(client, "embedding")
-    memory = _create_batch_t1(settings, persona_id, user_id, asst_id)
+    memory = _create_recall_digest(settings, persona_id, user_id, asst_id)
     _build_index_vectors(monkeypatch)
     summary = dri.run_index_round(settings)
     assert summary["succeeded"] == 1
@@ -353,7 +344,7 @@ def test_profile_swap_changes_vector_source(client, settings, monkeypatch):
     """配置接口换模型即时生效：旧模型向量被过滤（no_vectors），不报错。"""
     persona_id, user_id, asst_id = _seed_one_turn(client, settings, monkeypatch)
     _configure(client, "embedding")
-    _create_batch_t1(settings, persona_id, user_id, asst_id)
+    _create_recall_digest(settings, persona_id, user_id, asst_id)
     _build_index_vectors(monkeypatch)
     assert dri.run_index_round(settings)["succeeded"] == 1
 
@@ -375,15 +366,10 @@ def test_stale_vectors_filtered_after_revision(client, settings, monkeypatch):
     """换版后未重建索引：旧代次向量被当前版本过滤（revision+哈希双闸）。"""
     persona_id, user_id, asst_id = _seed_one_turn(client, settings, monkeypatch)
     _configure(client, "embedding")
-    memory = _create_batch_t1(settings, persona_id, user_id, asst_id)
+    memory = _create_recall_digest(settings, persona_id, user_id, asst_id)
     _build_index_vectors(monkeypatch)
     assert dri.run_index_round(settings)["succeeded"] == 1
-    daily_memories.revise_memory(
-        settings, memory["id"], persona_id, "搬家执行与待办",
-        "# 搬家第一批\n\n签约文华苑，定金交了三成。有修订。\n\n物业说下月一号可以收房。",
-        [{"kind": "user", "id": user_id}, {"kind": "assistant", "id": asst_id}],
-        "revise-key-0000001", memory["revision_id"],
-    )
+    revise_digest(settings, memory["id"], persona_id, "搬家执行与待办", "# 搬家第一批\n\n签约文华苑，定金交了三成。有修订。\n\n物业说下月一号可以收房。", memory["revision_id"])
     monkeypatch.setattr(drr, "_request_embeddings",
                         lambda profile, texts: [[1.0, 0.0] for _ in texts])
     conn = connect(settings.db_path)
@@ -401,7 +387,7 @@ def test_stale_vectors_filtered_after_revision(client, settings, monkeypatch):
 
 def test_retrieve_degrades_when_profile_missing(client, settings, monkeypatch):
     persona_id, user_id, asst_id = _seed_one_turn(client, settings, monkeypatch)
-    _create_batch_t1(settings, persona_id, user_id, asst_id)
+    _create_recall_digest(settings, persona_id, user_id, asst_id)
     # settings/client 夹具不清理 model_profiles.json：其他用例配置过的
     # embedding 档案会泄漏过来，这里显式摘掉，保证「档案缺失」可复现。
     profile_path = settings.db_path.parent / "model_profiles.json"
@@ -410,7 +396,7 @@ def test_retrieve_degrades_when_profile_missing(client, settings, monkeypatch):
     profile_path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     result = drr.retrieve(settings, persona_id=persona_id, query="文华苑 定金")
     assert result["vector_mode"] == "profile_missing"
-    assert result["mode"] == "keyword_only"
+    assert result["mode"] == "keyword"
     assert result["keyword"], "降级后关键词路仍可用"
 
 
@@ -418,27 +404,27 @@ def test_retrieve_degrades_on_embedding_failure(client, settings, monkeypatch):
     """查询向量请求失败按 §九 降级，不抛异常、聊天不中断。"""
     persona_id, user_id, asst_id = _seed_one_turn(client, settings, monkeypatch)
     _configure(client, "embedding")
-    _create_batch_t1(settings, persona_id, user_id, asst_id)
+    _create_recall_digest(settings, persona_id, user_id, asst_id)
 
     def broken(profile, texts):
         raise ConnectionError("embedding provider down")
     monkeypatch.setattr(drr, "_request_embeddings", broken)
     result = drr.retrieve(settings, persona_id=persona_id, query="文华苑 定金")
     assert result["vector_mode"] == "embedding_failed"
-    assert result["mode"] == "keyword_only"
+    assert result["mode"] == "keyword"
     assert result["keyword"]
 
 
 def test_retrieve_dual_source_end_to_end(client, settings, monkeypatch):
     """顶层入口：双来源同场，两路候选都带来源定位。"""
     persona_id, user_id, asst_id = _seed_one_turn(client, settings, monkeypatch)
-    memory = _create_batch_t1(settings, persona_id, user_id, asst_id)
+    memory = _create_recall_digest(settings, persona_id, user_id, asst_id)
     digest_id = _create_active_digest(settings, persona_id)
     result = drr.retrieve(settings, persona_id=persona_id, query="文华苑 定金")
     assert len(result["sources"]) == 2
-    assert {s["source_kind"] for s in result["sources"]} == {drr.SOURCE_BATCH, drr.SOURCE_DIGEST}
+    assert {s["source_kind"] for s in result["sources"]} == {drr.SOURCE_DIGEST, drr.SOURCE_DIGEST}
     assert result["keyword"]
     assert all("source" in h and "paragraph_no" in h for h in result["keyword"])
     # 摘要来源的候选必须带 topic_id/digest_id 定位
     digest_sources = {s["digest_id"] for s in result["sources"] if s["source_kind"] == drr.SOURCE_DIGEST}
-    assert digest_sources == {digest_id}
+    assert digest_sources == {digest_id, memory["id"]}

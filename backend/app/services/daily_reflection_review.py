@@ -14,6 +14,8 @@
 
 from __future__ import annotations
 
+from . import daily_cognition_context, daily_memory_store
+
 from . import memory_prompts
 
 from . import token_count
@@ -35,12 +37,11 @@ from ..db import connect, tx
 from ..errors import Conflict, InvalidRequest, NotFound, ServiceUnavailable
 from ..ids import new_id
 from ..model_profiles import get_chat_profile
-from . import daily_memories
 from . import daily_self_awareness as awareness
 
 log = logging.getLogger(__name__)
 
-ROLE = "memory_processing"
+ROLE = "cognition_processing"
 PROMPT_VERSION = "reflection-review-v1"
 
 # 待整理攒到这么多张就该提醒用户了；一次最多送这么多张（多了模型判断会散）。
@@ -72,8 +73,11 @@ def _request(profile: dict[str, Any], messages: list[dict[str, Any]], *,
     """
     base = str(profile["base_url"]).rstrip("/")
     endpoint = base if base.endswith("/chat/completions") else base + "/chat/completions"
+    from .model_reasoning import request_options
+    from . import model_sampling
+    sampling = model_sampling.request_options(profile, background=True)
     payload = json.dumps(
-        {"model": profile["model"], "messages": messages, "stream": False},
+        {"model": profile["model"], "messages": messages, "stream": False, **request_options(profile, background=True), **sampling},
         ensure_ascii=False,
     ).encode("utf-8")
     headers = {"Content-Type": "application/json"}
@@ -95,6 +99,8 @@ def _request(profile: dict[str, Any], messages: list[dict[str, Any]], *,
                     pass  # 校准存储失败不丢弃已经收到的模型响应。
             break
         except urllib.error.HTTPError as exc:
+            if exc.code in {400, 422} and "temperature" in sampling and "temperature" in exc.read(8192).decode(errors="replace").lower():
+                raise ServiceUnavailable(model_sampling.TEMPERATURE_REJECTED) from None
             if exc.code < 500:
                 raise ServiceUnavailable(f"心语卡整理模型返回 HTTP {exc.code}") from None
             last_http_error = exc
@@ -136,11 +142,11 @@ def _extract_json(text: str) -> dict[str, Any]:
 
 def _card_body(settings: Settings, row) -> str:
     try:
-        path = daily_memories._resolve_memory_path(  # noqa: SLF001
-            daily_memories._memory_root(settings), str(row["relative_path"]),  # noqa: SLF001
+        path = daily_memory_store._resolve_memory_path(  # noqa: SLF001
+            daily_memory_store._memory_root(settings), str(row["relative_path"]),  # noqa: SLF001
         )
         data = path.read_bytes()
-    except (OSError, daily_memories.PathSecurityError) as exc:
+    except (OSError, daily_memory_store.PathSecurityError) as exc:
         raise ServiceUnavailable("心语卡正文文件缺失或路径不安全") from exc
     if hashlib.sha256(data).hexdigest() != str(row["sha256"]):
         raise ServiceUnavailable("心语卡正文与索引校验值不一致")
@@ -338,12 +344,13 @@ def _t3_lines(settings: Settings, rows: list[dict[str, Any]], body_limit: int) -
     return "\n".join(lines) if lines else "（还没有任何认知条目）"
 
 
-def _t3_text(settings: Settings, rows: list[dict[str, Any]], ceiling: int) -> str:
+def _t3_text(settings: Settings, rows: list[dict[str, Any]], ceiling: int, *, system_len: int | None = None) -> str:
     """现有认知太长就按比例压摘要，而不是把整批顶死。"""
+    base_len = len(memory_prompts.current("reflection")) if system_len is None else system_len
     limit = _T3_SUMMARY_CHARS
     while True:
         text = _t3_lines(settings, rows, limit)
-        if ceiling <= 0 or len(text) + len(memory_prompts.current("reflection")) + 2000 <= ceiling or limit <= 40:
+        if ceiling <= 0 or len(text) + base_len + 2000 <= ceiling or limit <= 40:
             return text
         limit //= 2
 
@@ -357,13 +364,14 @@ def _card_lines(cards: list[dict[str, Any]], body_limit: int | None = None) -> s
 
 
 def _fit_cards(
-    cards: list[dict[str, Any]], t3_text: str, profile: dict[str, Any],
+    cards: list[dict[str, Any]], t3_text: str, profile: dict[str, Any], *, system_len: int | None = None,
 ) -> list[dict[str, Any]]:
     """把卡片正文压进模型输入上限；压到下限仍超就拒绝，不静默丢卡。"""
     ceiling = character_capacity(profile) - _PROMPT_RESERVE_CHARS
     if ceiling <= 0:
         return cards
-    overhead = len(memory_prompts.current("reflection")) + len(t3_text) + 600
+    base_len = len(memory_prompts.current("reflection")) if system_len is None else system_len
+    overhead = base_len + len(t3_text) + 600
     if overhead + len(_card_lines(cards)) <= ceiling:
         return cards
     share = max((ceiling - overhead) // max(len(cards), 1), 200)
@@ -442,12 +450,6 @@ def _target_chat_source(conn, entity_id: str, revision_id: str) -> str | None:
     return None if row is None else str(row[0])
 
 
-def _target_t2_sources(conn, entity_id: str, revision_id: str) -> list[str]:
-    return [str(row[0]) for row in conn.execute(
-        "SELECT memory_id FROM daily_self_awareness_t2_sources "
-        "WHERE self_awareness_id=? AND revision_id=? ORDER BY source_no",
-        (entity_id, revision_id),
-    ).fetchall()]
 
 
 @memory_prompts.scoped("reflection")
@@ -512,12 +514,14 @@ def run_review(
 
     try:
         profile = get_chat_profile(settings, ROLE)
+        background = daily_cognition_context.build_background(settings, persona_id)
+        system_content = (background + "\n\n" if background else "") + memory_prompts.current("reflection")
         ceiling = character_capacity(profile) - _PROMPT_RESERVE_CHARS
         t3_rows = _active_t3_rows(settings, persona_id)
-        t3_text = _t3_text(settings, t3_rows, ceiling)
-        fitted = _fit_cards(cards, t3_text, profile)
+        t3_text = _t3_text(settings, t3_rows, ceiling, system_len=len(system_content))
+        fitted = _fit_cards(cards, t3_text, profile, system_len=len(system_content))
         messages = [
-            {"role": "system", "content": memory_prompts.current("reflection")},
+            {"role": "system", "content": system_content},
             {"role": "user", "content":
                 "## 待整理的反思心语卡\n" + _card_lines(fitted) +
                 "\n\n## 已有认知（可 merge 进其中一条）\n" + t3_text},
@@ -529,6 +533,13 @@ def run_review(
             raise ServiceUnavailable("模型没有给出任何结论")
         decisions = _normalize(raw, cards, {str(row["id"]) for row in t3_rows})
 
+        prepared = {
+            index: daily_memory_store.prepare_revision(
+                settings, persona_id, 't3', decision['title'], decision['body'],
+                entity_id=decision['target_t3_id'] if decision['action']=='merge' else None)
+            for index,decision in enumerate(decisions) if decision['action'] in {'new','merge'}
+        }
+        expected_targets = {row['id']:row['current_revision_id'] for row in t3_rows}
         conn = connect(settings.db_path)
         try:
             with tx(conn):
@@ -559,9 +570,9 @@ def run_review(
                         created = awareness._save_revision(  # noqa: SLF001
                             settings, persona_id, decision["title"], decision["body"], key,
                             entity_id=None, expected_revision_id=None,
-                            source_memory_ids=[], origin="reflection",
+                            origin="reflection",
                             card_source_ids=decision["card_ids"],
-                            _conn=conn,
+                            _prepared=prepared[index], _conn=conn,
                         )
                         produced_id = str(created["id"])
                     elif decision["action"] == "merge":
@@ -574,6 +585,8 @@ def run_review(
                             raise Conflict("合并目标已不可用，请重新提交")
                         target_origin = str(target["origin"])
                         target_revision = str(target["current_revision_id"])
+                        if target_revision != expected_targets[target_id]:
+                            raise Conflict('合并目标在整理期间已更新，请重新提交')
                         chat_source = (_target_chat_source(conn, target_id, target_revision)
                                        if target_origin == "chat" else None)
                         if target_origin == "chat" and not chat_source:
@@ -583,13 +596,13 @@ def run_review(
                         updated = awareness._save_revision(  # noqa: SLF001
                             settings, persona_id, decision["title"], decision["body"], key,
                             entity_id=target_id, expected_revision_id=target_revision,
-                            source_memory_ids=_target_t2_sources(conn, target_id, target_revision),
                             origin=target_origin,
                             chat_source_user_message_id=chat_source,
                             card_source_ids=decision["card_ids"],
-                            _conn=conn,
+                            _prepared=prepared[index], _conn=conn,
                         )
                         produced_id = str(updated["id"])
+                        expected_targets[target_id] = updated['revision_id']
 
                     for card_id in decision["card_ids"]:
                         conn.execute(

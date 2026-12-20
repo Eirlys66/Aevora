@@ -15,6 +15,9 @@ ProtectHome=true
 ProtectSystem=strict
 ProtectKernelTunables=true
 ProtectKernelModules=true
+# 附件清单与暂存副本放在 /run（tmpfs）：ProtectSystem=strict 会把 /run 也变为
+# 只读，这里只放开 broker 需要写的那一段。
+ReadWritePaths=/run
 UMask=0077
 TasksMax=32
 MemoryMax=96M

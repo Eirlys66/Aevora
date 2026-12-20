@@ -60,7 +60,7 @@ def envelope(t, record):
             'nonce': login.encoded(nonce), 'ciphertext': login.encoded(ciphertext)}
 
 
-@pytest.mark.parametrize('origin', ['https://aevora.example', 'http://127.0.0.1:18086', 'http://localhost:8086', 'http://100.100.100.100:8086', 'http://[::1]:8086'])
+@pytest.mark.parametrize('origin', ['https://aevora.example', 'http://127.0.0.1:18086', 'http://localhost:8086', 'http://100.72.67.8:8086', 'http://[::1]:8086'])
 def test_allowed_origins(origin):
     assert login.origin(origin) == origin
 

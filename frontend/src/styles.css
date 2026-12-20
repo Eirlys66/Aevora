@@ -115,6 +115,9 @@ body {
 .daily-card-reminder { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; padding: 10px 24px; border-bottom: 1px solid var(--ui-warning-line); background: var(--ui-warning-bg); color: var(--ui-warning); font-size: 12px; }
 .daily-card-reminder span { color: var(--text); }
 .daily-card-reminder small { color: var(--ui-warning); }
+.daily-tool-warning { display: block; overflow-wrap: anywhere; }
+.daily-tool-warning summary { cursor: pointer; }
+.daily-tool-warning ul { margin: 6px 0 0; padding-left: 20px; max-height: 9rem; overflow: auto; }
 .daily-distill-notice { padding: 9px 24px; border-bottom: 1px solid var(--ui-info); background: var(--ui-info-bg); color: var(--ui-info); font-size: 12px; }
 .daily-distill-failure { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; padding: 10px 24px; border-bottom: 1px solid var(--ui-error-line); background: var(--ui-error-bg); color: var(--ui-error); font-size: 12px; }
 .daily-distill-failure small { color: var(--ui-error); }
@@ -220,6 +223,14 @@ body {
   grid-template-columns: 230px 290px minmax(0, 1fr);
   flex: 1;
   min-height: 0;
+}
+
+.cols.cols-focused {
+  grid-template-columns: minmax(0, 1fr);
+}
+.cols.cols-focused .col-projects,
+.cols.cols-focused .col-tasks {
+  display: none;
 }
 
 .col {
@@ -421,74 +432,10 @@ textarea:focus {
   padding: 1px 5px;
 }
 
-.phase-discussion {
-  color: var(--muted);
-}
-.phase-proposal {
-  color: var(--warn);
-  border-color: var(--ui-warning-line);
-}
-.phase-authorized {
-  color: var(--accent);
-  border-color: var(--accent-dim);
-}
-.phase-executing {
-  color: var(--accent);
-  border-color: var(--accent-dim);
-}
-.phase-awaiting_review {
-  color: var(--ok);
-  border-color: var(--ui-success-line);
-}
-.phase-accepted {
-  color: var(--ok);
-  border-color: var(--ui-success-line);
-}
-.phase-failed,
-.phase-needs_verification {
-  color: var(--err);
-  border-color: var(--ui-error-line);
-}
-.phase-cancelled {
-  color: var(--muted);
-}
-
-.status-pending {
-  color: var(--warn);
-  border-color: var(--ui-warning-line);
-}
-.status-confirmed {
-  color: var(--ok);
-  border-color: var(--ui-success-line);
-}
-.status-superseded {
-  color: var(--muted);
-}
-
-.current-tag {
-  color: var(--accent);
-  border-color: var(--accent-dim);
-}
 
 /* ── 工作台 ───────────────────────────────────────── */
 .col-workbench {
   background: var(--bg);
-}
-
-.wb-status {
-  display: grid;
-  gap: 3px;
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--border-soft);
-  font-size: 12px;
-  flex: none;
-}
-
-.wb-status em {
-  color: var(--muted);
-  font-style: normal;
-  display: inline-block;
-  min-width: 62px;
 }
 
 .banner {
@@ -507,39 +454,6 @@ textarea:focus {
   color: var(--err);
 }
 
-/* 提案面板内的错误条：贴在表单旁边，而不是一条横贯整页的横幅。
-   .banner 原本按"整页横幅"设计（只画下边框、无圆角），进侧栏要把形状改掉。 */
-.proposal-error {
-  border: 1px solid var(--ui-error-line);
-  border-radius: 6px;
-  line-height: 1.55;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.wb-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(320px, 0.95fr);
-  gap: 0;
-  flex: 1;
-  min-height: 0;
-}
-
-.wb-discussion {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  border-right: 1px solid var(--border);
-}
-
-.wb-side {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px 12px 24px;
-  overflow-y: auto;
-  min-height: 0;
-}
 
 .section-head {
   display: flex;
@@ -554,71 +468,6 @@ textarea:focus {
   flex: none;
 }
 
-.wb-side .section-head {
-  padding: 8px 0 4px;
-  border-bottom: 1px solid var(--border-soft);
-}
-
-.wb-side > .section-head:first-child {
-  position: sticky;
-  top: -10px;
-  z-index: 2;
-  padding-top: 10px;
-  background: var(--bg);
-}
-
-/* ── 消息 ─────────────────────────────────────────── */
-.messages {
-  list-style: none;
-  margin: 0;
-  padding: 12px;
-  overflow-y: auto;
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.msg {
-  padding: 9px 11px;
-  border-radius: var(--radius);
-  background: var(--panel);
-  border: 1px solid var(--border-soft);
-  max-width: 92%;
-}
-
-.msg-user {
-  align-self: flex-end;
-  background: var(--ui-info-bg);
-  border-color: var(--accent-dim);
-}
-
-.msg-system {
-  align-self: center;
-  background: transparent;
-  border-style: dashed;
-  color: var(--muted);
-  font-size: 12px;
-}
-
-/* 助手回复：靠左、底色略深，与用户（靠右、主题色边）形成方向差 */
-.msg-assistant {
-  align-self: flex-start;
-  background: var(--panel-2);
-  border-color: var(--border);
-}
-
-.msg-thinking {
-  color: var(--muted);
-  font-style: italic;
-  border-style: dashed;
-}
-
-.reply-error {
-  margin: 6px 12px 0;
-}
-
 .msg-head {
   display: flex;
   align-items: center;
@@ -626,322 +475,14 @@ textarea:focus {
   margin-bottom: 4px;
 }
 
-.msg-author {
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--accent);
-}
-
-.msg-body {
-  white-space: pre-wrap;
-  word-break: break-word;
-  font-size: 13.5px;
-}
-
-.composer {
-  display: flex;
-  gap: 8px;
-  align-items: flex-end;
-  padding: 10px 12px;
-  border-top: 1px solid var(--border-soft);
-  background: var(--panel);
-  flex: none;
-}
-
-.composer textarea {
-  flex: 1;
-  min-height: 44px;
-  max-height: 180px;
-}
-
-/* ── 文件与产物 ───────────────────────────────────── */
+/* ── 链接按钮 ─────────────────────────────────────── */
 a.btn {
   text-decoration: none;
   display: inline-flex;
   align-items: center;
 }
 
-.artifacts {
-  flex: none;
-  max-height: 240px;
-  display: flex;
-  flex-direction: column;
-  border-top: 1px solid var(--border-soft);
-  background: var(--panel);
-}
 
-.artifact-head-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
-/* 真正的 file input 藏起来，由上面的按钮代点：原生控件在窄屏上太丑 */
-.artifact-input {
-  display: none;
-}
-
-.artifact-error {
-  margin: 0;
-  padding: 4px 12px 0;
-  font-size: 12px;
-  color: var(--err);
-}
-
-.artifact-list {
-  list-style: none;
-  margin: 0;
-  padding: 6px 12px 10px;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.artifact-item {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 6px 8px;
-  border-radius: var(--radius);
-  border: 1px solid var(--border-soft);
-  background: var(--panel-2);
-}
-
-.artifact-main {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  flex: 1;
-  min-width: 0;
-}
-
-.artifact-name {
-  font-size: 13px;
-  font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.artifact-meta,
-.artifact-path {
-  font-size: 11px;
-  color: var(--muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* ── 提案 ─────────────────────────────────────────── */
-.proposals {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.proposal {
-  padding: 10px 12px;
-  border-radius: var(--radius);
-  border: 1px solid var(--border);
-  background: var(--panel);
-}
-
-.proposal.current {
-  border-color: var(--accent-dim);
-}
-
-.proposal.superseded {
-  opacity: 0.55;
-}
-
-.proposal-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 8px;
-}
-
-.proposal-version {
-  font-weight: 600;
-  font-size: 13px;
-}
-
-.proposal-meta {
-  display: grid;
-  grid-template-columns: 64px 1fr;
-  gap: 4px 10px;
-  margin: 0 0 8px;
-  font-size: 12.5px;
-}
-
-.proposal-meta dt {
-  color: var(--muted);
-}
-
-.proposal-meta dd {
-  margin: 0;
-  word-break: break-word;
-}
-
-.caps {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-bottom: 8px;
-}
-
-.cap {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-size: 11.5px;
-  border: 1px solid var(--border);
-}
-
-.cap em {
-  font-style: normal;
-  font-size: 10px;
-  opacity: 0.75;
-}
-
-.cap-low {
-  color: var(--ok);
-  border-color: var(--ui-success-line);
-  background: var(--ui-success-bg);
-}
-
-.cap-high {
-  color: var(--high);
-  border-color: var(--ui-warning-line);
-  background: var(--ui-warning-bg);
-}
-
-.proposal-foot {
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-  padding-top: 6px;
-  border-top: 1px dashed var(--border-soft);
-}
-
-.proposal-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 10px;
-}
-
-/* 提案区的两个按钮（起草 / 新建）并排，不挤掉左侧标题 */
-.head-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-/* 模型草稿来源提示：一直显示在表单顶部，提交后随表单一起消失。
-   用强调色描边而不是警告色——草稿不是错误，只是"还没成为提案"。 */
-.draft-note {
-  border: 1px solid var(--accent-dim);
-  background: var(--ui-info-bg);
-  border-radius: 6px;
-  padding: 8px 10px;
-  font-size: 12px;
-}
-
-.draft-note-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 4px;
-}
-
-.draft-note ul {
-  margin: 0;
-  padding-left: 18px;
-  color: var(--muted);
-}
-
-.draft-note li + li {
-  margin-top: 2px;
-}
-
-.proposal-form {
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--panel);
-}
-
-.caps-field {
-  border: 1px solid var(--border-soft);
-  border-radius: 6px;
-  padding: 8px;
-  margin: 0;
-}
-
-.caps-field legend {
-  padding: 0 4px;
-  font-size: 11.5px;
-  color: var(--muted);
-}
-
-.cap-option {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 12.5px;
-  padding: 2px 0;
-  cursor: pointer;
-}
-
-.cap-option input {
-  width: auto;
-}
-
-.cap-option em {
-  font-style: normal;
-  font-size: 10px;
-  color: var(--muted);
-}
-
-.cap-option.high em {
-  color: var(--high);
-}
-
-/* ── 时间线 ───────────────────────────────────────── */
-.timeline {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  font-size: 12px;
-}
-
-.timeline li {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  padding: 4px 0;
-  border-bottom: 1px dashed var(--border-soft);
-}
-
-.tl-seq {
-  font-family: var(--mono);
-  color: var(--muted);
-  font-size: 10.5px;
-  min-width: 36px;
-}
-
-.tl-type {
-  flex: 1;
-}
-
-.tl-time {
-  color: var(--muted);
-  font-size: 10.5px;
-  white-space: nowrap;
-}
 
 /* ── 弹窗与提示 ───────────────────────────────────── */
 .modal-backdrop {
@@ -966,28 +507,6 @@ a.btn {
 .modal h2 {
   margin: 0 0 8px;
   font-size: 16px;
-}
-
-.preview {
-  margin: 12px 0;
-  padding: 10px;
-  background: var(--bg);
-  border: 1px solid var(--border-soft);
-  border-radius: var(--radius);
-  max-height: 180px;
-  overflow-y: auto;
-}
-
-.preview-label {
-  font-size: 11px;
-  color: var(--muted);
-  margin-bottom: 4px;
-}
-
-.preview-body {
-  white-space: pre-wrap;
-  word-break: break-word;
-  font-size: 13px;
 }
 
 .modal-actions {
@@ -1024,9 +543,6 @@ a.btn {
   .cols {
     grid-template-columns: 170px 220px minmax(0, 1fr);
   }
-  .wb-grid {
-    grid-template-columns: minmax(0, 1fr) minmax(300px, 0.95fr);
-  }
 }
 
 @media (max-width: 960px) {
@@ -1048,60 +564,15 @@ a.btn {
   .mobile-only {
     display: inline-flex;
   }
-  .wb-grid {
-    display: flex;
-    flex-direction: column;
-    overflow-y: auto;
-  }
-  .wb-side {
-    order: -1;
-    flex: none;
-    max-height: 52dvh;
-    overflow-y: auto;
-  }
-  .wb-discussion {
-    flex: none;
-    min-height: 45dvh;
-  }
-  .msg {
-    max-width: 100%;
-  }
-  .composer {
-    position: sticky;
-    bottom: 0;
-  }
 }
 
-/* ── 起草模型配置 ─────────────────────────────────── */
+/* ── 通用表单弹窗 ─────────────────────────────────── */
 .modal.wide {
   width: min(640px, 100%);
   max-height: calc(100dvh - 40px);
   overflow-y: auto;
 }
 
-.model-source {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  margin: 12px 0;
-  padding: 9px 11px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--bg);
-  font-size: 13px;
-}
-
-.model-source.ok {
-  border-left: 3px solid var(--ok);
-}
-
-.model-source.warn {
-  border-left: 3px solid var(--warn);
-}
-
-.model-source .warn-line {
-  color: var(--warn);
-}
 
 .model-form {
   gap: 10px;
@@ -1170,38 +641,6 @@ a.btn {
 .model-notice {
   margin: 8px 0 0;
   color: var(--ok);
-}
-
-.probe-result {
-  margin-top: 12px;
-  padding: 10px 12px;
-  border: 1px solid var(--border);
-  border-left-width: 3px;
-  border-radius: var(--radius);
-  background: var(--bg);
-  font-size: 12.5px;
-}
-
-.probe-result.ok {
-  border-left-color: var(--ok);
-}
-
-.probe-result.warn {
-  border-left-color: var(--warn);
-}
-
-.probe-result ul {
-  margin: 6px 0;
-  padding-left: 18px;
-  color: var(--muted);
-}
-
-.probe-result li {
-  line-height: 1.6;
-}
-
-.probe-result p {
-  margin: 4px 0 0;
 }
 
 .daily-tool-packages h4 { margin: 14px 0 8px; }

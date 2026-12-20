@@ -1,6 +1,5 @@
 import { useState, type FormEvent } from "react";
 import type { Project, Task } from "../types";
-import { phaseLabel } from "../format";
 
 interface Props {
   project: Project;
@@ -9,9 +8,10 @@ interface Props {
   onSelect: (task: Task) => void;
   onCreate: (title: string, goal: string) => Promise<void>;
   onBack: () => void;
+  codexMode?: boolean;
 }
 
-export default function TaskColumn({ project, tasks, activeTaskId, onSelect, onCreate, onBack }: Props) {
+export default function TaskColumn({ project, tasks, activeTaskId, onSelect, onCreate, onBack, codexMode = false }: Props) {
   const [title, setTitle] = useState("");
   const [goal, setGoal] = useState("");
   const [busy, setBusy] = useState(false);
@@ -45,8 +45,8 @@ export default function TaskColumn({ project, tasks, activeTaskId, onSelect, onC
         </button>
       </header>
 
-      <div className="workroot" title={project.work_root}>
-        {project.work_root}
+      <div className="workroot" title={codexMode ? "Aevora 日常区 test 分支" : project.work_root}>
+        {codexMode ? "Aevora 日常区 · test 分支" : project.work_root}
       </div>
 
       {open && (
@@ -78,7 +78,6 @@ export default function TaskColumn({ project, tasks, activeTaskId, onSelect, onC
               onClick={() => onSelect(task)}
             >
               <span className="item-title">{task.title}</span>
-              <span className={`badge phase-${task.phase}`}>{phaseLabel(task.phase)}</span>
             </button>
           </li>
         ))}

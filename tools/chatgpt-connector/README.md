@@ -20,7 +20,7 @@
 2. 使用能通过 SSH 登录服务器、且有权写入 Aevora 数据目录的账号连接。**替换下面的地址和目录，不要照抄成其他实例**：
 
    ```sh
-   python connect_chatgpt.py --ssh user@server --remote-repo /opt/aevora --remote-data /绝对路径/数据库所在目录
+   python connect_chatgpt.py --ssh user@server --remote-repo /opt/Aevora --remote-data /绝对路径/数据库所在目录
    ```
 
    服务器需要先安装本轮 Aevora 后端依赖；项目内存在 `backend/.venv/bin/python`。SSH 保留正常主机验证，不关闭主机校验。若服务器服务使用独立用户，请由管理员按该实例的权限配置导入，不扩大凭据读取权限。

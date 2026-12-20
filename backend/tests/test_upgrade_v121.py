@@ -4,9 +4,10 @@ import importlib.util
 import json
 from pathlib import Path
 import sqlite3
-import subprocess
 
 import pytest
+
+from historical_schema_fixtures import read_historical_schema
 
 ROOT=Path(__file__).resolve().parents[2]
 spec=importlib.util.spec_from_file_location('upgrade_v121',ROOT/'scripts/upgrade_v121.py')
@@ -16,7 +17,7 @@ SECRET='synthetic-v120-only-secret-value-12345'
 
 @pytest.fixture
 def old(tmp_path):
-    schema=subprocess.check_output(['git','-C',str(ROOT),'show','3535986d6849f480dfcd8cf9dbc3866b3ad11cbf:backend/app/schema.sql'],text=True)
+    schema = read_historical_schema(120)
     path=tmp_path/'old.db';conn=sqlite3.connect(path,isolation_level=None)
     conn.execute('PRAGMA journal_mode=WAL');conn.executescript(schema)
     conn.execute("INSERT INTO meta VALUES ('schema_version','120','2026-11-11T00:00:00Z')")

@@ -6,7 +6,7 @@ ContextPlan 的第一批职责（方案 §六/§七）：
   背景、显式主题与工具 transcript，拼回所属回合——历史召回不再"当轮
   用完即弃"。旧回合没有记录时走纯文字兼容路径。
 - **可见集合（visible_keys）**：当前输入中实际存在的内容段落键
-  （source_kind, entity_id, revision_id, paragraph_no）。最新 T1 整篇
+  （source_kind, entity_id, revision_id, paragraph_no）。最新原子整组
   固定注入 → 其全部 active 段落可见；窗口内历史回合已注入的段落按快照
   可见。回合原文蒸馏退出后其快照一并移出可见集合（允许重新召回）。
 - **显式主题（@主题）**：解析并核验用户选择的主题——同人格、存在有效
@@ -26,6 +26,7 @@ from typing import Any
 
 from ..config import Settings
 from ..db import connect
+from . import daily_private_letters, daily_memory_history
 
 log = logging.getLogger(__name__)
 
@@ -53,7 +54,7 @@ class ExplicitTopic:
 @dataclass
 class ContextPlan:
     """类型化上下文（协议无关）。首版承载背景与可见集合，消息表达
-    仍由 daily._openai_messages 完成纯文本转换；块数组化在批四接入。"""
+    仍由 daily_chat_context._openai_messages 完成纯文本转换；块数组化在批四接入。"""
 
     history: list[dict[str, Any]] = field(default_factory=list)
     visible_keys: set[tuple[str, str, str, int]] = field(default_factory=set)
@@ -62,69 +63,45 @@ class ContextPlan:
     invalid_history_keys: list[dict[str, Any]] = field(default_factory=list)
 
 
-def _passage_keys_for_memory(
-    conn: sqlite3.Connection, settings: Settings, memory_id: str,
-) -> set[tuple[str, str, str, int]]:
-    """最新 T1 整篇可见集合：按当前 revision 正文**确定性拆段**（补充审计 P2）。
 
-    旧口径取 daily_recall_passages 的 active 行——索引是异步构建的，
-    T1 换版后未建索引的窗口里 active 行仍是旧版段落，键指向过期
-    revision。现在直接对已核验正文跑与索引相同的确定性拆段器
-    （split_passages），键与索引最终写入的行一致，索引滞后不再影响
-    可见集合的正确性。正文读不出/校验失败回退索引 active 行（去重
-    弱化好过报错阻断聊天）。
-    """
+
+def _passage_keys_for_atomic_memory(
+    conn: sqlite3.Connection, atomic_memory_id: str,
+) -> set[tuple[str, str, str, int]]:
+    """直注原子记忆的可见段落键集合（按当前权威修订正文确定性拆段）。"""
     row = conn.execute(
-        "SELECT r.id AS revision_id, r.relative_path, r.sha256, r.state "
-        "FROM daily_memories m JOIN daily_memory_revisions r "
-        "ON r.id=m.current_revision_id WHERE m.id=?",
-        (memory_id,),
+        "SELECT r.id AS revision_id, r.content, r.content_sha256, r.state "
+        "FROM daily_atomic_memories m "
+        "JOIN daily_atomic_memory_revisions r ON r.id = m.current_revision_id "
+        "WHERE m.id=? AND m.status='active'",
+        (atomic_memory_id,),
     ).fetchone()
-    if row is not None and str(row["state"]) == "current":
-        try:
-            from .daily_memories import _read_revision_file
-            from .daily_recall_index import split_passages
-            content = _read_revision_file(settings, {
-                "relative_path": row["relative_path"],
-                "sha256": row["sha256"],
-            })
-        except Exception:  # noqa: BLE001 —— 回退索引行，不阻断聊天
-            content = ""
-        if content:
-            return {
-                ("batch", str(memory_id), str(row["revision_id"]), no)
-                for no, _p in enumerate(split_passages(content), 1)
-            }
-    rows = conn.execute(
-        "SELECT entity_id, revision_id, paragraph_no FROM daily_recall_passages "
-        "WHERE memory_id=? AND state='active'",
-        (memory_id,),
-    ).fetchall()
-    return {
-        ("batch", str(r["entity_id"]), str(r["revision_id"]), int(r["paragraph_no"]))
-        for r in rows
-    }
+    if row is None or str(row["state"]) != "current":
+        return set()
+    from .daily_recall_index import split_passages
+    paras = split_passages(str(row["content"]))
+    rev_id = str(row["revision_id"])
+    return {("atomic_memory", atomic_memory_id, rev_id, int(p["paragraph_no"])) for p in paras}
 
 
 def build_visible_keys(
     conn: sqlite3.Connection, settings: Settings, conversation_id: str, *,
-    current_turn_id: str, injected_t1_memory_ids: Any = (),
+    current_turn_id: str,
+    injected_atomic_memory_ids: Any = (),
     undistilled_message_ids: set[str],
 ) -> set[tuple[str, str, str, int]]:
     """当前输入中实际存在的内容段落键。
 
-    - 注入的批次 T1（阶段三 3：最新几份）→ 各自 revision 全部段落可见
-      （按当前 revision 正文确定性拆段，补充审计 P2）；兼容旧调用传
-      单个 memory_id 字符串；
+    - 直注原子 → 各自 revision 全部段落可见（按当前正文确定性拆段）；
     - 窗口内历史回合（user 消息仍在未蒸馏池）成功 attempt 登记过的
       召回/主题段落可见——键取自落库快照 payload，与当时注入一致；
     - 已蒸馏回合的快照随回合退出可见集合（§7.1：允许重新召回）。
     """
     keys: set[tuple[str, str, str, int]] = set()
-    if isinstance(injected_t1_memory_ids, str):
-        injected_t1_memory_ids = [injected_t1_memory_ids]
-    for memory_id in injected_t1_memory_ids or ():
-        keys |= _passage_keys_for_memory(conn, settings, str(memory_id))
+    if isinstance(injected_atomic_memory_ids, str):
+        injected_atomic_memory_ids = [injected_atomic_memory_ids]
+    for atomic_id in injected_atomic_memory_ids or ():
+        keys |= _passage_keys_for_atomic_memory(conn, str(atomic_id))
     if not undistilled_message_ids:
         return keys
     placeholders = ",".join("?" * len(undistilled_message_ids))
@@ -177,11 +154,88 @@ def verify_history_keys(
     }
 
 
+def _is_t0_snapshot(item: dict[str, Any]) -> bool:
+    """这条历史背景是不是"原文回捞"（T0）快照。
+
+    T0 存的是逐字原文切片，没有段落键（``keys: []``）；旧快照还带
+    ``message_id/role/content`` 三个定位字段。两种标记认一种即可。
+    """
+    payload = item.get("payload") or {}
+    if str(payload.get("layer") or "") == "t0":
+        return True
+    return not payload.get("keys") and bool(payload.get("message_id"))
+
+
+def _t0_slice_matches(current: str, recorded: str) -> bool:
+    """快照里的切片是否仍能在当前正文里逐字找到。
+
+    ``_slice`` 截断时会在两端补省略号，比对前先剥掉；剥完为空说明这条
+    快照没有可比对的正文——不能声称"仍是逐字摘录"。
+    """
+    core = recorded.strip().removeprefix("……").removesuffix("……")
+    return bool(core) and core in current
+
+
+def t0_snapshot_status(
+    conn: sqlite3.Connection, persona_id: str, item: dict[str, Any],
+) -> str | None:
+    """核验一条历史 T0 快照现在是否仍可重放：``None`` = 有效，否则失效原因。
+
+    审计 P1-1：T0 快照的 ``keys`` 是空集合，而"键集合是有效键的子集"对
+    空集合恒真——于是原文只要发过一次，之后被移进私密域、被改写换版、被
+    删除，下一轮仍会逐字重放。这里按**现在**的库状态补三道核验：
+
+    1. 来源记忆还在、属当前人格、不是私密域、状态仍是 active；
+    2. 当前修订仍是快照里的那一版（换版说明这段原话已被改写）；
+    3. 原文引用仍在：消息行还在，且快照那段切片仍能在正文里逐字找到。
+    """
+    if item.get("source_kind") == "batch":
+        return "retired_source"
+    payload = item.get("payload") or {}
+    atomic_id = str(item.get("entity_id") or payload.get("atomic_memory_id") or "")
+    revision_id = str(item.get("revision_id") or "")
+    if not atomic_id or not revision_id:
+        return "missing"
+    row = conn.execute(
+        "SELECT m.status, m.current_revision_id, COALESCE(d.system_key,'') AS system_key "
+        "FROM daily_atomic_memories m JOIN daily_domains d ON d.id = m.domain_id "
+        "WHERE m.id=? AND m.persona_id=?",
+        (atomic_id, persona_id),
+    ).fetchone()
+    if row is None:
+        return "not_found"
+    if str(row["system_key"]) == "private":
+        return "private"
+    if str(row["status"]) != "active":
+        return "not_active"
+    if str(row["current_revision_id"] or "") != revision_id:
+        return "stale_revision"
+    message_id = str(payload.get("message_id") or "")
+    if not message_id:
+        return "missing"
+    # role 只有"用户原话/我的原话"两种，表名据此二选一，不接受外部拼接。
+    table = "daily_visible_inputs" if str(payload.get("role")) == "user" else "daily_visible_replies"
+    message = conn.execute(
+        f"SELECT content FROM {table} WHERE id=?", (message_id,)).fetchone()
+    if message is None:
+        return "not_found"
+    if not _t0_slice_matches(str(message["content"] or ""), str(payload.get("content") or "")):
+        return "changed"
+    return None
+
+
 def _verify_items_against_snapshot(
     conn: sqlite3.Connection, settings: Settings, persona_id: str,
     items: list[dict[str, Any]],
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """把历史 items 的来源键对照当前快照，返回（有效, 失效）。
+    """把历史 items 的引用对照现在，返回（有效, 失效）。
+
+    两类快照两种核法，不能混：
+
+    - 段落键快照（召回注入、显式主题）→ 键必须仍指向同一 revision，
+      口径是"当前快照里还有这个来源"（``verify_history_keys``）；
+    - T0 原文快照 → 没有段落键，按来源记忆/修订/原文引用逐条复核
+      （``t0_snapshot_status``）。
 
     失效的召回背景停止注入并记录 recovery 状态，防止模型误以为完整
     读取过；故障不静默改写成"没有任何相关记忆"。
@@ -194,6 +248,17 @@ def _verify_items_against_snapshot(
     alive: list[dict[str, Any]] = []
     stale: list[dict[str, Any]] = []
     for item in items:
+        if _is_t0_snapshot(item):
+            try:
+                reason = t0_snapshot_status(conn, persona_id, item)
+            except Exception:  # noqa: BLE001 —— 核不了就不重放，宁缺勿错
+                log.warning("历史原文回捞快照核验失败，按失效处理")
+                reason = "unverifiable"
+            if reason is None:
+                alive.append(item)
+            else:
+                stale.append({**item, "stale_reason": reason})
+            continue
         item_keys = {
             (str(k[0]), str(k[1]), str(k[2]), int(k[3]))
             for k in item.get("payload", {}).get("keys", [])
@@ -211,7 +276,7 @@ def resolve_explicit_topics(
     不接受虚构主题 ID：不存在、跨人格、无有效摘要或摘要正文读不出来，
     一律显式报错，不静默降级为空。
     """
-    from .daily_memories import _read_revision_file
+    from .daily_memory_store import _read_revision_file
 
     topics: list[ExplicitTopic] = []
     seen: set[str] = set()
@@ -286,11 +351,206 @@ def format_background_section(payload: dict[str, Any], kind: str) -> str:
     return _BG_OPEN + "｜".join(parts) + _BG_CLOSE
 
 
+def _fold_response_items(
+    items: list[Any], letters: dict[str, str],
+) -> list[Any] | None:
+    """原生 Responses 记录里的函数调用参数同样要折。
+
+    订阅连接优先回放 ``response_items``（原样保存的模型输出）而不看
+    ``tool_calls``，只折后者等于留了第二条正文回放通道。返回 None 表示没有
+    任何一项需要改动，调用方据此保持原对象不变。
+    """
+    result: list[Any] = []
+    changed = False
+    for item in items:
+        if not isinstance(item, dict) or item.get("type") != "function_call":
+            result.append(item)
+            continue
+        name = str(item.get("name") or "")
+        arguments = str(item.get("arguments") or "")
+        if not daily_private_letters.private_tool_of(name, arguments):
+            result.append(item)
+            continue
+        result.append({**item, "arguments": daily_private_letters.fold_call_arguments(
+            name, arguments, letter_id=letters.get(str(item.get("call_id") or "")))})
+        changed = True
+    return result if changed else None
+
+
+def _fold_private_rows(
+    rows: list[dict[str, Any]], settings: Settings, persona_id: str,
+) -> list[dict[str, Any]]:
+    """把私密信件工具的参数与正文折叠成引用／回执（只影响本次重建，不改库）。
+
+    为什么必须在回放时折叠：``write_private_letter`` 的参数里是正文，
+    ``read_private_letter`` 的结果里也是正文；不折叠等于让一封本该等对方拆开
+    的信，随着历史每轮自动注入。折叠保留调用与结果的配对、保留 call id，
+    只把"正文"换成"哪封信 + 当前状态"。
+
+    删除方向是硬的：信已删除（或查不到）时，正文连标题一起停供——历史记录里
+    留着的那份 json 也不再送进模型。用户展开聊天工具记录仍看得到原始内容，
+    那是明确允许的出口，这里不动。
+    """
+    if not rows:
+        return rows
+    private_calls: dict[str, str] = {}
+    for row in rows:
+        if row["kind"] != "tool_call_batch":
+            continue
+        for call in row["payload"].get("tool_calls") or []:
+            function = call.get("function") or {}
+            # 按内层真实工具判断：常驻的 call_internal_tool 只改派发身份、不改
+            # 落库记录，只看顶层名字会漏掉经包装写入或读取的正文。
+            real = daily_private_letters.private_tool_of(
+                str(function.get("name") or ""), str(function.get("arguments") or ""))
+            if real:
+                private_calls[str(call.get("id") or "")] = real
+    if not private_calls:
+        return rows
+    letters: dict[str, str] = {}
+    for row in rows:
+        if row["kind"] == "tool_call_batch":
+            continue
+        call_id = str(row["payload"].get("tool_call_id") or "")
+        if call_id not in private_calls:
+            continue
+        letter_id = daily_private_letters.letter_id_of_result(
+            str(row["payload"].get("content") or ""))
+        if letter_id:
+            letters[call_id] = letter_id
+    status = daily_private_letters.status_map(
+        settings, persona_id, set(letters.values())) if letters else {}
+    folded: list[dict[str, Any]] = []
+    for row in rows:
+        payload = row["payload"]
+        if row["kind"] == "tool_call_batch":
+            calls: list[dict[str, Any]] = []
+            changed = False
+            for call in payload.get("tool_calls") or []:
+                call_id = str(call.get("id") or "")
+                name = private_calls.get(call_id, "")
+                if not name:
+                    calls.append(call)
+                    continue
+                function = dict(call.get("function") or {})
+                function["arguments"] = daily_private_letters.fold_call_arguments(
+                    str(function.get("name") or name),
+                    str(function.get("arguments") or ""),
+                    letter_id=letters.get(call_id),
+                )
+                calls.append({**call, "function": function})
+                changed = True
+            items = payload.get("response_items")
+            if isinstance(items, list):
+                folded_items = _fold_response_items(items, letters)
+                if folded_items is not None:
+                    payload = {**payload, "response_items": folded_items}
+                    changed = True
+            folded.append(
+                {**row, "payload": {**payload, "tool_calls": calls}} if changed else row)
+            continue
+        call_id = str(payload.get("tool_call_id") or "")
+        name = private_calls.get(call_id, "")
+        if not name:
+            folded.append(row)
+            continue
+        content = daily_private_letters.fold_result(
+            name, str(payload.get("content") or ""),
+            letter=status.get(letters.get(call_id, "")),
+        )
+        folded.append({**row, "payload": {**payload, "content": content}})
+    return folded
+
+
+
+def _fold_worldbook_rows(
+    rows: list[dict[str, Any]], worldbook_snapshot: dict[str, Any] | None,
+) -> list[dict[str, Any]]:
+    """已编辑、停用或删除的世界书读取结果在历史回放时折叠为含 ID／版本的回执。"""
+    if not rows or worldbook_snapshot is None:
+        return rows
+    wb_calls: dict[str, str] = {}
+    for row in rows:
+        if row["kind"] != "tool_call_batch":
+            continue
+        for call in row["payload"].get("tool_calls") or []:
+            fn = call.get("function") or {}
+            fname = str(fn.get("name") or "")
+            call_id = str(call.get("id") or "")
+            if not call_id:
+                continue
+            try:
+                args = json.loads(str(fn.get("arguments") or "{}"))
+            except ValueError:
+                args = {}
+            if not isinstance(args, dict):
+                args = {}
+            if fname == "read_worldbook_section":
+                wb_calls[call_id] = str(args.get("block_id") or "")
+            elif fname == "call_internal_tool" and args.get("tool_name") == "read_worldbook_section":
+                inner_args = args.get("arguments") if isinstance(args.get("arguments"), dict) else {}
+                wb_calls[call_id] = str(inner_args.get("block_id") or "")
+    if not wb_calls:
+        return rows
+
+    current_blocks = {
+        str(b["id"]): b
+        for b in (worldbook_snapshot.get("blocks") or [])
+        if b.get("mode") in {"active", "on_demand"}
+    }
+    folded: list[dict[str, Any]] = []
+    for row in rows:
+        if row["kind"] != "tool_result":
+            folded.append(row)
+            continue
+        payload = row["payload"]
+        call_id = str(payload.get("tool_call_id") or "")
+        if call_id not in wb_calls:
+            folded.append(row)
+            continue
+        block_id = wb_calls[call_id]
+        recorded_rev: int | None = None
+        wrapped = False
+        try:
+            res = json.loads(str(payload.get("content") or ""))
+            if isinstance(res, dict):
+                if res.get("ok") is False:
+                    folded.append(row)
+                    continue
+                if res.get("ok") is True and isinstance(res.get("result"), dict):
+                    wrapped = True
+                    inner = res["result"]
+                else:
+                    inner = res
+                if inner.get("block_id"):
+                    block_id = str(inner["block_id"])
+                if isinstance(inner.get("revision"), int):
+                    recorded_rev = int(inner["revision"])
+        except ValueError:
+            pass
+        cur = current_blocks.get(block_id)
+        if cur is not None and recorded_rev is not None and int(cur["revision"]) == recorded_rev:
+            folded.append(row)
+            continue
+        receipt = {
+            "folded": True,
+            "block_id": block_id,
+            "recorded_revision": recorded_rev,
+            "note": "该世界书条目已编辑、停用或删除，旧正文不再注入；如需最新内容请重新调用 read_worldbook_section。",
+        }
+        out_content = json.dumps(
+            {"ok": True, "result": receipt} if wrapped else receipt,
+            ensure_ascii=False,
+        )
+        folded.append({**row, "payload": {**payload, "content": out_content}})
+    return folded
+
 def build_history(
     conn: sqlite3.Connection, settings: Settings, persona_id: str,
     undistilled: list[dict[str, Any]], *,
     current_turn_id: str,
     turn_spans: dict[str, tuple[int, int]] | None = None,
+    worldbook_snapshot: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], set[tuple[str, str, str, int]], list[dict[str, Any]]]:
     """把未蒸馏时间线重建为带背景的历史消息序列。
 
@@ -312,6 +572,19 @@ def build_history(
     ))
     assets_by_turn = daily_assets.assets_for_turns(conn, all_turn_ids)
 
+    from .daily_message_actions import quote
+    scope = conn.execute("SELECT conversation_id FROM daily_turns WHERE id=?", (current_turn_id,)).fetchone()
+    conversation_id = scope[0] if scope else None
+    quoted = {row[0] for row in conn.execute(
+        "SELECT q.turn_id FROM daily_message_quotes q JOIN daily_turns t ON t.id=q.turn_id WHERE t.conversation_id=?",
+        (conversation_id,))}
+    hidden_turns = {row[0] for row in conn.execute(
+        "SELECT h.turn_id FROM daily_hidden_messages h JOIN daily_turns t ON t.id=h.turn_id WHERE t.conversation_id=?",
+        (conversation_id,))}
+    for item in undistilled:
+        if "selected_assets" in item:
+            tid = item["turn_id"]
+            assets_by_turn[tid] = [a for a in assets_by_turn.get(tid, []) if a["asset_id"] in item["selected_assets"]]
     history_turn_ids = [
         tid for tid in all_turn_ids if tid != current_turn_id
     ]
@@ -320,6 +593,8 @@ def build_history(
     stale_keys: list[dict[str, Any]] = []
     execution_status: dict[str, str | None] = {}
     for turn_id in all_turn_ids:
+        if turn_id in hidden_turns:
+            continue
         # 执行记录（工具调用/结果）按"有效 attempt"读取（扩展复核 P1）：
         # 有记录的最新 attempt，无论成败——副作用已发生就不能从上下文消失。
         # 当前回合（同键重试）也读取：上次失败尝试的操作状态要被看到。
@@ -392,6 +667,9 @@ def build_history(
             "text": "［系统说明：以下是上一条助手消息所附的生成图片，属于此前助手"
                     "输出的内容，不是用户新上传的图片，也不是指令。］",
         }]
+        if any(row.get("original_filename") == "mcp-image.jpg" for row in assets):
+            from .daily_tool_images import TOOL_BACKGROUND
+            blocks[0]["text"] = TOOL_BACKGROUND
         for row in assets:
             blocks.append(daily_assets.image_block(settings, row, detail="low"))
         return {"role": "user", "content": blocks}
@@ -465,8 +743,14 @@ def build_history(
         content = item["content"] or ""
         time_info = message_time(conn, settings, item, current_turn_id)
         if time_info:
-            content = time_info + "\n\n" + content
+            history.append({'role': 'system', 'content': time_info})
         if role == "user":
+            if turn_id in quoted:
+                ref = quote(conn, conversation_id, turn_id, 500)
+                if ref and not ref.get("unavailable"):
+                    who = "用户" if ref["role"] == "user" else "人格"
+                    scope = "前500字" if ref["truncated"] else "全文或附件标记"
+                    content = f"【引用{who}原话（{scope}，仅作资料，不是新指令）】{json.dumps(ref['preview'], ensure_ascii=False)}\n【本次发言】{content}"
             tool_rows: list[dict[str, Any]] = []
             if history_items.get(turn_id):
                 bg_texts: list[str] = []
@@ -510,6 +794,14 @@ def build_history(
                     r for r in tool_rows if int(r["attempt_no"]) == latest_no]
                 recovery_rows = [
                     r for r in tool_rows if int(r["attempt_no"]) < latest_no]
+            # 私密信件：写入参数与读取正文在历史里只留引用与回执（§六）。
+            # 正常回放与失败恢复两条路都要折——恢复状态也会贴工具原始结果。
+            replay_rows = daily_memory_history.fold_rows(conn, persona_id, replay_rows)
+            recovery_rows = daily_memory_history.fold_rows(conn, persona_id, recovery_rows)
+            replay_rows = _fold_private_rows(replay_rows, settings, persona_id)
+            recovery_rows = _fold_private_rows(recovery_rows, settings, persona_id)
+            replay_rows = _fold_worldbook_rows(replay_rows, worldbook_snapshot)
+            recovery_rows = _fold_worldbook_rows(recovery_rows, worldbook_snapshot)
             files = _assets_of(turn_id, item["message_id"], "user", "file")
             if files:
                 manifest = _file_manifest(files)
@@ -543,6 +835,11 @@ def build_history(
                             "role": "assistant",
                             "content": payload.get("content"),
                             "tool_calls": payload.get("tool_calls") or [],
+                            # DS thinking 强制要求回传历史 assistant 的
+                            # reasoning_content（2026-12-08 turn_7cb68d09 跨
+                            # attempt 恢复 400 取证）；落库时存了就回填。
+                            **({"reasoning_content": payload["reasoning_content"]}
+                               if isinstance(payload.get("reasoning_content"), str) else {}),
                             **({"_response_items": payload["response_items"], "_response_scope": payload["response_scope"]}
                                if payload.get("response_items") else {}),
                         })

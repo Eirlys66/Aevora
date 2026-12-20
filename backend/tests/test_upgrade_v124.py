@@ -1,13 +1,14 @@
 """Actual committed v123 -> v124, rollback/idempotence and no old unread replies."""
 import importlib.util
 from pathlib import Path
-import sqlite3,subprocess
+import sqlite3
+from historical_schema_fixtures import assert_wrong_version_and_incomplete_target, read_historical_schema
 import pytest
 ROOT=Path(__file__).resolve().parents[2]
 spec=importlib.util.spec_from_file_location('upgrade124',ROOT/'scripts/upgrade_v124.py');migration=importlib.util.module_from_spec(spec);spec.loader.exec_module(migration)
 @pytest.fixture
 def old(tmp_path):
-    schema=subprocess.check_output(['git','-C',str(ROOT),'show','cf203575acce93da2e34f78371671b526095d971:backend/app/schema.sql'],text=True)
+    schema = read_historical_schema(123)
     db=tmp_path/'v123.db';conn=sqlite3.connect(db);conn.executescript(schema)
     conn.execute("INSERT INTO meta VALUES('schema_version','123','now')")
     conn.execute("INSERT INTO daily_personas(id,label,ai_persona,created_at,updated_at) VALUES('persona','原人格','{}','now','now')")
@@ -26,10 +27,8 @@ def test_upgrade_preserves_and_matches_schema(old):
     conn.close();fresh.close()
 
 def test_rejects_wrong_version_and_incomplete_target(old):
-    conn=sqlite3.connect(old);conn.execute("UPDATE meta SET value='122'");conn.commit();conn.close()
-    with pytest.raises(RuntimeError,match='不允许跳版'):migration.upgrade(old)
-    conn=sqlite3.connect(old);conn.execute("UPDATE meta SET value='124'");conn.commit();conn.close()
-    with pytest.raises(RuntimeError,match='结构不完整'):migration.upgrade(old)
+    assert_wrong_version_and_incomplete_target(migration, old, wrong_version=122, target_version=124)
+
 
 def test_commit_failure_rolls_back(old,monkeypatch):
     real=sqlite3.connect

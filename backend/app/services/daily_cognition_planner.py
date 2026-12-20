@@ -34,11 +34,12 @@ from ..db import connect
 from ..errors import Conflict, InvalidRequest, ServiceUnavailable
 from ..model_profiles import get_chat_profile
 from . import daily_self_awareness
+from . import daily_background_settings, daily_cognition_context
 from . import daily_cognition_review as review
 
 log = logging.getLogger(__name__)
 
-ROLE = "memory_processing"
+ROLE = "cognition_processing"
 PROMPT_VERSION = "cognition-review-v3"
 
 _SYSTEM_PROMPT = memory_prompts.builtin('cognition_plan').render()
@@ -57,8 +58,11 @@ def _request(profile: dict[str, Any], messages: list[dict[str, Any]], *,
              timeout: int = 120) -> str:
     base = str(profile["base_url"]).rstrip("/")
     endpoint = base if base.endswith("/chat/completions") else base + "/chat/completions"
+    from .model_reasoning import request_options
+    from . import model_sampling
+    sampling = model_sampling.request_options(profile, background=True)
     payload = json.dumps(
-        {"model": profile["model"], "messages": messages, "stream": False},
+        {"model": profile["model"], "messages": messages, "stream": False, **request_options(profile, background=True), **sampling},
         ensure_ascii=False,
     ).encode("utf-8")
     headers = {"Content-Type": "application/json"}
@@ -73,6 +77,8 @@ def _request(profile: dict[str, Any], messages: list[dict[str, Any]], *,
             except OSError:
                 pass  # 校准存储失败不丢弃已经收到的模型响应。
     except urllib.error.HTTPError as exc:
+        if exc.code in {400, 422} and "temperature" in sampling and "temperature" in exc.read(8192).decode(errors="replace").lower():
+            raise ServiceUnavailable(model_sampling.TEMPERATURE_REJECTED) from None
         raise ServiceUnavailable(f"认知整理模型返回 HTTP {exc.code}") from None
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         raise ServiceUnavailable("无法连接认知整理模型或请求超时") from None
@@ -153,7 +159,7 @@ def _entry_lines(entries: list[dict[str, Any]], body_limit: int | None = None) -
     return "\n".join(lines)
 
 
-def _fit_entries(entries: list[dict[str, Any]], profile: dict[str, Any]) -> list[dict[str, Any]]:
+def _fit_entries(entries: list[dict[str, Any]], profile: dict[str, Any], *, system_len: int | None = None) -> list[dict[str, Any]]:
     """把条目压进模型输入上限。
 
     先整段送；超限就把正文按比例压，压到下限仍超就抛——不静默丢条目，
@@ -162,12 +168,13 @@ def _fit_entries(entries: list[dict[str, Any]], profile: dict[str, Any]) -> list
     ceiling = character_capacity(profile) - _PROMPT_RESERVE_CHARS
     if ceiling <= 0:
         return entries
-    if len(memory_prompts.current("cognition_plan")) + len(_entry_lines(entries)) + 400 <= ceiling:
+    base_len = len(memory_prompts.current("cognition_plan")) if system_len is None else system_len
+    if base_len + len(_entry_lines(entries)) + 400 <= ceiling:
         return entries
-    overhead = len(memory_prompts.current("cognition_plan")) + 400 + sum(len(entry["title"]) + 60 for entry in entries)
+    overhead = base_len + 400 + sum(len(entry["title"]) + 60 for entry in entries)
     share = max((ceiling - overhead) // max(len(entries), 1), _MIN_BODY_CHARS)
     fitted = [{**entry, "body": entry["body"][:share]} for entry in entries]
-    if len(memory_prompts.current("cognition_plan")) + len(_entry_lines(fitted)) + 400 > ceiling:
+    if base_len + len(_entry_lines(fitted)) + 400 > ceiling:
         raise ServiceUnavailable(
             f"本批 {len(entries)} 条压到 {share} 字正文仍超模型输入上限，"
             f"批次作废；调小 AEVORA_COGNITION_BATCH_CHARS 后重跑"
@@ -179,10 +186,12 @@ def _fit_entries(entries: list[dict[str, Any]], profile: dict[str, Any]) -> list
 
 
 def _fill_content(profile: dict[str, Any], kind: str,
-                  entries: list[dict[str, Any]], *, settings: Settings | None = None) -> dict[str, str]:
+                  entries: list[dict[str, Any]], *, settings: Settings | None = None,
+                  background: str = "") -> dict[str, str]:
+    body_prompt = (memory_prompts.load(settings, "cognition_body") if settings is not None
+                   else memory_prompts.builtin("cognition_body")).render(kind=kind)
     messages = [
-        {"role": "system", "content": (memory_prompts.load(settings, "cognition_body") if settings is not None
-                                       else memory_prompts.builtin("cognition_body")).render(kind=kind)},
+        {"role": "system", "content": (background + "\n\n" if background else "") + body_prompt},
         {"role": "user", "content": _entry_lines(entries)},
     ]
     ceiling = character_capacity(profile) - _PROMPT_RESERVE_CHARS
@@ -287,9 +296,21 @@ def plan_batch(settings: Settings, run_id: str, token: str) -> dict[str, Any]:
     entries = batch_entries(settings, run_id)
     if not entries:
         raise InvalidRequest("本批没有可整理的条目")
-    fitted = _fit_entries(entries, profile)
+    conn = connect(settings.db_path)
+    try:
+        run_row = conn.execute(
+            "SELECT persona_id FROM daily_cognition_review_runs WHERE id=?", (run_id,)
+        ).fetchone()
+    finally:
+        conn.close()
+    background = (
+        daily_cognition_context.build_background(settings, str(run_row["persona_id"]))
+        if run_row is not None else ""
+    )
+    system_content = (background + "\n\n" if background else "") + memory_prompts.current("cognition_plan")
+    fitted = _fit_entries(entries, profile, system_len=len(system_content))
     messages = [
-        {"role": "system", "content": memory_prompts.current("cognition_plan")},
+        {"role": "system", "content": system_content},
         {"role": "user", "content": _entry_lines(fitted)},
     ]
     memory_prompts.check_capacity(profile, messages)
@@ -343,12 +364,12 @@ def plan_batch(settings: Settings, run_id: str, token: str) -> dict[str, Any]:
         if missing:
             raise ServiceUnavailable(f"合并引用了不在本批的条目：{','.join(missing)}")
         contents[review._merge_key(group)] = _fill_content(
-            profile, "合并", [by_id[member] for member in group], settings=settings,
+            profile, "合并", [by_id[member] for member in group], settings=settings, background=background,
         )
     for decision in decisions:
         if decision["action"] == "promote":
             contents[f"promote:{decision['t3_id']}"] = _fill_content(
-                profile, "升格", [by_id[decision["t3_id"]]], settings=settings,
+                profile, "升格", [by_id[decision["t3_id"]]], settings=settings, background=background,
             )
 
     recorded = review.record_plan(settings, run_id, token, decisions)
@@ -376,7 +397,7 @@ def run_round(
     settings: Settings, persona_id: str | None = None, *, force: bool = False,
 ) -> dict[str, Any]:
     """跑到没有可装的条目为止。上一批 ``done`` 之前 open_batch 会拦住下一批。"""
-    if not settings.cognition_review_enabled:
+    if not force and not daily_background_settings.get(settings)["cognition_review_enabled"]:
         return {"enabled": False, "reason": "未启用（AEVORA_COGNITION_REVIEW=1 才跑）"}
 
     rounds: list[dict[str, Any]] = []

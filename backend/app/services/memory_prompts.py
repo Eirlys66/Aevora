@@ -19,12 +19,13 @@ from ..db import connect, tx
 from ..errors import Conflict, InvalidRequest, NotFound, ServiceUnavailable
 from .memory_prompt_defaults import SPECS
 
+RETIRED_KEYS = frozenset({'material_judge', 'topic_create', 'topic_coverage', 'topic_update', 'distill'})
 MAX_BODY_CHARS = 16000
 _active: ContextVar[dict] = ContextVar('memory_prompt_snapshot', default={})
 
 
 def spec(key):
-    if key not in SPECS:
+    if key not in SPECS or key in RETIRED_KEYS:
         raise NotFound('没有这个记忆提示词')
     return SPECS[key]
 
@@ -90,6 +91,17 @@ def scoped(key):
     return decorate
 
 
+def _budget_warning(key, body):
+    """有硬预算的文案（目前只有目录说明）：过长时说明会跳过自动目录。"""
+    if key != 'private_letter_context':
+        return None
+    try:
+        from .daily_private_letters import prompt_budget_warning
+        return prompt_budget_warning(body)
+    except Exception:  # noqa: BLE001 —— 提示失败不该影响保存结果
+        return None
+
+
 def _view(key, row):
     definition = spec(key)
     snapshot = builtin(key) if row is None else Snapshot(key, row['current_body'], row['current_revision'])
@@ -100,7 +112,9 @@ def _view(key, row):
         'previous': None if row is None or row['previous_body'] is None else {
             'body': row['previous_body'], 'revision': row['previous_revision'], 'saved_at': row['previous_saved_at']},
         'fixed': definition['fixed'], 'max_body_chars': MAX_BODY_CHARS,
-        'availability': ('仅有服务函数，当前未接入自动调度；保存不会启用它。' if key == 'core_residency' else
+        # 保存不会失败，但过长的说明不会真的进目录；这里把限制说清楚。
+        'warning': _budget_warning(key, snapshot.body),
+        'availability': ('聊天时按条件复核，也可从温室发起。' if key == 'core_residency' else
                          '按现有调用路径和开关使用；保存不会启用关闭的功能。'),
     }
 
@@ -109,7 +123,7 @@ def list_prompts(settings):
     conn = _reading(settings)
     try:
         rows = {row['key']: row for row in conn.execute('SELECT * FROM daily_memory_prompts')}
-        return {'items': [_view(key, rows.get(key)) for key in SPECS]}
+        return {'items': [_view(key, rows.get(key)) for key in SPECS if key not in RETIRED_KEYS]}
     finally:
         conn.close()
 

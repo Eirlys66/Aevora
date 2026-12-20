@@ -8,9 +8,9 @@ import json
 
 import pytest
 
+from app.services import daily_model_io
 from app.config import Settings
 from app.db import connect, tx
-from app.services import daily as daily_svc
 from app.services import daily_assets, daily_context, daily_distillation
 
 
@@ -54,7 +54,7 @@ def _patch_model(monkeypatch, replies: list[str] | None = None):
     def fake_model(profile, messages, tools=None):
         return {"content": queue.pop(0) if len(queue) > 1 else queue[0], "tool_calls": []}
 
-    monkeypatch.setattr(daily_svc, "_request_model", fake_model)
+    monkeypatch.setattr(daily_model_io, "_request_model", fake_model)
 
 
 def _send(client, conversation_id: str, content: str, key: str,
@@ -286,7 +286,7 @@ def test_media_bytes_are_not_counted_as_text_chars():
             {"type": "image_url", "image_url": {"url": uri}},
         ]},
     ]
-    from app.services.daily import _media_bytes, _media_image_count, _payload_tokens
+    from app.services.daily_chat_context import _media_bytes, _media_image_count, _payload_tokens
 
     chars = _payload_tokens(messages, None)
     assert 1024 < chars < 1500, f"URI 本体被计入文本字符：{chars}"
@@ -299,7 +299,7 @@ def test_media_request_budget_enforced(settings):
     import dataclasses
 
     from app.errors import AevoraError
-    from app.services.daily import _assert_payload_within_budget
+    from app.services.daily_chat_context import _assert_payload_within_budget
 
     uri = "data:image/png;base64," + base64.b64encode(b"y" * (35 * 1024 * 1024)).decode()
     messages = [
@@ -342,6 +342,8 @@ def test_distillation_freezes_assets_and_sends_media_notes(client, settings, mon
 
     asset = _upload(client, persona["id"], conversation["id"]).json()["asset"]
     _send(client, conversation["id"], "看图说话", "key-media-0031", [asset["id"]])
+    from test_daily_phase3 import _conn_first_turn, _seed_tool_records
+    _seed_tool_records(settings, _conn_first_turn(settings, conversation["id"]), count=1, content_chars=2000)
 
     # 先把描述置 ready（模拟此前提取成功：状态、版本、路径与描述文件齐全）。
     conn = connect(settings.db_path)
@@ -363,16 +365,25 @@ def test_distillation_freezes_assets_and_sends_media_notes(client, settings, mon
 
     def fake_distill_model(profile, messages, tools=None):
         captured["payload"] = messages[-1]["content"]
-        return {"content": json.dumps({"title": "看图", "content": "我看过了一张测试图片。"}),
-                "tool_calls": []}
+        assert profile["model"] == "test-media-memory-processing"
+        frozen = json.loads(captured["payload"])["messages"]
+        return {"content": json.dumps({"items": [{
+            "domain": "life", "content": "我看过了一张测试图片。",
+            "sources": [{"kind": item["role"], "message_id": item["message_id"]}
+                        for item in frozen],
+        }]}), "tool_calls": []}
 
     monkeypatch.setattr(daily_distillation, "get_chat_profile",
-                        lambda settings, role="memory_processing": {"max_input_tokens": 50000})
+                        lambda settings, role="memory_processing": {"model": "test-media-memory-processing", "max_input_tokens": 50000})
     outcome = daily_distillation.run_distillation(
         settings, conversation["id"], request_model=fake_distill_model, intent="manual")
     assert outcome["status"] == "succeeded", outcome
 
     payload = json.loads(captured["payload"])
+    assert set(payload) == {"messages", "media_notes", "timezone"}
+    assert payload["timezone"] == settings.owner_timezone
+    assert all(message["message_id"] and message["created_at"] and message["local_time"]
+               for message in payload["messages"])
     notes = payload.get("media_notes", {}).get("notes") or []
     assert notes and notes[0]["asset_id"] == asset["id"]
     assert notes[0]["description"] == "一张测试图片。"
@@ -386,5 +397,5 @@ def test_distillation_freezes_assets_and_sends_media_notes(client, settings, mon
         ).fetchone()["scope_json"])
     finally:
         conn.close()
-    assert scope.get("assets") == [{"asset_id": asset["id"], "sha256": scope["assets"][0]["sha256"]}]
+    assert scope.get("assets") == [{"asset_id": asset["id"], "sha256": asset["sha256"]}]
     assert scope["assets"][0]["sha256"]

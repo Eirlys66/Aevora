@@ -104,7 +104,7 @@ export default function DomainsPanel({ personaId, onError }: Props) {
         </button>
       </section>
 
-      {domains.length === 0 && <p className="daily-muted">还没有域。新建人格会自动补上「外出、游戏、工作、日常、其他」五类。</p>}
+      {domains.length === 0 && <p className="daily-muted">还没有域。新建人格会自动补上 7 个内置系统域（work / life / play / social / mood / bond / private）。</p>}
 
       {domains.map((domain) => {
         const draft = drafts[domain.id] ?? toDraft(domain);
@@ -112,7 +112,7 @@ export default function DomainsPanel({ personaId, onError }: Props) {
         return (
           <section className="daily-domain-card" key={domain.id}>
             <div className="daily-domain-head">
-              <strong>{domain.name}{domain.is_fallback && <em className="daily-domain-tag">兜底</em>}</strong>
+              <strong>{domain.name}{domain.system_key ? <em className="daily-domain-tag">内置 · {domain.system_key}</em> : <em className="daily-domain-tag">自定义</em>}</strong>
               <span>
                 {domain.origin === "human" ? "人工维护" : ""}
               </span>

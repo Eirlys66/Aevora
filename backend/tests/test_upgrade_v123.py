@@ -2,7 +2,7 @@
 import importlib.util
 from pathlib import Path
 import sqlite3
-import subprocess
+from historical_schema_fixtures import assert_wrong_version_and_incomplete_target, read_historical_schema
 import pytest
 
 ROOT=Path(__file__).resolve().parents[2]
@@ -11,7 +11,7 @@ migration=importlib.util.module_from_spec(spec);spec.loader.exec_module(migratio
 
 @pytest.fixture
 def old(tmp_path):
-    schema=subprocess.check_output(['git','-C',str(ROOT),'show','be68537b0f8a03db14418b2b6d7e9966da001633:backend/app/schema.sql'],text=True)
+    schema = read_historical_schema(122)
     db=tmp_path/'v122.db';conn=sqlite3.connect(db);conn.executescript(schema)
     conn.execute("INSERT INTO meta VALUES('schema_version','122','now')")
     conn.execute("INSERT INTO daily_personas(id,label,ai_persona,created_at,updated_at) VALUES('persona','保留原人格','{}','now','now')")
@@ -43,10 +43,7 @@ def test_upgrade_commit_failure_rolls_back_schema_and_version(old,monkeypatch):
 
 
 def test_upgrade_refuses_wrong_version_and_incomplete_target(old):
-    conn=sqlite3.connect(old);conn.execute("UPDATE meta SET value='121'");conn.commit();conn.close()
-    with pytest.raises(RuntimeError,match='不允许跳版'):migration.upgrade(old)
-    conn=sqlite3.connect(old);conn.execute("UPDATE meta SET value='123'");conn.commit();conn.close()
-    with pytest.raises(RuntimeError,match='结构不完整'):migration.upgrade(old)
+    assert_wrong_version_and_incomplete_target(migration, old, wrong_version=121, target_version=123)
 
 
 def test_upgrade_refuses_active_chat(old):

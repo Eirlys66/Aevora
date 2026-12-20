@@ -20,6 +20,7 @@
 .prompt-fixed,.prompt-previous { margin-top:24px; border-top:1px solid var(--ui-line-soft); padding-top:18px; }
 .memory-prompts summary { cursor:pointer; font-size:14px; }
 .memory-prompts pre { white-space:pre-wrap; overflow-wrap:anywhere; word-break:break-word; font:inherit; font-size:13px; line-height:1.85; padding:16px; border-radius:12px; background:var(--ui-panel); }
+.prompt-warning { margin:16px 0 0; padding:14px 16px; border:1px solid var(--ui-line); border-radius:12px; font-size:13px; line-height:1.8; overflow-wrap:anywhere; }
 .prompt-error { padding:16px; color:var(--ui-error); background:var(--ui-error-bg); border-radius:12px; margin-bottom:16px; overflow-wrap:anywhere; }
 .memory-prompts button:disabled { opacity:.5; cursor:default; }
 .memory-prompts button:focus-visible,.memory-prompts summary:focus-visible,.memory-prompts textarea:focus-visible { outline:2px solid var(--ui-focus); outline-offset:3px; }

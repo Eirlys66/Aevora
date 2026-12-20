@@ -6,4 +6,4 @@
 - 路由层不写 SQL，只调用这里。
 """
 
-from . import authorizations, jobs, messages, projects, proposals, tasks  # noqa: F401
+from . import projects, tasks  # noqa: F401

@@ -47,8 +47,8 @@ def _call_asgi(app, *, headers: list[tuple[bytes, bytes]], chunks: list[bytes]) 
         "http_version": "1.1",
         "method": "POST",
         "scheme": "http",
-        "path": "/api/projects/proj_x/artifacts",
-        "raw_path": b"/api/projects/proj_x/artifacts",
+        "path": "/api/daily/conversations/conv_x/assets",
+        "raw_path": b"/api/daily/conversations/conv_x/assets",
         "query_string": b"",
         "root_path": "",
         "headers": headers,
@@ -137,9 +137,12 @@ def test_small_request_still_passes_the_guard(client, project):
     response = client.post("/api/projects", json={"name": "guard-ok", "goal": "不该被拦"})
     assert response.status_code == 201, response.text
 
-    # 正常小文件上传也必须通过（上限只在超限时生效）
+    # 正常小文件上传也必须通过（上限只在超限时生效，改走当前活跃的日常附件上传接口）
+    persona = client.post("/api/daily/personas", json={"label": "守卫测试"}).json()
+    conv = client.post("/api/daily/conversations", json={"persona_id": persona["id"], "title": "上传测试"}).json()
     upload = client.post(
-        f"/api/projects/{project['id']}/artifacts",
+        f"/api/daily/conversations/{conv['id']}/assets",
+        data={"persona_id": persona["id"], "kind": "file"},
         files={"file": ("ok.txt", b"hello", "text/plain")},
     )
     assert upload.status_code == 201, upload.text

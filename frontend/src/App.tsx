@@ -1,58 +1,61 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import * as api from "./api";
-import { DailyAckRequired } from "./api";
-import type { ProposalInput, ProposalDraftResult } from "./api";
-import DailyAckDialog from "./components/DailyAckDialog";
 import DailyArea from "./components/DailyArea";
 import DailyPersonaHome from "./components/DailyPersonaHome";
 import DailyHomeAlbum from "./components/DailyHomeAlbum";
-import DrafterSettings from "./components/DrafterSettings";
 import AccessGate from "./components/AccessGate";
 import WelcomePage from "./components/WelcomePage";
 import Starcore from "./components/Starcore";
 import ProjectColumn from "./components/ProjectColumn";
 import TaskColumn from "./components/TaskColumn";
-import TaskWorkbench from "./components/TaskWorkbench";
+import CodexWorkbench from "./components/CodexWorkbench";
+import WorkspaceStudioShell from "./components/WorkspaceStudioShell";
+import WorkspaceGalleryShell from "./components/WorkspaceGalleryShell";
 import { errorMessage } from "./format";
-import type {
-  Artifact,
-  CapabilityMeta,
-  EventItem,
-  Message,
-  Meta,
-  Project,
-  Task,
-  TaskDetail,
-} from "./types";
+import type { Project, Task } from "./types";
 
 type View = "projects" | "tasks" | "task";
-
-interface PendingAck {
-  authorizationId: string;
-  prompt: string;
-  day: string;
-  content: string;
-}
+type WorkspaceTab = "repair" | "studio" | "gallery";
 
 type AppRoute =
   | { page: "home" }
   | { page: "starcore" }
   | { page: "daily-home" }
   | { page: "daily-album" }
-  | { page: "daily-persona"; personaId: string; conversationId?: string; messageId?: string; panel?: "models"|"memoryCenter"; memoryKind?: "batch"|"topic"|"material"; item?:string; settings?:"memory" }
-  | { page: "workspace" };
+  | { page: "daily-persona"; personaId: string; conversationId?: string; messageId?: string; panel?: "models"|"memoryCenter"; memoryKind?: "batch"|"topic"; item?:string; settings?:"memory" }
+  | { page: "workspace"; tab: WorkspaceTab; personaId?: string; creationId?: string };
 
 function readRoute(): AppRoute {
   const [route, query = ""] = window.location.hash.replace(/^#/, "").split("?");
   if (route === "/daily" || route === "/daily/") return { page: "daily-home" };
   if (route === "/starcore") return { page: "starcore" };
-  if (route === "/workspace") return { page: "workspace" };
+  if (route === "/workspace" || route === "/workspace/" || route === "/workspace/repair") {
+    const params = new URLSearchParams(query);
+    const tabParam = params.get("tab");
+    const tab: WorkspaceTab = tabParam === "studio" || tabParam === "gallery" ? tabParam : "repair";
+    return {
+      page: "workspace",
+      tab,
+      personaId: params.get("persona") || undefined,
+      creationId: params.get("creation") || undefined,
+    };
+  }
+  if (route === "/workspace/studio") {
+    const params = new URLSearchParams(query);
+    return {
+      page: "workspace",
+      tab: "studio",
+      personaId: params.get("persona") || undefined,
+      creationId: params.get("creation") || undefined,
+    };
+  }
+  if (route === "/workspace/gallery") return { page: "workspace", tab: "gallery" };
   if (route === "/daily/album") return { page: "daily-album" };
   if (route.startsWith("/daily/")) {
     try {
       const personaId = decodeURIComponent(route.slice("/daily/".length));
       const params = new URLSearchParams(query);
-      if (personaId) return { page: "daily-persona", personaId, conversationId: params.get("conversation") || undefined, messageId: params.get("message") || undefined, panel: ["models","memoryCenter"].includes(params.get("panel")??"") ? params.get("panel") as "models"|"memoryCenter" : undefined, memoryKind: ["batch","topic","material"].includes(params.get("kind")??"") ? params.get("kind") as "batch"|"topic"|"material" : undefined, item: params.get("item")||undefined, settings: params.get("settings")==="memory"?"memory":undefined };
+      if (personaId) return { page: "daily-persona", personaId, conversationId: params.get("conversation") || undefined, messageId: params.get("message") || undefined, panel: ["models","memoryCenter"].includes(params.get("panel")??"") ? params.get("panel") as "models"|"memoryCenter" : undefined, memoryKind: ["batch","topic"].includes(params.get("kind")??"") ? params.get("kind") as "batch"|"topic" : undefined, item: params.get("item")||undefined, settings: params.get("settings")==="memory"?"memory":undefined };
     } catch {
       return { page: "daily-home" };
     }
@@ -65,25 +68,17 @@ function navigate(path: string) {
 }
 
 function WorkspaceApp() {
-  const [meta, setMeta] = useState<Meta | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [activeProject, setActiveProject] = useState<Project | null>(null);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
-  const [detail, setDetail] = useState<TaskDetail | null>(null);
-  const [messages, setMessages] = useState<Message[]>([]);
-  const [events, setEvents] = useState<EventItem[]>([]);
-  const [artifacts, setArtifacts] = useState<Artifact[]>([]);
+  const [detail, setDetail] = useState<Task | null>(null);
   const [view, setView] = useState<View>("projects");
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [pendingAck, setPendingAck] = useState<PendingAck | null>(null);
+  const [workspaceFocus, setWorkspaceFocus] = useState(false);
   const [route, setRoute] = useState<AppRoute>(readRoute);
   const area = route.page === "home" ? "home" : route.page === "workspace" ? "workspace" : "daily";
-  // 起草模型配置：入口放顶栏（工作区），因为它不属于某个任务/项目。
-  const [showDrafterSettings, setShowDrafterSettings] = useState(false);
-
-  const refreshRef = useRef<() => void>(() => {});
+  const workspaceTab: WorkspaceTab = route.page === "workspace" ? route.tab : "repair";
 
   useEffect(() => {
     const syncRoute = () => setRoute(readRoute());
@@ -91,7 +86,6 @@ function WorkspaceApp() {
     return () => window.removeEventListener("hashchange", syncRoute);
   }, []);
 
-  // ── 加载 ────────────────────────────────────────────────
   const loadProjects = useCallback(async () => {
     try {
       setProjects(await api.listProjects());
@@ -100,93 +94,47 @@ function WorkspaceApp() {
     }
   }, []);
 
+  const activeProjectRef = useRef<string | null>(null);
+  const projectSeqRef = useRef(0);
+  const activeTaskRef = useRef<string | null>(null);
+
   const refreshTask = useCallback(async (taskId: string) => {
     try {
-      const [taskDetail, taskMessages, taskEvents, taskArtifacts] = await Promise.all([
-        api.getTask(taskId),
-        api.listMessages(taskId),
-        api.listEvents(taskId, 0, 300),
-        api.listTaskArtifacts(taskId),
-      ]);
+      const taskDetail = await api.getTask(taskId);
+      if (activeTaskRef.current !== taskId) return;
       setDetail(taskDetail);
-      setMessages(taskMessages);
-      setEvents(taskEvents.events);
-      setArtifacts(taskArtifacts);
     } catch (err) {
       setError(errorMessage(err));
     }
   }, []);
 
   useEffect(() => {
-    if (route.page !== "workspace") return;
+    if (route.page !== "workspace" || route.tab !== "repair") return;
     void loadProjects();
-    api
-      .getMeta()
-      .then(setMeta)
-      .catch(() => {
-        /* 元信息缺失不阻塞主流程 */
-      });
-  }, [loadProjects, route.page]);
+  }, [loadProjects, route]);
 
-  useEffect(() => {
-    refreshRef.current = () => {
-      if (activeTaskId) void refreshTask(activeTaskId);
-    };
-  }, [activeTaskId, refreshTask]);
-
-  // ── SSE：只做"有新事件"通知，权威数据仍靠 REST 查询 ──────
-  useEffect(() => {
-    if (!activeTaskId || route.page !== "workspace") return;
-    const controller = new AbortController();
-    let timer: number | null = null;
-    let cursor = 0;
-    let stopped = false;
-    const refreshSoon = () => {
-      if (timer !== null) return;
-      timer = window.setTimeout(() => {
-        timer = null;
-        refreshRef.current();
-      }, 300);
-    };
-    const wait = () => new Promise<void>((resolve) => window.setTimeout(resolve, 1200));
-    void (async () => {
-      while (!stopped) {
-        try {
-          await api.streamTaskEvents(activeTaskId, cursor, controller.signal, (seq) => {
-            cursor = seq;
-            refreshSoon();
-          });
-          if (!stopped) await wait();
-        } catch {
-          if (!stopped) await wait();
-        }
-      }
-    })();
-    return () => {
-      stopped = true;
-      controller.abort();
-      if (timer !== null) window.clearTimeout(timer);
-    };
-  }, [activeTaskId, route.page]);
-
-  // ── 选择 ────────────────────────────────────────────────
   const selectProject = useCallback(async (project: Project) => {
+    const seq = ++projectSeqRef.current;
+    activeProjectRef.current = project.id;
     setActiveProject(project);
+    activeTaskRef.current = null;
     setActiveTaskId(null);
     setDetail(null);
-    setMessages([]);
-    setEvents([]);
-    setArtifacts([]);
+    setTasks([]);
     setView("tasks");
     try {
-      setTasks(await api.listTasks(project.id));
+      const nextTasks = await api.listTasks(project.id);
+      if (activeProjectRef.current !== project.id || projectSeqRef.current !== seq) return;
+      setTasks(nextTasks);
     } catch (err) {
+      if (activeProjectRef.current !== project.id || projectSeqRef.current !== seq) return;
       setError(errorMessage(err));
     }
   }, []);
 
   const selectTask = useCallback(
     async (task: Task) => {
+      activeTaskRef.current = task.id;
       setActiveTaskId(task.id);
       setView("task");
       await refreshTask(task.id);
@@ -194,7 +142,6 @@ function WorkspaceApp() {
     [refreshTask],
   );
 
-  // ── 创建 ────────────────────────────────────────────────
   const handleCreateProject = useCallback(
     async (name: string, goal: string) => {
       try {
@@ -212,195 +159,29 @@ function WorkspaceApp() {
   const handleCreateTask = useCallback(
     async (title: string, goal: string) => {
       if (!activeProject) return;
+      const targetProjectId = activeProject.id;
+      const reqSeq = projectSeqRef.current;
       try {
-        const task = await api.createTask(activeProject.id, title, goal);
-        setTasks(await api.listTasks(activeProject.id));
+        const task = await api.createTask(targetProjectId, title, goal);
+        if (activeProjectRef.current !== targetProjectId || projectSeqRef.current !== reqSeq) {
+          return;
+        }
+        const nextTasks = await api.listTasks(targetProjectId);
+        if (activeProjectRef.current !== targetProjectId || projectSeqRef.current !== reqSeq) {
+          return;
+        }
+        setTasks(nextTasks);
         await selectTask(task);
       } catch (err) {
+        if (activeProjectRef.current !== targetProjectId || projectSeqRef.current !== reqSeq) {
+          return;
+        }
         setError(errorMessage(err));
         throw err;
       }
     },
     [activeProject, selectTask],
   );
-
-  // ── 消息与每日确认 ──────────────────────────────────────
-  const handleSend = useCallback(
-    async (content: string): Promise<boolean> => {
-      if (!activeTaskId) return false;
-      try {
-        await api.sendMessage(activeTaskId, content);
-        await refreshTask(activeTaskId);
-        return true;
-      } catch (err) {
-        if (err instanceof DailyAckRequired) {
-          // 不发送：等服务端确认。取消时调用方丢弃草稿。
-          setPendingAck({
-            authorizationId: err.authorizationId,
-            prompt: err.prompt,
-            day: err.day,
-            content,
-          });
-          return false;
-        }
-        throw err;
-      }
-    },
-    [activeTaskId, refreshTask],
-  );
-
-  /**
-   * 请模型回一句。
-   *
-   * 与 handleSend 分开，是因为它们失败后的语义完全不同：发消息失败要保住草稿、
-   * 可能还要走每日确认；回复失败只是"这条没有回应"，消息本身早就在库里了。
-   * 合成一个函数的话，回复超时会表现成"消息没发出去"，用户会再发一遍。
-   */
-  const handleReply = useCallback(async () => {
-    if (!activeTaskId) return;
-    await api.requestTaskReply(activeTaskId);
-    await refreshTask(activeTaskId);
-  }, [activeTaskId, refreshTask]);
-
-  const confirmAck = useCallback(async () => {
-    if (!pendingAck || !activeTaskId) return;
-    setBusy(true);
-    try {
-      await api.sendMessage(activeTaskId, pendingAck.content, pendingAck.authorizationId);
-      setPendingAck(null);
-      await refreshTask(activeTaskId);
-      // 确认后再补一句回复：这条消息和平时发的一样，也该有人接话。
-      // 回复失败不算确认失败——消息已经发出去了，所以只提示、不回滚。
-      try {
-        await api.requestTaskReply(activeTaskId);
-        await refreshTask(activeTaskId);
-      } catch (err) {
-        setError(errorMessage(err));
-      }
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setBusy(false);
-    }
-  }, [pendingAck, activeTaskId, refreshTask]);
-
-  // ── 提案与授权 ──────────────────────────────────────────
-  const handleConfirmProposal = useCallback(
-    async (proposalId: string) => {
-      setBusy(true);
-      try {
-        await api.confirmProposal(proposalId);
-        if (activeTaskId) await refreshTask(activeTaskId);
-      } catch (err) {
-        setError(errorMessage(err));
-      } finally {
-        setBusy(false);
-      }
-    },
-    [activeTaskId, refreshTask],
-  );
-
-  const handleConsent = useCallback(
-    async (proposalId: string) => {
-      setBusy(true);
-      try {
-        const result = await api.grantDefaultConsent(proposalId);
-        if (result.excluded_high_risk.length > 0) {
-          setError(
-            `默认同意已生效，但以下高风险能力未被覆盖，仍需单独确认：${result.excluded_high_risk.join("、")}`,
-          );
-        }
-        if (activeTaskId) await refreshTask(activeTaskId);
-      } catch (err) {
-        setError(errorMessage(err));
-      } finally {
-        setBusy(false);
-      }
-    },
-    [activeTaskId, refreshTask],
-  );
-
-  const handleNewProposal = useCallback(
-    async (input: ProposalInput) => {
-      if (!activeTaskId) return;
-      setBusy(true);
-      try {
-        await api.createProposal(activeTaskId, input);
-        await refreshTask(activeTaskId);
-      } catch (err) {
-        setError(errorMessage(err));
-        throw err;
-      } finally {
-        setBusy(false);
-      }
-    },
-    [activeTaskId, refreshTask],
-  );
-
-  /**
-   * 让模型起草提案。
-   *
-   * 两件刻意不做的事：
-   * - 不 setError：草稿失败时用户正在填的表单必须留着，错误由工作台贴在
-   *   提案表单旁边显示（proposalError），弹到页面顶部会让人以为整页废了。
-   * - 不 setBusy：起草最长 180 秒，置全局 busy 会把讨论、产物、提案编辑
-   *   一起冻住。进行中状态由工作台自己的 drafting 管，只禁用那一个按钮。
-   */
-  const handleDraftProposal = useCallback(async (): Promise<ProposalDraftResult> => {
-    if (!activeTaskId) throw new Error("请先选择一个任务");
-    return api.draftProposal(activeTaskId);
-  }, [activeTaskId]);
-
-  const handleAccept = useCallback(async () => {
-    if (!activeTaskId) return;
-    setBusy(true);
-    try {
-      await api.acceptTask(activeTaskId);
-      await refreshTask(activeTaskId);
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setBusy(false);
-    }
-  }, [activeTaskId, refreshTask]);
-
-  const handleCancelJob = useCallback(
-    async (jobId: string) => {
-      if (!activeTaskId) return;
-      setBusy(true);
-      try {
-        await api.cancelJob(activeTaskId, jobId);
-        await refreshTask(activeTaskId);
-      } catch (err) {
-        setError(errorMessage(err));
-      } finally {
-        setBusy(false);
-      }
-    },
-    [activeTaskId, refreshTask],
-  );
-
-  // ── 产物 ────────────────────────────────────────────────
-  const handleUpload = useCallback(
-    async (files: File[]) => {
-      if (!activeTaskId || !activeProject) return;
-      try {
-        // 顺序上传：2 核小机的带宽与磁盘经不起并发写；
-        // 首个失败即停，但已成功的那些保留（刷新后能看到真实结果）。
-        for (const file of files) {
-          await api.uploadArtifact(activeProject.id, activeTaskId, file);
-        }
-      } finally {
-        await refreshTask(activeTaskId);
-      }
-    },
-    [activeProject, activeTaskId, refreshTask],
-  );
-
-  // ── 派生 ────────────────────────────────────────────────
-  const capabilityMeta: Record<string, CapabilityMeta> = meta?.capabilities.capabilities ?? {};
-  const lowRisk = new Set(meta?.capabilities.low_risk ?? []);
-  const highRisk = new Set(meta?.capabilities.high_risk ?? []);
 
   return (
     <div className="app">
@@ -409,24 +190,33 @@ function WorkspaceApp() {
         <nav className="area-nav" aria-label="区域">
           <button onClick={() => navigate("/home")}>首页</button>
           <button className={area === "daily" ? "active" : ""} onClick={() => navigate("/daily")}>日常区</button>
-          <button className={area === "workspace" ? "active" : ""} onClick={() => navigate("/workspace")}>工作区</button>
+          <button className={area === "workspace" ? "active" : ""} onClick={() => navigate("/workspace/repair")}>工作区</button>
+        </nav>
+        <nav className="workspace-tabs" aria-label="工作区页签">
+          <button
+            type="button"
+            className={workspaceTab === "repair" ? "active" : ""}
+            onClick={() => navigate("/workspace/repair")}
+          >
+            我的修理区
+          </button>
+          <button
+            type="button"
+            className={workspaceTab === "studio" ? "active" : ""}
+            onClick={() => navigate("/workspace/studio")}
+          >
+            人格工作室
+          </button>
+          <button
+            type="button"
+            className={workspaceTab === "gallery" ? "active" : ""}
+            onClick={() => navigate("/workspace/gallery")}
+          >
+            作品馆
+          </button>
         </nav>
         <span className="spacer" />
-        {area === "workspace" && meta && (
-          <>
-            <span className="muted small">
-              执行器 {meta.executors.registered.join(" / ")} · 时区 {meta.owner.timezone}
-            </span>
-            <button
-              type="button"
-              className="btn tiny"
-              onClick={() => setShowDrafterSettings(true)}
-              title="配置提案起草用的模型"
-            >
-              模型配置
-            </button>
-          </>
-        )}
+        <span className="muted small">test 分支</span>
       </header>}
 
       {route.page === "home" ? <WelcomePage /> : route.page === "starcore" ? <Starcore /> : route.page === "daily-home" ? <DailyPersonaHome
@@ -441,7 +231,7 @@ function WorkspaceApp() {
         initialPanel={route.panel} initialMemoryKind={route.memoryKind} initialMemoryId={route.item} initialSettings={route.settings}
         onBack={() => navigate("/daily")}
         onError={setError}
-      /> : <div className={`cols view-${view}`}>
+      /> : workspaceTab === "studio" ? <WorkspaceStudioShell initialPersonaId={route.personaId} initialCreationId={route.creationId} /> : workspaceTab === "gallery" ? <WorkspaceGalleryShell /> : <div className={`cols view-${view}${workspaceFocus ? " cols-focused" : ""}`}>
         <ProjectColumn
           projects={projects}
           activeId={activeProject?.id ?? null}
@@ -451,6 +241,7 @@ function WorkspaceApp() {
 
         {activeProject ? (
           <TaskColumn
+            codexMode={true}
             project={activeProject}
             tasks={tasks}
             activeTaskId={activeTaskId}
@@ -465,39 +256,19 @@ function WorkspaceApp() {
         )}
 
         {detail ? (
-          <TaskWorkbench
-            detail={detail}
-            messages={messages}
-            events={events}
-            artifacts={artifacts}
-            maxUploadBytes={meta?.artifacts?.max_upload_bytes ?? 25 * 1024 * 1024}
-            capabilityMeta={capabilityMeta}
-            lowRisk={lowRisk}
-            highRisk={highRisk}
-            busy={busy}
-            onSend={handleSend}
-            onReply={handleReply}
-            onConfirm={handleConfirmProposal}
-            onConsent={handleConsent}
-            onNewProposal={handleNewProposal}
-            onDraftProposal={handleDraftProposal}
-            onAccept={handleAccept}
-            onCancelJob={handleCancelJob}
-            onUpload={handleUpload}
+          <CodexWorkbench
+            key={detail.id}
+            taskId={detail.id}
+            title={detail.title}
             onBack={() => setView("tasks")}
+            focused={workspaceFocus}
+            onToggleFocus={() => setWorkspaceFocus((v) => !v)}
           />
         ) : (
           <main className="col col-workbench placeholder">
             <p className="empty">
-              选择一个任务开始。讨论阶段只能对话与提交提案；确认提案之后才会有作业。
+              选择或创建一个任务，直接和 Codex 讨论、修改与测试日常区代码。
             </p>
-            {meta && (
-              <ul className="boundaries">
-                {meta.release_1_boundaries.map((line) => (
-                  <li key={line}>{line}</li>
-                ))}
-              </ul>
-            )}
           </main>
         )}
       </div>}
@@ -509,21 +280,6 @@ function WorkspaceApp() {
             关闭
           </button>
         </div>
-      )}
-
-      {route.page === "workspace" && showDrafterSettings && (
-        <DrafterSettings onClose={() => setShowDrafterSettings(false)} />
-      )}
-
-      {route.page === "workspace" && pendingAck && (
-        <DailyAckDialog
-          prompt={pendingAck.prompt}
-          preview={pendingAck.content}
-          day={pendingAck.day}
-          busy={busy}
-          onConfirm={() => void confirmAck()}
-          onCancel={() => setPendingAck(null)}
-        />
       )}
     </div>
   );

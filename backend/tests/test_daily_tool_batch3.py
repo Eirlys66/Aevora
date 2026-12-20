@@ -10,12 +10,15 @@
 
 from __future__ import annotations
 
+from app.services import daily_recall_engine
+
 import json
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from app.services import daily_model_io
 from app.errors import Conflict, InvalidRequest
 from app.services import daily_tool_approvals, daily_tool_schema, daily_tool_segments
 
@@ -324,12 +327,12 @@ def _chat(client, settings, monkeypatch, model, *, fixed=True):
     assert client.put("/api/daily/model-profiles/assistant_primary", json={
         "base_url": "https://provider.invalid/v1", "model": "batch3-model",
         "api_key": "test", "max_input_tokens": 200000}).status_code == 200
-    monkeypatch.setattr(daily_svc, "_request_model", model)
+    monkeypatch.setattr(daily_model_io, "_request_model", model)
 
     async def empty_recall(*args, **kwargs):
         return {"context": "", "injected": [], "reserved": [], "scores": {}, "engine": "v2"}
 
-    monkeypatch.setattr(daily_svc.daily_recall_engine, "prepare", empty_recall)
+    monkeypatch.setattr(daily_recall_engine, "prepare", empty_recall)
     return persona, package, conversation
 
 
@@ -489,15 +492,26 @@ def test_cleanup_keeps_running_and_recent_segments(turn_ctx):
         "SELECT COUNT(*) FROM daily_tool_executions WHERE id='exe_old'").fetchone()[0] == 0
 
 
-def test_approval_decision_endpoint(client, turn_ctx):
+@pytest.mark.parametrize("verifiable", [False, True])
+def test_approval_decision_endpoint(client, turn_ctx, verifiable):
+    import hashlib
+
     conn, persona_id = turn_ctx
+    conn.execute("UPDATE daily_turns SET status='completed' WHERE id='turn_seg'")
+    scope = {"tool": "z", "package_id": "pkg_ext", "args_sha256": hashlib.sha256(b"{}").hexdigest()}
+    display = {"tool_name": "z", "package_id": "pkg_ext", "arguments": {},
+               "attempt_id": "att_seg", "call_id": "call_seg"}
     row = daily_tool_approvals.request(
-        conn, persona_id=persona_id, tool_id=None, scope={"tool": "z"},
+        conn, persona_id=persona_id, tool_id=None, scope=scope, display=display if verifiable else None,
         conversation_id="conv_seg", turn_id="turn_seg", uses_allowed=1, now=datetime.now(timezone.utc))
     conn.commit()
 
     response = client.post(f"/api/daily/tool-approvals/{row['id']}",
                            json={"approved": True})
+    if not verifiable:
+        assert response.status_code == 409
+        assert "原始参数不可核验" in response.json()["error"]["message"]
+        return
     assert response.status_code == 200, response.text
     assert response.json()["status"] == "approved"
 

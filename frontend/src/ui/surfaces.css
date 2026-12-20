@@ -46,7 +46,7 @@ input:focus-visible, textarea:focus-visible, select:focus-visible, .daily-form i
 .daily-form { padding: 22px; gap: 16px; }
 .daily-form label { color: var(--ui-ink); font-size: 13px; }
 .daily-form h3 { font: 19px var(--ui-serif); font-weight: 400; }
-.daily-profile-card, .daily-material-judge, .daily-material-judgement, .daily-material-stats > div, .proposal-form, .draft-note, .probe-result { border-radius: 18px; }
+.daily-profile-card, .daily-material-judge, .daily-material-judgement, .daily-material-stats > div { border-radius: 18px; }
 .daily-profile-card { padding: 18px; }
 .modal-actions, .daily-modal-actions, .field-row { flex-wrap: wrap; }
 .field-row input { min-width: 120px; }

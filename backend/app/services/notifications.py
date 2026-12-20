@@ -55,7 +55,7 @@ def conversation_event(conn, conversation_id, kind, payload):
     persona_id = conversation['persona_id']
     if kind == 'daily.turn.completed':
         ident = payload.get('assistant_message_id')
-        message = conn.execute("SELECT id FROM daily_messages WHERE id=? AND conversation_id=? AND role='assistant'",(ident,conversation_id)).fetchone()
+        message = conn.execute("SELECT id FROM daily_visible_replies WHERE id=? AND conversation_id=? AND role='assistant'",(ident,conversation_id)).fetchone()
         if message:
             _insert(conn,key='reply:'+ident,category='reply',kind='reply',title='有一条未读回复',
                     body='这条回复已经保存，等待你查看。',source_kind='message',source_id=ident,
@@ -85,71 +85,8 @@ def conversation_event(conn, conversation_id, kind, payload):
                      source_kind='batch',source_id=batch_id,persona_id=persona_id,conversation_id=conversation_id)
 
 
-def topic_event(conn, persona_id, kind, payload):
-    if kind not in {'daily.topic.blocked','daily.topic.digest.created','daily.topic.digest.updated','daily.topic.update.no_change','daily.topic.synthesis.failed','daily.topic.coverage.aborted','daily.topic.update.aborted'}:
-        return
-    topic_id = payload.get('topic_id')
-    topic = conn.execute('SELECT * FROM daily_topics WHERE id=? AND persona_id=?',(topic_id,persona_id)).fetchone()
-    if not topic:
-        return
-    if kind in {'daily.topic.synthesis.failed','daily.topic.coverage.aborted','daily.topic.update.aborted'}:
-        reason=str(payload.get('reason',''))
-        if 'unreadable' in reason or '材料不可读' in reason:
-            current=conn.execute('SELECT * FROM daily_topic_synthesis_runs WHERE id=? AND topic_id=? AND round_no=?',(payload.get('run_id'),topic_id,topic['current_round_no'])).fetchone()
-            if current and current['status']=='aborted':
-                synthetic=dict(topic)
-                synthetic.update(synthesis_blocked_reason=reason,synthesis_blocked_at=current['finished_at'] or current['started_at'])
-                _topic_issue(conn,synthetic)
-        return
-    if kind=='daily.topic.blocked':
-        _topic_issue(conn,topic)
-        return
-    revision = payload.get('revision_id')
-    if kind=='daily.topic.update.no_change':
-        run=conn.execute("SELECT * FROM daily_topic_synthesis_runs WHERE id=? AND topic_id=? AND status='published'",(payload.get('run_id'),topic_id)).fetchone()
-    else:
-        run = conn.execute("SELECT * FROM daily_topic_synthesis_runs WHERE topic_id=? AND result_digest_revision_id=? AND status='published' ORDER BY attempt_no DESC LIMIT 1",(topic_id,revision)).fetchone()
-    if not run:
-        return
-    failed = conn.execute(
-        "SELECT 1 FROM daily_topic_synthesis_runs WHERE topic_id=? AND round_no=? AND input_digest=? AND kind=? "
-        "AND COALESCE(base_revision_id,'')=COALESCE(?,'') AND status='failed' AND attempt_no<? LIMIT 1",
-        (topic_id,run['round_no'],run['input_digest'],run['kind'],run['base_revision_id'],run['attempt_no']),
-    ).fetchone()
-    if not failed:
-        # Update synthesis retries in-place; the run's terminal status loses earlier failures.
-        failed=conn.execute("SELECT 1 FROM daily_memory_events WHERE persona_id=? AND type='daily.topic.update.failed' AND json_extract(payload,'$.run_id')=? LIMIT 1",(persona_id,run['id'])).fetchone()
-    issue=f"topic:{topic_id}:{run['round_no']}"
-    if failed:
-        manual = run['trigger']=='manual' or bool(topic['synthesis_resumed_at'] and topic['synthesis_resumed_at'] >= topic['round_started_at'])
-        _recover(conn,key='topic-success:'+run['id'],issue_key=issue,kind='topic_recovered',title='主题摘要已恢复',
-                 body=('摘要处理已恢复，本轮无需修改已有摘要。' if kind=='daily.topic.update.no_change' else '你解除受阻或手动重试后，摘要现已完成。' if manual else '此前失败的同轮摘要，后台重试后已完成。'),
-                 source_kind='topic',source_id=topic_id,persona_id=persona_id)
-    else:
-        # Only an actual publication settles a material/storage block. No fake retry history.
-        active = conn.execute("SELECT 1 FROM starcore_notifications WHERE issue_key=? AND category='action' AND closed_at IS NULL",(issue,)).fetchone()
-        if active:
-            _recover(conn,key='topic-success:'+run['id'],issue_key=issue,kind='topic_recovered',title='主题摘要已完成',body='此前受阻的主题现已成功发布摘要。',source_kind='topic',source_id=topic_id,persona_id=persona_id)
-
-
-def _topic_issue(conn, topic):
-    reason = topic['synthesis_blocked_reason'] or ''
-    unreadable = '材料不可读' in reason or 'material_unreadable' in reason or 'unreadable' in reason
-    exhausted = '失败' in reason and ('次' in reason or '上限' in reason) or '用尽' in reason
-    if not (unreadable or exhausted):
-        return
-    _insert(conn,key=f"topic-block:{topic['id']}:{topic['current_round_no']}:{topic['synthesis_blocked_at']}",
-            issue_key=f"topic:{topic['id']}:{topic['current_round_no']}",category='action',
-            kind='material_unreadable' if unreadable else 'topic_exhausted',
-            title='摘要所需材料无法读取' if unreadable else '主题摘要已暂停',
-            body='当前材料无法读取，摘要处理已停止。请查看对应主题及材料记录。' if unreadable else '同一输入的摘要处理已达到现有失败上限，需要人工检查后再恢复。',
-            source_kind='topic',source_id=topic['id'],persona_id=topic['persona_id'])
-
-
 def reconcile(settings):
-    """No network/body-file reads. Config is read before acquiring the DB write lock."""
-    from . import daily_topic_digests as digests
-    configured = digests.digest_settings_state(settings)['configured']
+    """Backfill current conversation incidents without network or body-file reads."""
     with closing(connect(settings.db_path)) as conn, tx(conn):
         conn.execute("UPDATE starcore_notifications SET closed_at=? WHERE category='action' AND closed_at IS NULL AND persona_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM daily_personas p WHERE p.id=starcore_notifications.persona_id AND p.status='active')",(utcnow_iso(),))
         for c in conn.execute("SELECT c.* FROM daily_conversations c JOIN daily_personas p ON p.id=c.persona_id WHERE p.status='active' AND c.archived_at IS NULL AND c.distill_auto_paused=1"):
@@ -157,43 +94,26 @@ def reconcile(settings):
             _insert(conn,key=f"paused:{c['id']}:{batch['id'] if batch else c['distill_auto_error']}",issue_key='t1:'+c['id'],
                     category='action',kind='t1_paused',title='自动整理已暂停',body='自动整理遇到问题后已暂停。原对话仍保留，请查看整理设置。',
                     source_kind='batch' if batch else 'conversation',source_id=batch['id'] if batch else c['id'],persona_id=c['persona_id'],conversation_id=c['id'])
-        topics=conn.execute("SELECT t.* FROM daily_topics t JOIN daily_personas p ON p.id=t.persona_id WHERE p.status='active' AND t.status<>'archived' AND t.synthesis_blocked_at IS NOT NULL").fetchall()
-        for topic in topics:
-            _topic_issue(conn,topic)
-        # An unreadable input aborts update processing without setting the candidate blocked flag.
-        for run in conn.execute("SELECT r.*,t.name,t.current_round_no,t.synthesis_blocked_at,t.synthesis_blocked_reason FROM daily_topic_synthesis_runs r JOIN daily_topics t ON t.id=r.topic_id JOIN daily_personas p ON p.id=t.persona_id WHERE p.status='active' AND t.status<>'archived' AND r.round_no=t.current_round_no AND r.status='aborted' AND (r.reason LIKE '%unreadable%') AND NOT EXISTS (SELECT 1 FROM daily_topic_synthesis_runs newer WHERE newer.topic_id=r.topic_id AND newer.round_no=r.round_no AND newer.attempt_no>r.attempt_no)"):
-            topic=dict(run);topic.update(id=run['topic_id'],synthesis_blocked_reason=run['reason'],synthesis_blocked_at=run['finished_at'] or run['started_at'])
-            _topic_issue(conn,topic)
-        # Missing model is actionable only for an enabled, eligible pending task.
-        waiting=None
-        if settings.topic_digest_enabled and not configured:
-            for topic in digests._candidate_topics(conn,None):
-                if not conn.execute("SELECT 1 FROM daily_personas WHERE id=? AND status='active'",(topic['persona_id'],)).fetchone():
-                    continue
-                if topic['round_expires_at'] <= utcnow_iso():
-                    continue
-                members=digests._round_members(conn,topic['persona_id'],topic['id'],topic['current_round_no'])
-                if digests._threshold_met(members,settings):
-                    waiting=topic;break
-        if not configured and not waiting and settings.topic_update_enabled:
-            from . import daily_topic_synthesis as synthesis
-            for run in synthesis._ready_runs(conn,run_id=None,persona_id=None):
-                topic=conn.execute("SELECT t.* FROM daily_topics t JOIN daily_personas p ON p.id=t.persona_id WHERE t.id=? AND p.status='active' AND t.status='active' AND t.synthesis_blocked_at IS NULL AND t.current_round_no=?",(run['topic_id'],run['round_no'])).fetchone()
-                if topic and run['lease_until'] <= utcnow_iso() and not synthesis._handoff(conn,run)['problems']:
-                    waiting=dict(topic)
-                    break
-        if waiting:
-            _insert(conn,key='model-missing:'+utcnow_iso(),issue_key='model:topic_digest',category='action',kind='model_missing',
-                    title='摘要模型尚未配置',body='已有主题等待生成摘要，请先配置摘要模型。',
-                    source_kind='models',source_id='topic_digest',persona_id=waiting['persona_id'])
-        elif configured:
-            stamp=utcnow_iso()
-            conn.execute("UPDATE starcore_notifications SET category='recovered',kind='model_configured',title='摘要模型配置已补齐',body='已检测到摘要模型配置；连接与任务结果请到对应页面核实。',resolved_at=?,closed_at=?,updated_at=?,read_at=NULL WHERE issue_key='model:topic_digest' AND category='action' AND closed_at IS NULL",(stamp,stamp,stamp))
-        else:
-            conn.execute("UPDATE starcore_notifications SET closed_at=?,updated_at=? WHERE issue_key='model:topic_digest' AND category='action' AND closed_at IS NULL",(utcnow_iso(),utcnow_iso()))
         # Manual unpause/archival is not evidence of successful processing. Withdraw quietly.
-        conn.execute("UPDATE starcore_notifications SET closed_at=? WHERE category='action' AND closed_at IS NULL AND issue_key LIKE 't1:%' AND NOT EXISTS (SELECT 1 FROM daily_conversations c WHERE c.id=starcore_notifications.conversation_id AND c.distill_auto_paused=1 AND c.archived_at IS NULL)",(utcnow_iso(),))
-        conn.execute("UPDATE starcore_notifications SET closed_at=? WHERE category='action' AND closed_at IS NULL AND source_kind='topic' AND NOT EXISTS (SELECT 1 FROM daily_topics t WHERE t.id=starcore_notifications.source_id AND t.status<>'archived' AND starcore_notifications.issue_key='topic:'||t.id||':'||t.current_round_no AND (t.synthesis_blocked_at IS NOT NULL OR EXISTS (SELECT 1 FROM daily_topic_synthesis_runs r WHERE r.topic_id=t.id AND r.round_no=t.current_round_no AND r.status='aborted' AND r.reason LIKE '%unreadable%' AND NOT EXISTS (SELECT 1 FROM daily_topic_synthesis_runs newer WHERE newer.topic_id=t.id AND newer.round_no=r.round_no AND newer.attempt_no>r.attempt_no))))",(utcnow_iso(),))
+        now_r = utcnow_iso()
+        conn.execute("UPDATE starcore_notifications SET closed_at=? WHERE category='action' AND closed_at IS NULL AND issue_key LIKE 't1:%' AND NOT EXISTS (SELECT 1 FROM daily_conversations c WHERE c.id=starcore_notifications.conversation_id AND c.distill_auto_paused=1 AND c.archived_at IS NULL)",(now_r,))
+        # Close expired studio delegation locks & manually reopened studio auto-disabled actions.
+        conn.execute(
+            "UPDATE starcore_notifications SET closed_at=?, resolved_at=COALESCE(resolved_at, ?) "
+            "WHERE category='action' AND closed_at IS NULL AND issue_key LIKE 'studio-lock:%' "
+            "AND NOT EXISTS (SELECT 1 FROM studio_persona_controls spc "
+            "WHERE 'studio-lock:' || spc.persona_id = starcore_notifications.issue_key "
+            "AND spc.enabled=1 AND spc.locked_until IS NOT NULL AND spc.locked_until > ?)",
+            (now_r, now_r, now_r),
+        )
+        conn.execute(
+            "UPDATE starcore_notifications SET closed_at=?, resolved_at=COALESCE(resolved_at, ?) "
+            "WHERE category='action' AND closed_at IS NULL AND issue_key LIKE 'studio-disabled:%' "
+            "AND NOT EXISTS (SELECT 1 FROM studio_persona_controls spc "
+            "WHERE 'studio-disabled:' || spc.persona_id = starcore_notifications.issue_key "
+            "AND spc.enabled=0 AND spc.disabled_reason='auto_failure_guard')",
+            (now_r, now_r),
+        )
 
 
 def _readonly(settings):
@@ -203,7 +123,7 @@ def _readonly(settings):
     return conn
 
 
-_VISIBLE = "(n.persona_id IS NULL OR p.status='active') AND (n.category<>'action' OR n.closed_at IS NULL) AND (n.category<>'reply' OR (c.id IS NOT NULL AND c.archived_at IS NULL AND EXISTS (SELECT 1 FROM daily_messages m WHERE m.id=n.message_id AND m.conversation_id=n.conversation_id)))"
+_VISIBLE = "(n.persona_id IS NULL OR p.status='active') AND (n.category<>'action' OR n.closed_at IS NULL) AND (n.category<>'reply' OR (c.id IS NOT NULL AND c.archived_at IS NULL AND EXISTS (SELECT 1 FROM daily_visible_replies m WHERE m.id=n.message_id AND m.conversation_id=n.conversation_id)))"
 _JOIN = ' FROM starcore_notifications n LEFT JOIN daily_personas p ON p.id=n.persona_id LEFT JOIN daily_conversations c ON c.id=n.conversation_id '
 
 
@@ -217,7 +137,12 @@ def _target(row):
     if row['category']=='reply':params['message']=row['message_id']
     elif row['source_kind']=='models':params['panel']='models'
     elif row['kind']=='t1_paused':params['settings']='memory'
-    elif row['source_kind'] in {'batch','topic','material'}:
+    elif row['source_kind'] == 'studio':
+        sp = {'tab': 'studio', 'persona': persona}
+        if row['source_id'] and row['source_id'] != persona:
+            sp['creation'] = row['source_id']
+        return '/workspace?' + urlencode(sp)
+    elif row['source_kind'] in {'batch','topic'}:
         params.update(panel='memoryCenter',kind=row['source_kind'],item=row['source_id'])
     return base+('?' + urlencode(params) if params else '')
 
@@ -246,7 +171,7 @@ def counts(settings):
         return data
 
 
-def mark_read(settings, ids, *, conversation_id=None):
+def mark_read(settings, ids, *, conversation_id=None, category=None):
     with closing(connect(settings.db_path)) as conn,tx(conn):
         if conversation_id:
             conversation=conn.execute("SELECT 1 FROM daily_conversations c JOIN daily_personas p ON p.id=c.persona_id WHERE c.id=? AND c.archived_at IS NULL AND p.status='active'",(conversation_id,)).fetchone()
@@ -257,5 +182,110 @@ def mark_read(settings, ids, *, conversation_id=None):
         else:
             for ident in ids:
                 # Previewing a notification does not read an unseen assistant reply.
-                conn.execute("UPDATE starcore_notifications SET read_at=COALESCE(read_at,?) WHERE id=? AND category<>'reply'",(utcnow_iso(),ident))
+                conn.execute("UPDATE starcore_notifications SET read_at=COALESCE(read_at,?) WHERE id=? AND category<>'reply' "
+                             "AND (? IS NULL OR category=?)",(utcnow_iso(),ident,category,category))
     return {'ok':True}
+
+
+def _persona_label(conn, persona_id: str) -> str:
+    row = conn.execute("SELECT label FROM daily_personas WHERE id=?", (persona_id,)).fetchone()
+    return str(row["label"]) if row and row["label"] else persona_id
+
+
+def record_studio_guard_event(conn, persona_id: str, guard: dict, status_snap: dict, *, creation_id: str | None = None) -> None:
+    event = guard.get("guard_event")
+    label = _persona_label(conn, persona_id)
+    src_id = creation_id or persona_id
+    today = utcnow_iso()[:10]
+    if event == "first_round_locked":
+        locked_until = str(guard.get("locked_until") or status_snap.get("locked_until") or "")
+        qsum = str(status_snap.get("quota_summary") or "")
+        rounds = int(guard.get("failure_rounds_today") or 1)
+        _insert(
+            conn,
+            key=f"studio-lock:{persona_id}:{today}:{rounds}",
+            issue_key=f"studio-lock:{persona_id}",
+            category="action",
+            kind="studio_delegation_locked",
+            title=f"{label} 的 Codex 委托已临时锁定 2 小时",
+            body=f"因连续失败 3 次触发保护，{label} 的 Codex 委托已锁定至 {locked_until}（到期后自动解锁，期间仍可自行创作）。{qsum}。",
+            source_kind="studio",
+            source_id=src_id,
+            persona_id=persona_id,
+        )
+    elif event == "auto_disabled":
+        stamp = str(guard.get("disabled_at") or utcnow_iso())
+        # Close any superseded 2-hour lock action for this persona.
+        conn.execute(
+            "UPDATE starcore_notifications SET closed_at=?, resolved_at=COALESCE(resolved_at, ?) "
+            "WHERE category='action' AND closed_at IS NULL AND issue_key=?",
+            (stamp, stamp, f"studio-lock:{persona_id}"),
+        )
+        _insert(
+            conn,
+            key=f"studio-disabled:{persona_id}:{stamp}",
+            issue_key=f"studio-disabled:{persona_id}",
+            category="action",
+            kind="studio_auto_disabled",
+            title=f"{label} 的自主创作已自动关闭",
+            body=f"当日连续失败两次达到保护门槛，已自动关闭 {label} 的自主创作。作品与历史均已保留，需你在工作室重新打开，次日不会自动恢复。",
+            source_kind="studio",
+            source_id=src_id,
+            persona_id=persona_id,
+        )
+
+
+def resolve_studio_auto_disabled(conn, persona_id: str) -> None:
+    stamp = utcnow_iso()
+    conn.execute(
+        "UPDATE starcore_notifications SET closed_at=?, resolved_at=?, updated_at=? "
+        "WHERE category='action' AND closed_at IS NULL AND issue_key=?",
+        (stamp, stamp, stamp, f"studio-disabled:{persona_id}"),
+    )
+
+
+def record_studio_quota_exhausted(conn, persona_id: str, status_snap: dict, *, creation_id: str | None = None) -> None:
+    label = _persona_label(conn, persona_id)
+    today = utcnow_iso()[:10]
+    limit = int(status_snap.get("daily_limit") or 0)
+    reset_at = str(status_snap.get("reset_at") or "")
+    _insert(
+        conn,
+        key=f"studio-quota:{persona_id}:{today}",
+        category="recovered",
+        kind="studio_quota_exhausted",
+        title=f"{label} 今日 Codex 委托额度已用尽",
+        body=f"{label} 今日已用完 {limit} 次 Codex 委托额度（下次重置：{reset_at}），期间仍可自行编辑、预览与展示作品。",
+        source_kind="studio",
+        source_id=creation_id or persona_id,
+        persona_id=persona_id,
+    )
+
+
+def record_studio_rework_warning(
+    conn,
+    persona_id: str,
+    creation_id: str,
+    creation_title: str,
+    version_id: str,
+    streak: int,
+) -> None:
+    label = _persona_label(conn, persona_id)
+    _insert(
+        conn,
+        key=f"studio-rework:{creation_id}:{version_id}",
+        category="recovered",
+        kind="studio_rework_warning",
+        title=f"{label} 的作品「{creation_title}」已连续返工 {streak} 次",
+        body=f"作品「{creation_title}」已连续返工 {streak} 次，可以先保留当前版本，重新考虑方案，或稍后继续。",
+        source_kind="studio",
+        source_id=creation_id,
+        persona_id=persona_id,
+    )
+
+def resolve_studio_quota_exhausted(conn, persona_id: str) -> None:
+    today = utcnow_iso()[:10]
+    conn.execute(
+        "DELETE FROM starcore_notifications WHERE dedupe_key=?",
+        (f"studio-quota:{persona_id}:{today}",),
+    )

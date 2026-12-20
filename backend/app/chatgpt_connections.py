@@ -29,7 +29,7 @@ def read(settings: Settings) -> dict:
 
 
 def safe_choice(profile: dict) -> dict:
-    return {key: profile.get(key) for key in ("base_url", "model", "account_id", "max_input_tokens", "hard_input_tokens", "model_context_tokens")}
+    return {key: profile.get(key) for key in ("base_url", "model", "account_id", "max_input_tokens", "hard_input_tokens", "model_context_tokens", "reasoning_effort", "background_reasoning_effort", "temperature")}
 
 
 def deactivate(settings: Settings, role: str) -> None:
@@ -65,6 +65,12 @@ def save(settings: Settings, role: str, payload: dict) -> dict:
         if isinstance(raw_window, bool) or not isinstance(raw_window, int) or raw_window <= 0:
             raise InvalidRequest("模型上下文窗口必须为正整数 tokens")
         entry["model_context_tokens"] = raw_window
+    from .services import model_reasoning
+    previous = read(settings).get(role, {})
+    entry["reasoning_effort"] = model_reasoning.validate(entry, payload.get("reasoning_effort",
+        previous.get("reasoning_effort") if previous.get("model") == model and previous.get("account_id") == account_id else "default"))
+    entry["background_reasoning_effort"] = model_reasoning.validate(entry, payload.get("background_reasoning_effort",
+        previous.get("background_reasoning_effort") if previous.get("model") == model and previous.get("account_id") == account_id else "default"))
     _, entry["window_source"] = validate_provider_wall(entry, role)
     with chatgpt_auth.locked(root(settings)):
         values = read(settings)

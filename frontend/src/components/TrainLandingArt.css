@@ -1,0 +1,82 @@
+.welcome-train-light, .daily-train-light {
+  --train-green: #244638;
+  --train-paper: #f4efe3;
+  --train-brass: #a28243;
+  --train-ink: #233a31;
+  --train-muted: #5b6559;
+  --train-motif: #5d6251;
+  --train-surface: #faf6eb;
+  --train-surface-alt: #fffaf0;
+  --train-hover: #e7e7d7;
+  --train-border: #a282435c;
+  --train-border-strong: #a2824366;
+  --train-border-mid: #a2824377;
+  --train-footer-line: #a282434d;
+  --train-scroll: #b0a382;
+  --train-focus: #55755d;
+  --train-icon-fill: #244638;
+  --train-icon-paper: #f4efe3;
+  --ui-base: #f4efe3;
+  --ui-panel: #fcf8ee;
+  --ui-field: #f4efe3;
+  --ui-ink: #233a31;
+  --ui-muted: #5b6559;
+  --ui-quiet: #666b5d;
+  --ui-primary: #315442;
+  --ui-primary-ink: #fffaf0;
+  --ui-primary-hover: #244638;
+  --ui-line: #b7ad91;
+  --ui-edge: #c5b68e;
+  --ui-gold: #a28243;
+  --ui-symbol-bg: #e7e7d7;
+  --ui-symbol: #887344;
+  --ui-shadow: 0 18px 64px -20px #24463840;
+  --ui-backdrop: #233a3169;
+  --ui-selection: #e1e8dc;
+  --ui-focus: #55755d;
+}
+.welcome-train-dark, .daily-train-dark {
+  --train-green: #93b89c;
+  --train-paper: #161d19;
+  --train-brass: #d2b274;
+  --train-ink: #f0eadc;
+  --train-muted: #a6b0a5;
+  --train-motif: #b4bdb2;
+  --train-surface: #1e2822;
+  --train-surface-alt: #212c26;
+  --train-hover: #243129;
+  --train-border: #d2b2743d;
+  --train-border-strong: #d2b27452;
+  --train-border-mid: #d2b27466;
+  --train-footer-line: #d2b27442;
+  --train-scroll: #4c5b50;
+  --train-focus: #93b89c;
+  --train-icon-fill: #23382d;
+  --train-icon-paper: #18211c;
+  --ui-base: #161d19;
+  --ui-panel: #1f2923;
+  --ui-field: #141a16;
+  --ui-ink: #f0eadc;
+  --ui-muted: #a6b0a5;
+  --ui-quiet: #899489;
+  --ui-primary: #3b634e;
+  --ui-primary-ink: #f6f1e4;
+  --ui-primary-hover: #49785f;
+  --ui-line: #3b473e;
+  --ui-edge: #4e594d;
+  --ui-gold: #d2b274;
+  --ui-symbol-bg: #26332b;
+  --ui-symbol: #d2b274;
+  --ui-shadow: 0 22px 64px -18px #080d0ab8;
+  --ui-backdrop: #0b100dc4;
+  --ui-selection: #2a3d33;
+  --ui-focus: #93b89c;
+}
+.train-art { display: block; }
+.train-art img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.train-art-night-grade img { filter: brightness(0.68) contrast(1.08) saturate(0.84) hue-rotate(-14deg); }
+.train-entry-icon { flex: none; width: 64px; height: 72px; color: var(--train-brass); }
+.train-signal { fill: #e6bf72; }
+.train-signal.is-lit { fill: #ffdd80; stroke: #f2b95c; filter: drop-shadow(0 0 4px #edc366); }
+.train-unavailable { display: inline-block; padding: 2px 7px; border: 1px solid #9c906b80; border-radius: 5px; color: #716c58; font-family: AevoraUISans, sans-serif; font-size: 11px; font-weight: 400; line-height: 1.5; letter-spacing: 0; }
+:is(.welcome-train-dark, .daily-train-dark) .train-unavailable { border-color: #d2b27466; color: #c0b59c; background: #1e282280; }

@@ -158,9 +158,11 @@ def create_app() -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         init_db(settings.db_path)
-        from .services import daily_chat_stream
-        daily_chat_stream.startup(settings)  # acquire single-process ownership BEFORE recovery
+        from .services import daily_chat_stream, daily_autonomy_config, studio_creations
+        daily_chat_stream.startup(settings)  # acquire single-process ownership BEFORE ANY recovery
         try:
+            studio_creations.recover_on_restart(settings)
+            daily_autonomy_config.inherit_existing(settings)
             daily_chat_stream.recover_streams(settings)
             recovered = recover_pending(settings)
             if recovered:
@@ -232,6 +234,26 @@ def create_app() -> FastAPI:
 
     app.include_router(api_router)
 
+    @app.get("/studio-sandbox/{ticket}/{rel_path:path}", include_in_schema=False)
+    def serve_studio_sandbox(ticket: str, rel_path: str, request: Request):
+        from .services import studio_publish
+        file_path, media_type = studio_publish.resolve_view_ticket(settings, ticket, rel_path)
+        base_origin = str(request.base_url).rstrip("/")
+        ticket_prefix = f"{base_origin}/studio-sandbox/{ticket}/"
+        csp = studio_publish.build_sandbox_csp(ticket_prefix)
+        return FileResponse(
+            file_path,
+            media_type=media_type,
+            headers={
+                "Content-Security-Policy": csp,
+                "Cross-Origin-Opener-Policy": "same-origin",
+                "Cross-Origin-Resource-Policy": "cross-origin",
+                "X-Content-Type-Options": "nosniff",
+                "Referrer-Policy": "no-referrer",
+                "Cache-Control": "no-store",
+            },
+        )
+
     dist: Path = settings.frontend_dist
     assets = dist / "assets"
     if assets.is_dir():
@@ -259,7 +281,7 @@ def create_app() -> FastAPI:
             content={
                 "error": {
                     "code": "frontend_not_built",
-                    "message": "前端尚未构建。执行 `cd /opt/aevora/frontend && npm install && npm run build`，"
+                    "message": "前端尚未构建。执行 `cd /opt/Aevora/frontend && npm install && npm run build`，"
                     "或开发时用 `npm run dev` 走 Vite 代理。",
                     "detail": {"expected_dist": str(dist)},
                 }

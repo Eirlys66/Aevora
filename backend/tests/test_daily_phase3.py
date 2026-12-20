@@ -1,4 +1,4 @@
-"""阶段三：均匀分批、超大回合压缩、多份 T1 注入、窗口优先级、观测。
+"""阶段三：均匀分批、超大回合边界、多份 T1 注入、窗口优先级、观测。
 
 全部用可控 fake 模型与临时库验证；不调用真实模型，不碰线上数据。
 """
@@ -8,11 +8,11 @@ import json
 
 import pytest
 
+from app.services import daily_model_io
 from app.db import connect, tx
 from app.errors import InvalidRequest
-from app.services import daily as daily_svc
 from app.services import daily_context, daily_distillation as dd
-from app.services import daily_memories, daily_recall_engine
+from app.services import daily_recall_engine
 
 from test_daily_distillation import (
     _chat_calls, _configure, _conversation, _make_model, _persona, _send,
@@ -70,6 +70,65 @@ def test_plan_even_prefix_reports_oversized_single_turn():
         request_limit=10**9, address="你", request_cost=lambda candidate: 0)
     assert problem == "single_turn_too_large"
     assert picked == [] and len(rest) == 6
+
+
+def test_plan_even_prefix_batches_do_not_run_away():
+    """回归 2026-12-05 事故：112 条 / 56 回合，旧实现从 3 批一路追到 17 批。
+
+    现在批数由条数一次算清（ceil(112/50)=3），第一批取均分后较大的 38 条；
+    串行重新规划后应稳定在三批，每批不超过 50 条，既不膨胀也不只剩尾批。
+    """
+    messages = _turn_messages(56, tokens_per_turn=366)
+    assert sum(m["tokens"] for m in messages) == 20496
+    sizes = []
+    remain = messages
+    while remain:
+        picked, rest, problem = dd.plan_even_prefix(
+            remain, target_tokens=7000, hard_cap=dd.DISTILL_MAX_SOURCE_TOKENS,
+            request_limit=10**9, address="你", request_cost=lambda candidate: 0,
+            max_messages=50)
+        assert problem is None
+        sizes.append(len(picked))
+        if not rest:
+            break
+        remain = rest
+    assert sizes == [38, 38, 36], sizes
+
+
+def test_plan_even_prefix_ignores_lumpy_turn_sizes_when_counting():
+    """批数只看条数，不因前面几个回合很重就提前封批（旧实现第二回合就封）。"""
+    messages = []
+    for index in range(20):
+        turn_id = f"t{index:02d}"
+        tokens = 3000 if index < 3 else 100
+        for kind in ("user", "assistant"):
+            messages.append({"turn_id": turn_id, "kind": kind, "turn_seq": index,
+                             "content": "字" * 10, "tokens": tokens // 2})
+    picked, rest, problem = dd.plan_even_prefix(
+        messages, target_tokens=7000, hard_cap=dd.DISTILL_MAX_SOURCE_TOKENS,
+        request_limit=10**9, address="你", request_cost=lambda candidate: 0,
+        max_messages=50)
+    assert problem is None
+    assert len(picked) == 20, len(picked)
+    assert {m["turn_id"] for m in picked} == {f"t{i:02d}" for i in range(10)}
+
+
+def test_plan_even_prefix_halves_first_batch_until_it_fits():
+    """第一批超硬顶时按整回合对半回退，最终不超硬顶且剩余完整。"""
+    messages = []
+    for index in range(8):
+        turn_id = f"t{index:02d}"
+        tokens = 25_000 if index < 2 else 100
+        for kind in ("user", "assistant"):
+            messages.append({"turn_id": turn_id, "kind": kind, "turn_seq": index,
+                             "content": "字" * 10, "tokens": tokens // 2})
+    picked, rest, problem = dd.plan_even_prefix(
+        messages, target_tokens=30_000, hard_cap=40_000,
+        request_limit=10**9, address="你", request_cost=lambda candidate: 0)
+    assert problem is None
+    assert sum(m["tokens"] for m in picked) <= 40_000
+    assert {m["turn_id"] for m in picked} == {"t00"}
+    assert len(rest) == 14
 
 
 # ── 0b/0c. 窗口取值优先级与不拒绝启动 ────────────────────────
@@ -144,7 +203,7 @@ def test_retain_count_api_bound_matches_schema(client):
 def test_batch_stats_event_written(client, settings, monkeypatch):
     _configure(client, "assistant_primary")
     _configure(client, "memory_processing")
-    monkeypatch.setattr(daily_svc, "_request_model", _make_model())
+    monkeypatch.setattr(daily_model_io, "_request_model", _make_model())
     persona = _persona(client, label="观测测试人格")
     conv = _conversation(client, persona["id"])
     response = client.patch(f"/api/daily/conversations/{conv['id']}",
@@ -165,67 +224,15 @@ def test_batch_stats_event_written(client, settings, monkeypatch):
         conn.close()
     assert rows, "缺 batch_stats 观测事件"
     payload = json.loads(rows[0][0])
-    for key in ("batch_id", "batch_index", "planned_batches", "message_count",
-                "input_tokens", "output_tokens", "t1_chars", "duration_ms",
-                "compressed_tool_records"):
+    for key in ("batch_id", "batch_index", "message_count", "output_kind", "atomic_count", "elapsed_ms"):
         assert key in payload, key
-    assert payload["batch_index"] == 1 and payload["input_tokens"] > 0
+    assert payload["batch_index"] == 1 and payload["output_kind"] == "atomic"
 
 
 # ── 3. 多份 T1 注入：排序、预算、排除、失效不注入 ────────────
 
-def test_multi_t1_injection_order_and_recall_exclusion(client, settings, monkeypatch):
-    _configure(client, "assistant_primary")
-    _configure(client, "memory_processing")
-    calls: list[dict] = []
-    monkeypatch.setattr(daily_svc, "_request_model", _make_model(recall=True, calls=calls))
-    prepare_calls: list[dict] = []
-    original_prepare = daily_recall_engine.prepare
-    async def spy_prepare(*args, **kwargs):
-        prepare_calls.append(kwargs)
-        return await original_prepare(*args, **kwargs)
-    monkeypatch.setattr(daily_svc.daily_recall_engine, "prepare", spy_prepare)
-    persona = _persona(client, label="多T1注入人格")
-    conv = _conversation(client, persona["id"])
-    for index in range(25):
-        response = _send(client, conv["id"], "字" * 19000, key=f"multi-key-{index:02d}", skip=True)
-        assert response.status_code == 200, response.text
-    response = client.post(f"/api/daily/conversations/{conv['id']}/distillations",
-                           json={"intent": "manual"})
-    assert response.status_code == 200, response.text
-    assert len(response.json()["batches"]) > 1, "应切成多批多份 T1"
 
-    conn = connect(settings.db_path)
-    try:
-        t1s = dd.latest_effective_t1_ids(conn, conv["id"])
-        assert len(t1s) > 1
-        # 覆盖位置从新到旧。
-        seqs = [row["last_turn_seq"] for row in t1s]
-        assert seqs == sorted(seqs, reverse=True)
-        # 作废（删除）一份较旧的 T1 → 不再出现在有效列表。
-        victim = t1s[1]["t1_memory_id"]
-        with tx(conn):
-            conn.execute("UPDATE daily_memories SET status='deleted' WHERE id=?", (victim,))
-        conn.commit()
-        alive = dd.latest_effective_t1_ids(conn, conv["id"])
-        assert victim not in {row["t1_memory_id"] for row in alive}
-    finally:
-        conn.close()
-
-    # 再发一条消息：多份 T1 按覆盖位置从旧到新注入，前缀带 memory_id；
-    # 已注入的都从召回排除。
-    assert _send(client, conv["id"], "继续聊", key="multi-continue").status_code == 200
-    chat = _chat_calls(calls)[-1]
-    blob = json.dumps(chat["messages"], ensure_ascii=False)
-    injected_ids = [row["t1_memory_id"] for row in alive]
-    positions = [blob.find(f"memory_id={memory_id}") for memory_id in injected_ids]
-    assert all(position >= 0 for position in positions), "所有有效 T1 都应注入"
-    assert positions == sorted(positions), "注入顺序应为覆盖位置从旧到新"
-    assert prepare_calls and prepare_calls[-1].get("exclude_memory_ids")
-    assert set(prepare_calls[-1]["exclude_memory_ids"]) == set(injected_ids)
-
-
-# ── 1b. 超大回合：工具记录压缩（空闲 / 手动模式验收）─────────
+# ── 1b. 工具记录不计入整理输入（空闲 / 手动模式验收）─────────
 
 def _conn_first_turn(settings, conversation_id: str) -> str:
     conn = connect(settings.db_path)
@@ -271,11 +278,11 @@ def _seed_tool_records(settings, turn_id: str, count: int, content_chars: int) -
 
 
 @pytest.mark.parametrize("mode", ["idle", "manual"])
-def test_oversized_turn_compressed_tool_records_distill(client, settings, monkeypatch, mode):
-    """220 次工具调用的回合：压缩后必须能蒸馏成功（阶段三 1 验收）。"""
+def test_large_tool_transcript_does_not_consume_distillation_capacity(client, settings, monkeypatch, mode):
+    """220 次工具调用继续留档，但不消耗T1请求容量。"""
     _configure(client, "assistant_primary")
     _configure(client, "memory_processing")
-    monkeypatch.setattr(daily_svc, "_request_model", _make_model())
+    monkeypatch.setattr(daily_model_io, "_request_model", _make_model())
     persona = _persona(client, label=f"压缩{mode}人格")
     conv = _conversation(client, persona["id"])
     body = {"distill_mode": mode, "retain_count": 10}
@@ -303,7 +310,7 @@ def test_oversized_turn_compressed_tool_records_distill(client, settings, monkey
     assert response.status_code == 200, response.text
     result = response.json()
     assert result["status"] == "succeeded", result
-    # 观测事件应标记本批触发了压缩。
+    # 工具记录不再计入输入，无须压缩；旧观测字段保留为False。
     conn = connect(settings.db_path)
     try:
         rows = conn.execute(
@@ -312,4 +319,28 @@ def test_oversized_turn_compressed_tool_records_distill(client, settings, monkey
     finally:
         conn.close()
     payloads = [json.loads(row[0]) for row in rows]
-    assert any(item["compressed_tool_records"] for item in payloads), payloads
+    assert all(item["output_kind"] == "atomic" for item in payloads), payloads
+
+
+# ── 1c. 模型在中文正文里裸写双引号时的兜底解析 ───────────
+
+def test_json_object_repairs_unescaped_quotes_in_chinese_text():
+    # 2026-12-05 线上真实坏法：正文里直接写了英文双引号，字符串被提前截断。
+    raw = (
+        '```json\n'
+        '{"items": [{"content": "她写词面匹配("惊醒"搜不到"吓醒")，还说了\\"这条哪句话\\"。", "domain": "work"}]}\n'
+        '```'
+    )
+    parsed = dd._json_object(raw)
+    assert parsed["items"][0]["content"] == '她写词面匹配("惊醒"搜不到"吓醒")，还说了"这条哪句话"。'
+
+
+def test_json_object_keeps_valid_json_untouched():
+    payload = {"items": [{"content": '他说"好"就走了', "domain": "life"}]}
+    raw = "```json\n" + json.dumps(payload, ensure_ascii=False) + "\n```"
+    assert dd._json_object(raw) == payload
+
+
+def test_json_object_rejects_structurally_broken_output():
+    with pytest.raises(json.JSONDecodeError):
+        dd._json_object('{"items": [{"content": "好"}]')

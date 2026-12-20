@@ -36,6 +36,68 @@ TOOL_WRITE = {
 }
 
 
+@pytest.mark.parametrize("name,description,schema,annotations,expected", [
+    ("get_tool_schema", "Return the input schema.", {}, {}, "read"),
+    ("list_threads", "List excerpts; use get_thread for the post body.", {}, {}, "read"),
+    ("decorate_avatar", "Choose decorations.", {"properties": {"action": {
+        "enum": ["list", "catalog", "submit"]}}}, {}, "write"),
+    ("list_notifications", "List direct notifications; returned items are marked consumed.", {}, {}, "write"),
+    ("submit_action", "Use the schema from get_my_status.", {}, {}, "write"),
+    ("nostos_act", "提交一次真实决定。", {}, {}, "write"),
+    ("inspect", "Inspect a thing.", {}, {"readOnlyHint": True}, "read"),
+    ("inspect", "Inspect a thing.", {}, {"readOnlyHint": False}, "write"),
+    ("inspect", "Inspect a thing.", {}, {"destructiveHint": True}, "destructive"),
+    ("get_info", "Get information.", {}, {"readOnlyHint": True, "destructiveHint": True}, "read"),
+    ("delete_thread", "Delete a thread.", {}, {"readOnlyHint": True}, "destructive"),
+    ("getInfo", "Return input.", {}, {}, "read"),
+    ("mystery", "A platform description.", {}, {}, "unknown"),
+    ("inspect", "Unknown.", {}, {"readOnlyHint": "false"}, "unknown"),
+])
+def test_action_class_uses_explicit_actions(name, description, schema, annotations, expected):
+    assert tool_packages._action_class(name, description, schema, annotations) == expected
+
+
+def test_legacy_action_hint_recomputed_without_refresh_or_grant_change(client, settings, monkeypatch):
+    tools = [
+        {"name": "get_tool_schema", "description": "Return input schema.", "inputSchema": {"type": "object"}},
+        {"name": "decorate_avatar", "inputSchema": {"type": "object", "properties": {
+            "action": {"type": "string", "enum": ["list", "submit"]}}}},
+    ]
+    _catalog(monkeypatch, tools)
+    persona = _persona(client)
+    package = tool_packages.add_package(settings, dict(PACKAGE))
+    tool_packages.set_persona_package(settings, persona["id"], package["id"],
+        enabled=True, fixed_injection=False, allowed_tools=[t["name"] for t in tools])
+    conn = connect(settings.db_path)
+    conn.execute("UPDATE daily_package_tools SET capability_meta=? WHERE package_id=?",
+                 (json.dumps({"title": "Legacy", "action_class": "unknown"}), package["id"]))
+    conn.commit()
+    before = [tuple(row) for row in conn.execute("SELECT * FROM daily_tool_grants")]
+    monkeypatch.setattr(tool_packages, "list_remote_tools", lambda *_: pytest.fail("read must not refresh"))
+    runtime = tool_packages.get_runtime_packages(settings, persona["id"])[0]
+    assert {t["name"]: t["action_class"] for t in runtime["tools"]} == {
+        "get_tool_schema": "read", "decorate_avatar": "write"}
+    assert [tuple(row) for row in conn.execute("SELECT * FROM daily_tool_grants")] == before
+    conn.close()
+
+
+def test_annotation_change_refreshes_catalog_and_keeps_schema_grant(client, settings, monkeypatch):
+    raw = {"name": "inspect", "description": "Inspect.", "inputSchema": {"type": "object"},
+           "annotations": {"readOnlyHint": True}}
+    _catalog(monkeypatch, [raw])
+    persona = _persona(client)
+    package = tool_packages.add_package(settings, dict(PACKAGE))
+    tool_packages.set_persona_package(settings, persona["id"], package["id"],
+        enabled=True, fixed_injection=False, allowed_tools=["inspect"])
+    before = tool_packages.get_runtime_packages(settings, persona["id"])[0]["tools"][0]
+    raw["annotations"] = {"readOnlyHint": False}
+    tool_packages.refresh_package(settings, package["id"])
+    fresh = tool_packages.get_runtime_packages(settings, persona["id"])[0]
+    assert fresh["tools"][0]["action_class"] == "write"
+    assert fresh["tools"][0]["schema_sha256"] == before["schema_sha256"]
+    assert fresh["tools"][0]["tool_id"] != before["tool_id"]
+
+
 @pytest.fixture(autouse=True)
 def _clean_tool_store(settings):
     """凭据文件、结果目录、旧 JSON 都不在 DB 里，测试之间必须自己清。"""

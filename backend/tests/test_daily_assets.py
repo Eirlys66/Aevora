@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import io
 
+from app.services import daily_model_io
 from app.db import connect
-from app.services import daily as daily_svc
 
 
 def _persona(client, label: str = "附件人格"):
@@ -36,7 +36,7 @@ def _patch_model(monkeypatch, replies: list[str] | None = None):
     def fake_model(profile, messages, tools=None):
         return {"content": queue.pop(0) if len(queue) > 1 else queue[0], "tool_calls": []}
 
-    monkeypatch.setattr(daily_svc, "_request_model", fake_model)
+    monkeypatch.setattr(daily_model_io, "_request_model", fake_model)
 
 
 def _png_bytes() -> bytes:
@@ -151,10 +151,9 @@ def test_album_excludes_unsent_staging(client, settings, monkeypatch):
     assert empty.json()["items"] == []  # 未发送 staging 不进相册
 
     _configure_primary_model(client)
-    from app.services import daily as daily_svc
     def _fake(profile, messages, tools=None):
         return {"content": "好", "tool_calls": []}
-    monkeypatch.setattr(daily_svc, "_request_model", _fake)
+    monkeypatch.setattr(daily_model_io, "_request_model", _fake)
     sent = client.post(
         f"/api/daily/conversations/{conversation['id']}/turns",
         json={"content": "", "idempotency_key": "asset-turn-0000003",
@@ -202,7 +201,7 @@ def test_retry_creates_second_attempt(client, settings, monkeypatch):
             raise RuntimeError("第一次炸")
         return {"content": "第二次好了", "tool_calls": []}
 
-    monkeypatch.setattr(daily_svc, "_request_model", flaky_model)
+    monkeypatch.setattr(daily_model_io, "_request_model", flaky_model)
     payload = {"content": "会失败的轮次", "idempotency_key": "asset-turn-0000006"}
     first = client.post(
         f"/api/daily/conversations/{conversation['id']}/turns", json=payload,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from app.services import daily_model_io
 from app.db import connect
 
 
@@ -40,10 +41,11 @@ def _configure_primary_model(client):
 def test_send_turn_archives_user_and_assistant_and_replays_idempotently(
     client, monkeypatch
 ):
-    from app.services import daily
 
     persona = _persona(client, "日常人格", "保持温和、直接")
     conversation = _conversation(client, persona["id"])
+    renamed = client.patch(f"/api/daily/conversations/{conversation['id']}/title", json={'title': '我的自定义名称'})
+    assert renamed.status_code == 200, renamed.text
     _configure_primary_model(client)
     calls = []
 
@@ -51,7 +53,7 @@ def test_send_turn_archives_user_and_assistant_and_replays_idempotently(
         calls.append((profile, messages, tools))
         return {"content": "收到，我会记住。", "tool_calls": []}
 
-    monkeypatch.setattr(daily, "_request_model", fake_model)
+    monkeypatch.setattr(daily_model_io, "_request_model", fake_model)
     payload = {"content": "今天有点累", "idempotency_key": "daily-request-001"}
 
     first = client.post(
@@ -60,11 +62,12 @@ def test_send_turn_archives_user_and_assistant_and_replays_idempotently(
     assert first.status_code == 200, first.text
     body = first.json()
     assert body["turn"]["status"] == "completed"
+    assert client.get(f"/api/daily/conversations/{conversation['id']}").json()['title'] == '我的自定义名称'
     assert [message["role"] for message in body["messages"]] == ["user", "assistant"]
     assert body["messages"][0]["id"] == body["turn"]["user_message_id"]
     assert body["messages"][1]["id"] == body["turn"]["assistant_message_id"]
     assert calls[0][1][0]["role"] == "system"
-    assert calls[0][1][0]["content"].startswith("角色设定：\n保持温和、直接")
+    assert calls[0][1][0]["content"].startswith("【你是谁】\n保持温和、直接")
     assert calls[0][2]
 
     replay = client.post(
@@ -86,22 +89,27 @@ def test_send_turn_archives_user_and_assistant_and_replays_idempotently(
         "daily.message.archived",
         "daily.turn.started",
         "daily.memory_recall.started",
+        "daily.memory_recall.surfaced",
         "daily.memory_recall.skipped",
+        # 路由诊断随 prepare 收尾写入（finally），因此在 skipped 之后。
+        "daily.memory_recall.diagnostics",
         "daily.recall.snapshot.saved",
         "daily.recall.snapshot.sent",
         "daily.model.usage",
         "daily.turn.completed",
     ]
 
+    surface = next(event["payload"] for event in events if event["type"] == "daily.memory_recall.surfaced")
+    assert surface["surfaced_ids"] == []
+    assert surface["tokens"] == 0
+
 
 def test_same_idempotency_key_cannot_change_content(client, monkeypatch):
-    from app.services import daily
-
     persona = _persona(client, "人格", "")
     conversation = _conversation(client, persona["id"])
     _configure_primary_model(client)
     monkeypatch.setattr(
-        daily, "_request_model",
+        daily_model_io, "_request_model",
         lambda _profile, _messages, _tools=None: {"content": "回复", "tool_calls": []},
     )
 
@@ -121,7 +129,6 @@ def test_same_idempotency_key_cannot_change_content(client, monkeypatch):
 def test_model_failure_keeps_source_and_same_key_retry_completes(
     client, settings, monkeypatch
 ):
-    from app.services import daily
 
     persona = _persona(client, "人格", "")
     conversation = _conversation(client, persona["id"])
@@ -130,7 +137,7 @@ def test_model_failure_keeps_source_and_same_key_retry_completes(
     def failed_model(_profile, _messages, _tools=None):
         raise RuntimeError("provider unavailable")
 
-    monkeypatch.setattr(daily, "_request_model", failed_model)
+    monkeypatch.setattr(daily_model_io, "_request_model", failed_model)
     payload = {"content": "需要保留的原文", "idempotency_key": "daily-request-003"}
     failed = client.post(
         f"/api/daily/conversations/{conversation['id']}/turns", json=payload
@@ -158,7 +165,7 @@ def test_model_failure_keeps_source_and_same_key_retry_completes(
     assert assistant_count == 0
 
     monkeypatch.setattr(
-        daily, "_request_model",
+        daily_model_io, "_request_model",
         lambda _profile, _messages, _tools=None: {"content": "重试成功", "tool_calls": []},
     )
     retried = client.post(
@@ -173,8 +180,6 @@ def test_model_failure_keeps_source_and_same_key_retry_completes(
 
 
 def test_conversation_prompt_isolated_by_bound_persona(client, monkeypatch):
-    from app.services import daily
-
     persona_a = _persona(client, "人格甲", "只属于甲的提示")
     persona_b = _persona(client, "人格乙", "只属于乙的提示")
     conversation_a = _conversation(client, persona_a["id"])
@@ -186,7 +191,7 @@ def test_conversation_prompt_isolated_by_bound_persona(client, monkeypatch):
         received.append(messages)
         return {"content": "回复", "tool_calls": []}
 
-    monkeypatch.setattr(daily, "_request_model", fake_model)
+    monkeypatch.setattr(daily_model_io, "_request_model", fake_model)
     for index, conversation in enumerate((conversation_a, conversation_b), start=1):
         response = client.post(
             f"/api/daily/conversations/{conversation['id']}/turns",
@@ -194,8 +199,8 @@ def test_conversation_prompt_isolated_by_bound_persona(client, monkeypatch):
         )
         assert response.status_code == 200, response.text
 
-    assert received[0][0]["content"].startswith("角色设定：\n只属于甲的提示")
-    assert received[1][0]["content"].startswith("角色设定：\n只属于乙的提示")
+    assert received[0][0]["content"].startswith("【你是谁】\n只属于甲的提示")
+    assert received[1][0]["content"].startswith("【你是谁】\n只属于乙的提示")
     assert "只属于乙的提示" not in received[0][0]["content"]
     assert "只属于甲的提示" not in received[1][0]["content"]
     listed_a = client.get(

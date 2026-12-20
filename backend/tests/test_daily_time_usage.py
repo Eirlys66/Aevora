@@ -1,8 +1,11 @@
 """Daily payload ordering, stable time anchors and provider-reported cache usage."""
+
+from app.services import daily_chat_context
 import pytest
 
+from app.services import daily_model_io
 from app.db import connect, tx
-from app.services import daily, daily_distillation, daily_usage
+from app.services import daily_distillation, daily_usage
 from app.services.daily_time import message_time
 
 
@@ -24,13 +27,14 @@ def test_usage_normalization(usage, cached, ratio):
 def test_tools_and_time_rule_precede_dynamic_recall():
     persona = dict(ai_persona='PERSONA', user_persona='', prompt_enabled=True, system_prompt='RULES')
     def build(recall):
-        return daily._openai_messages(persona, [{'role': 'user', 'content': 'BODY'}], memory_tools=True,
+        return daily_chat_context._openai_messages(persona, [{'role': 'user', 'content': 'BODY'}], memory_tools=True,
                                       external_tool_context='GUIDE', recall_context=recall)
     first, second = build('RECALL_ONE'), build('RECALL_TWO')
     system = first[0]['content']
-    assert system.index('PERSONA') < system.index('记忆工具规则') < system.index('GUIDE') < system.index('RECALL_ONE')
-    assert first[0]['content'].split('RECALL_ONE')[0] == second[0]['content'].split('RECALL_TWO')[0]
-    assert first[1]['content'] == 'BODY'
+    assert system.index('PERSONA') < system.index('【工具与行动能力】') < system.index('GUIDE')
+    assert first[0] == second[0]
+    assert 'RECALL_ONE' not in system and first[1]['content'] == 'RECALL_ONE'
+    assert first[2]['content'] == 'BODY'
 
 
 def _setup(client, monkeypatch):
@@ -39,7 +43,7 @@ def _setup(client, monkeypatch):
     assert client.put('/api/daily/model-profiles/assistant_primary', json={
         'base_url': 'https://provider.invalid/v1', 'model': 'test-model', 'api_key': 'synthetic',
     }).status_code == 200
-    monkeypatch.setattr(daily, '_persona_cognition', _empty_cognition)
+    monkeypatch.setattr(daily_chat_context, '_persona_cognition', _empty_cognition)
     return conv
 
 
@@ -63,7 +67,7 @@ def test_tool_chain_usage_aggregate_and_time_stability(client, settings, monkeyp
                 'name': 'list_memories', 'arguments': '{}'}}],
                 'usage': {'prompt_tokens': 100, 'prompt_tokens_details': {'cached_tokens': 50}}}
         return {'content': '回复', 'tool_calls': [], 'usage': {'prompt_tokens': 200, 'prompt_cache_hit_tokens': 150}}
-    monkeypatch.setattr(daily, '_request_model', model)
+    monkeypatch.setattr(daily_model_io, '_request_model', model)
     _send(client, conv, 'cache-usage-request-00001')
     status = daily_distillation.latest_status(settings, conv)
     assert status['cache_usage']['cached_tokens'] == 200
@@ -72,8 +76,10 @@ def test_tool_chain_usage_aggregate_and_time_stability(client, settings, monkeyp
     assert len(status['cache_usage']['requests']) == 2
     users = [[m['content'] for m in messages if m['role'] == 'user'] for messages in seen]
     assert users[0] == users[1]
-    assert '本轮发送时间' in users[0][0] and 'Asia/Shanghai' in users[0][0]
-    assert '距上次用户消息' not in users[0][0]
+    assert users[0] == ['你好']
+    anchors = [m['content'] for m in seen[0] if m['role'] == 'system' and m['content'].startswith('<message_time')]
+    assert len(anchors) == 1 and 'Asia/Shanghai' in anchors[0]
+    assert 'since_previous_user_seconds' not in anchors[0]
     conn = connect(settings.db_path)
     try:
         assert conn.execute('SELECT content FROM daily_source_messages').fetchone()[0] == '你好'
@@ -86,19 +92,19 @@ def test_tool_chain_usage_aggregate_and_time_stability(client, settings, monkeyp
         latest = daily_distillation._timeline(conn, conv)[-2]
         latest['created_at'] = '2026-11-15T13:30:00Z'
         anchor = message_time(conn, settings, latest, latest['turn_id'])
-        assert '2026-11-15 21:30:00+08:00' in anchor
-        assert '约 2 天 3 小时 30 分钟' in anchor
+        assert '2026-11-15T21:30:00+08:00' in anchor
+        assert 'since_previous_user_seconds="185400"' in anchor
         item['created_at'] = '2026-11-13T10:00:00Z'
         historical = message_time(conn, settings, item, 'other-turn')
-        assert '发送时间：2026-11-13 18:00:00+08:00' in historical
-        assert '本轮发送时间' not in historical and '距上次用户消息' not in historical
+        assert '2026-11-13T18:00:00+08:00' in historical
+        assert historical == message_time(conn, settings, item, item['turn_id'])
     finally:
         conn.close()
 
 
 def test_missing_cache_metric_keeps_round_total_unknown(client, settings, monkeypatch):
     conv = _setup(client, monkeypatch)
-    monkeypatch.setattr(daily, '_request_model', lambda *_: {'content': '回复', 'tool_calls': [], 'usage': {'prompt_tokens': 100}})
+    monkeypatch.setattr(daily_model_io, '_request_model', lambda *_: {'content': '回复', 'tool_calls': [], 'usage': {'prompt_tokens': 100}})
     _send(client, conv, 'cache-usage-unknown-00001')
     usage = daily_distillation.latest_status(settings, conv)['cache_usage']
     assert usage['cached_tokens'] is None and usage['hit_ratio'] is None

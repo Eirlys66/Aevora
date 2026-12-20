@@ -54,7 +54,7 @@ log = logging.getLogger("aevora.tool_packages")
 _MAX_PACKAGES = 30
 _MAX_INSTRUCTIONS = 4000
 _MAX_TOOLS_PER_PACKAGE = 100
-_MAX_TOOL_DESCRIPTION = 2000
+_MAX_TOOL_DESCRIPTION = 16_000
 _MAX_TOOL_NAME = 128
 _MAX_SCHEMA_BYTES = 3_000
 _MAX_ARGUMENT_BYTES = 64_000
@@ -65,11 +65,13 @@ _ALIAS_LIMIT = 64
 _ID_PATTERN = re.compile(r"^tp_[a-f0-9]{12}$")
 _ALIAS_JUNK = re.compile(r"[^a-z0-9]+")
 
-# 粗粒度动作分类。仅作批准界面与后续审批策略的提示，本批不据此拦截调用。
+# Classification is a hint; authorization remains bound to the full schema.
 _ACTION_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("destructive", ("delete", "remove", "drop", "reset", "clear", "purge", "destroy")),
     ("write", ("write", "create", "update", "insert", "append", "set", "add", "move",
-               "rename", "send", "post", "put", "patch", "upload", "edit", "mark")),
+               "rename", "send", "post", "put", "patch", "upload", "edit", "mark",
+               "save", "submit", "start", "join", "buy", "sell", "resume", "withdraw",
+               "like", "unlike", "follow", "unfollow")),
     ("read", ("get", "list", "read", "search", "find", "query", "fetch", "view",
               "show", "describe", "count", "check")),
 )
@@ -232,14 +234,17 @@ def _normalize_tool(raw: Any) -> tuple[dict[str, Any] | None, str]:
         return None, f"参数结构 {size} 字节，超过 {_MAX_SCHEMA_BYTES} 字节上限"
     title = raw.get("title") if isinstance(raw.get("title"), str) else name
     description = raw.get("description") if isinstance(raw.get("description"), str) else ""
+    if len(description) > _MAX_TOOL_DESCRIPTION:
+        return None, f"工具说明超过 {_MAX_TOOL_DESCRIPTION} 字符，无法完整提供"
     return {
         "tool_key": name,
         "remote_name": name,
         "title": title[:160],
-        "description": description[:_MAX_TOOL_DESCRIPTION],
+        "description": description,
         "input_schema": schema,
         "schema_text": encoded,
         "schema_sha256": _sha256(encoded),
+        "annotations": _annotations(raw.get("annotations")),
     }, ""
 
 
@@ -283,7 +288,8 @@ def _normalize_catalog(
 
 def _catalog_fingerprint(tools: list[dict[str, Any]]) -> str:
     payload = sorted(
-        (tool["tool_key"], tool["schema_sha256"], tool["description"]) for tool in tools
+        (tool["tool_key"], tool["schema_sha256"], tool["description"],
+         json.dumps(tool.get("annotations", {}), sort_keys=True)) for tool in tools
     )
     return _sha256(json.dumps(payload, ensure_ascii=False))
 
@@ -309,17 +315,56 @@ def _unique_alias(package_name: str, tool_key: str, taken: set[str]) -> str:
     return alias
 
 
-def _action_class(tool_key: str, description: str) -> str:
-    haystack = f"{tool_key} {description}".lower()
-    for label, words in _ACTION_RULES:
-        if any(word in haystack for word in words):
-            return label
+def _annotations(value: Any) -> dict[str, bool]:
+    # Missing hints are unknown. Do not turn MCP defaults into declarations.
+    if not isinstance(value, dict):
+        return {}
+    return {key: value[key] for key in ("readOnlyHint", "destructiveHint")
+            if type(value.get(key)) is bool}
+
+
+def _verb(value: str) -> str:
+    # Match an action word, never 'put' inside 'input' or 'post' as a noun.
+    words = re.findall(r"[a-z]+", re.sub(r"([a-z])([A-Z])", r"\1_\2", value).lower())
+    first = words[0] if words else ""
+    return next((label for label, verbs in _ACTION_RULES if first in verbs), "unknown")
+
+
+def _action_class(tool_key: str, description: str, schema: dict | None = None,
+                  annotations: dict | None = None) -> str:
+    hints = _annotations(annotations)
+    classes = {_verb(tool_key)}
+    # Only explicit action selectors; do not scan unrelated parameter names,
+    # prose examples, or every enum in a schema for incidental action words.
+    properties = (schema or {}).get("properties", {})
+    for key, field in (properties.items() if isinstance(properties, dict) else ()):
+        if key in {"action", "operation", "command"} and isinstance(field, dict):
+            values = field.get("enum", [])
+            if isinstance(values, list):
+                classes.update(_verb(value) for value in values if isinstance(value, str))
+    # Leading purpose and explicit side effects supplement names such as
+    # decorate_avatar / nostos_act. References to other tools are not actions.
+    purpose = re.split(r"[.!?。！？\n]", description, maxsplit=1)[0].strip()
+    classes.add(_verb(purpose))
+    if re.search(r"\b(?:choose\s+and\s+save|returned\s+items\s+are\s+marked|"
+                 r"mark(?:s|ed)?\s+(?:them|items|notifications)\s+(?:as\s+)?consumed)\b",
+                 description, re.I) or re.match(r"^(?:提交|保存|写入|修改|更新|发送|创建)", purpose):
+        classes.add("write")
+    if "destructive" in classes or (hints.get("destructiveHint") is True
+                                    and hints.get("readOnlyHint") is not True):
+        return "destructive"
+    if "write" in classes or hints.get("readOnlyHint") is False:
+        return "write"
+    if hints.get("readOnlyHint") is True or "read" in classes:
+        return "read"
     return "unknown"
 
 
 def _tool_meta(tool: dict[str, Any]) -> str:
     return json.dumps(
-        {"title": tool["title"], "action_class": _action_class(tool["tool_key"], tool["description"])},
+        {"title": tool["title"], "annotations": tool.get("annotations", {}),
+         "action_class": _action_class(tool["tool_key"], tool["description"],
+                                       tool["input_schema"], tool.get("annotations"))},
         ensure_ascii=False,
     )
 
@@ -329,9 +374,11 @@ def _action_class_of(row: sqlite3.Row) -> str:
         meta = json.loads(row["capability_meta"] or "{}")
     except (TypeError, ValueError):
         meta = {}
-    if isinstance(meta, dict) and isinstance(meta.get("action_class"), str):
-        return meta["action_class"]
-    return _action_class(str(row["remote_name"]), str(row["description"] or ""))
+    # Recompute legacy hints on read: existing catalogs benefit without a
+    # network refresh, database rewrite, or changing their grants/tool IDs.
+    return _action_class(str(row["remote_name"]), str(row["description"] or ""),
+                         json.loads(row["input_schema"]),
+                         meta.get("annotations") if isinstance(meta, dict) else None)
 
 
 def _tool_title(row: sqlite3.Row) -> str:
@@ -483,6 +530,17 @@ def _public_package(
             "action_class": _action_class_of(tool),
             "allowed": allowed,
         })
+    restrictions = _restrictions_of(row)
+    validation_warnings = []
+    from .daily_tool_schema import SchemaUnsupported, unrecognized_constraints
+    for tool in tools:
+        try:
+            unknown = unrecognized_constraints(tool['input_schema'])
+            if unknown:
+                validation_warnings.append({'name':tool['name'],
+                    'reason':'跳过本地Schema校验，由远端校验；未识别约束：' + '、'.join(unknown)})
+        except SchemaUnsupported as exc:
+            restrictions.append({'name':tool['name'], 'reason':str(exc)})
     return {
         "id": package_id,
         "label": row["name"],
@@ -501,7 +559,8 @@ def _public_package(
         "guide_revision": int(row["guide_revision"]),
         "policy_revision": int(preference["policy_revision"]) if preference else 1,
         "tools": tools,
-        "restricted_tools": _restrictions_of(row),
+        "restricted_tools": restrictions,
+        "validation_warnings": validation_warnings,
         "last_refreshed_at": row["last_checked_at"],
         "last_check_status": row["last_check_status"],
         "last_error": str(row["last_check_error"] or ""),
@@ -569,6 +628,7 @@ def get_runtime_packages(settings: Settings, persona_id: str) -> list[dict[str, 
                 "instructions": _guide_body(conn, package_id),
                 "experience_notes": knowledge.published_experience_notes(conn, package_id),
                 "fixed_injection": str(row["persona_injection_mode"]) == "fixed",
+                "restricted_tools": _restrictions_of(row),
                 "tools": tools,
             })
         return result
@@ -690,7 +750,8 @@ def _apply_catalog(
     current = {
         str(item["tool_key"]): item
         for item in conn.execute(
-            "SELECT id, tool_key, model_alias, schema_sha256, COALESCE(description, '') AS description"
+            "SELECT id, tool_key, model_alias, schema_sha256, capability_meta,"
+            " COALESCE(description, '') AS description"
             " FROM daily_package_tools WHERE package_id=? AND retired_at IS NULL", (package_id,),
         )
     }
@@ -698,6 +759,8 @@ def _apply_catalog(
     unchanged = set(current) == set(incoming) and all(
         str(current[key]["schema_sha256"]) == incoming[key]["schema_sha256"]
         and str(current[key]["description"]) == incoming[key]["description"]
+        and _annotations(json.loads(current[key]["capability_meta"] or "{}").get("annotations"))
+            == incoming[key].get("annotations", {})
         for key in incoming
     )
     revision = int(row["catalog_revision"])
@@ -738,7 +801,9 @@ def _apply_catalog(
                     " action_class, policy, policy_revision, granted_at, revoked_at)"
                     " VALUES (?,?,?,?,?,?,?,?,NULL)",
                     (_new_id("gr"), grant["persona_id"], fresh["id"], grant["approved_sha256"],
-                     grant["action_class"], grant["policy"], int(grant["policy_revision"]), now),
+                     _action_class(incoming[tool_key]["tool_key"], incoming[tool_key]["description"],
+                                   incoming[tool_key]["input_schema"], incoming[tool_key].get("annotations")),
+                     grant["policy"], int(grant["policy_revision"]), now),
                 )
                 carried += 1
             conn.execute("UPDATE daily_tool_grants SET revoked_at=? WHERE id=?", (now, grant["id"]))
@@ -1273,6 +1338,13 @@ def call_tool(
         ).fetchone()
         if grant is None or str(grant["approved_sha256"]) != str(tool["schema_sha256"]):
             raise InvalidRequest("该工具未获得这个人格的调用授权")
+        # Validate against the authoritative catalog too: the model may have
+        # been generating while a refreshed catalog/grant replaced its snapshot.
+        from .daily_tool_schema import SchemaViolation, validate_external
+        try:
+            deferred_constraints = validate_external(json.loads(tool['input_schema']), arguments)
+        except (SchemaViolation, ValueError) as exc:
+            raise InvalidRequest('工具参数不符合当前声明结构，未执行') from exc
 
         transport = str(package["transport"] or "remote_mcp")
         endpoint = str(package["endpoint"] or "")
@@ -1325,6 +1397,9 @@ def call_tool(
     finally:
         conn.close()
 
+    if deferred_constraints:
+        log.warning('外部工具跳过本地Schema校验；tool_id=%s；unknown_constraints=%s',
+                    tool_id, ','.join(deferred_constraints))
     try:
         if transport == "local_stdio":
             response = _stdio_call(
@@ -1335,6 +1410,8 @@ def call_tool(
             response = call_remote_tool(
                 endpoint, _load_secret(settings, secret_ref), remote_name, arguments,
             )
+        from . import daily_tool_images
+        response = daily_tool_images.extract(settings, execution_id, response)
         encoded = json.dumps(response, ensure_ascii=False, separators=(",", ":"))
         if len(encoded.encode("utf-8")) > _MAX_RESULT_BYTES:
             raise InvalidRequest("外部工具响应超过 32 KB 上限；远端可能已完成操作，系统不会自动重放")
@@ -1473,7 +1550,8 @@ def import_legacy_json(settings: Settings) -> bool:
                                 " action_class, policy, policy_revision, granted_at, revoked_at)"
                                 " VALUES (?,?,?,?,?,?,1,?,NULL)",
                                 (_new_id("gr"), persona_id, mapping[tool_key]["id"],
-                                 tool["schema_sha256"], _action_class(tool["tool_key"], tool["description"]),
+                                 tool["schema_sha256"], _action_class(tool["tool_key"], tool["description"],
+                                                                   tool["input_schema"], tool.get("annotations")),
                                  "allow", now),
                             )
                     imported += 1

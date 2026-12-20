@@ -19,7 +19,7 @@
 
 用法（只指向隔离副本，别指线上；升级前先备份库文件含 -wal / -shm）::
 
-    /opt/aevora/backend/.venv/bin/python scripts/upgrade_v110.py /tmp/some-v109-copy/data/aevora.db
+    /opt/Aevora/backend/.venv/bin/python scripts/upgrade_v110.py /tmp/some-v109-copy/data/aevora.db
 """
 
 from __future__ import annotations

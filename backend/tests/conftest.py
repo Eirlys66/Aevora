@@ -22,6 +22,7 @@ os.environ["AEVORA_API_TOKEN"] = "unit-test-access-token"
 
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
+from starlette.datastructures import State  # noqa: E402
 
 from app.config import get_settings  # noqa: E402
 from app.db import init_db  # noqa: E402
@@ -43,9 +44,19 @@ def settings():
     return s
 
 
+@pytest.fixture(scope="session")
+def empty_database(tmp_path_factory):
+    """Only snapshot the pristine schema, after init_db closes its last connection."""
+    path = tmp_path_factory.mktemp("schema") / "empty.db"
+    init_db(path)
+    wal = Path(f"{path}-wal")
+    assert not wal.exists() or wal.stat().st_size == 0, "uncheckpointed schema"
+    return path.read_bytes()
+
+
 @pytest.fixture()
-def client(settings):
-    """每个测试一份干净的数据库、项目目录与产物目录。"""
+def isolated_settings(settings, empty_database):
+    """Fresh test storage without requiring an HTTP client or another test first."""
     # Profiles and learned estimator coefficients are test data too. Keeping
     # them between otherwise fresh clients makes capacity tests order-dependent.
     for name in ("model_profiles.json", "token_calibration.json", ".token_calibration.lock", "tool_secrets.json"):
@@ -63,11 +74,70 @@ def client(settings):
     shutil.rmtree(settings.artifacts_dir, ignore_errors=True)
     shutil.rmtree(settings.daily_media_dir, ignore_errors=True)
     settings.ensure_dirs()
-    init_db(settings.db_path)
+    settings.db_path.write_bytes(empty_database)
+    return settings
 
-    app = create_app()
-    with TestClient(app, headers={"Authorization": f"Bearer {settings.api_token}"}) as test_client:
-        yield test_client
+
+@pytest.fixture(scope="session")
+def application_for_settings():
+    """Reuse route construction only while the same immutable Settings is active."""
+    previous = app = None
+
+    def get_app(settings):
+        nonlocal previous, app
+        if previous is not settings:
+            app = create_app()
+            previous = settings
+        else:
+            # create_app checks this on every construction, even without lifespan.
+            from app.model_profiles import validate_saved_profiles
+            validate_saved_profiles(settings)
+        return app
+
+    return get_app
+
+
+@pytest.fixture()
+def client(isolated_settings, application_for_settings):
+    """每个测试一份干净的数据库、项目目录与产物目录。"""
+    settings = isolated_settings
+
+    app = application_for_settings(settings)
+    # Preserve startup/recovery and shutdown, with a fresh HTTP session per case.
+    try:
+        with TestClient(app, headers={"Authorization": f"Bearer {settings.api_token}"}) as test_client:
+            yield test_client
+    finally:
+        app.dependency_overrides.clear()
+        app.state = State()
+        app.openapi_schema = None
+        app.middleware_stack = None
+
+
+def pytest_addoption(parser):
+    group = parser.getgroup("aevora suites")
+    group.addoption("--include-historical", action="store_true",
+                    help="Include retained historical migration/compatibility tests")
+    group.addoption("--historical-only", action="store_true",
+                    help="Run only retained historical migration/compatibility tests")
+
+
+def pytest_collection_modifyitems(config, items):
+    from suite_policy import is_historical
+
+    if config.getoption("--include-historical") and config.getoption("--historical-only"):
+        raise pytest.UsageError("Choose --include-historical or --historical-only, not both")
+    selected, deselected = [], []
+    for item in items:
+        historical = is_historical(item.path.name, item.originalname or item.name)
+        if historical:
+            item.add_marker(pytest.mark.historical)
+        keep = (historical if config.getoption("--historical-only") else
+                config.getoption("--include-historical") or not historical)
+        (selected if keep else deselected).append(item)
+    items[:] = selected
+    if deselected:
+        config.hook.pytest_deselected(items=deselected)
 
 
 @pytest.fixture()
@@ -86,18 +156,3 @@ def task(client, project):
     assert response.status_code == 201, response.text
     return response.json()
 
-
-@pytest.fixture()
-def low_risk_proposal(client, task):
-    response = client.post(
-        f"/api/tasks/{task['id']}/proposals",
-        json={
-            "goal": "在项目目录内加一个 README",
-            "scope": "只改 README.md",
-            "capabilities": ["read_project_files", "write_project_files"],
-            "done_criteria": "README 存在且内容非空",
-            "risk_notes": "无",
-        },
-    )
-    assert response.status_code == 201, response.text
-    return response.json()

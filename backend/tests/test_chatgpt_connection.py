@@ -1,6 +1,9 @@
 """Synthetic keys/OAuth/model service only; no real account or production data."""
 from __future__ import annotations
 
+from app.services import daily_chat_context
+from app.services import daily_recall_engine
+
 import asyncio
 import io
 import json
@@ -17,7 +20,8 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 
 from app import chatgpt_auth as auth, chatgpt_connections as connections, model_profiles
-from app.services import chatgpt_model as model, daily, daily_context
+from app.services import daily_model_io
+from app.services import chatgpt_model as model, daily_context
 from app.db import connect
 
 _FETCH_PROVIDER_WINDOW = model_profiles.fetch_provider_window
@@ -272,15 +276,31 @@ def test_tool_replay_preserves_namespace_phase_and_encrypted_items():
     assert "encrypted-only" not in json.dumps(switched)
 
 
-def test_cancel_closes_actual_transport(settings, subscription, transport):
+@pytest.mark.parametrize("credential_delay", [0, .1])
+def test_cancel_closes_actual_transport(settings, subscription, transport, monkeypatch, credential_delay):
     account, _ = subscription
     closed = threading.Event()
-    transport(lambda request: httpx.Response(200, headers={"Content-Type": "text/event-stream"}, stream=Pieces([None], closed)))
+    original_access_token = auth.access_token
+    def delayed_access_token(*args, **kwargs):
+        time.sleep(credential_delay)
+        return original_access_token(*args, **kwargs)
+    monkeypatch.setattr(auth, "access_token", delayed_access_token)
     async def run():
+        started = asyncio.Event()
+        class ActiveStream(Pieces):
+            async def __aiter__(self):
+                started.set()
+                async for part in super().__aiter__():
+                    yield part
+        transport(lambda request: httpx.Response(200, headers={"Content-Type": "text/event-stream"}, stream=ActiveStream([None], closed)))
         task = asyncio.create_task(model.request(model_profile(settings, account), [{"role": "user", "content": "hello"}]))
-        await asyncio.sleep(.05)
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError): await task
+        try:
+            # Token preparation runs in a thread; a fixed 50ms wait may cancel
+            # before any transport exists, which cannot test transport cleanup.
+            await asyncio.wait_for(started.wait(), timeout=3)
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError): await task
     asyncio.run(run())
     assert closed.is_set()
 
@@ -288,11 +308,11 @@ def test_cancel_closes_actual_transport(settings, subscription, transport):
 def test_complete_chat_tool_round_and_next_turn_replay(client, settings, subscription, transport, monkeypatch):
     account, body = subscription
     assert client.put("/api/daily/model-profiles/assistant_primary", json=body).status_code == 200
-    daily._TOOL_SUPPORT_CACHE.clear()
+    daily_model_io._TOOL_SUPPORT_CACHE.clear()
     async def no_review(*args, **kw): return {"reviewed": False}
     async def no_recall(*args, **kw): return {"engine": "v2", "context": "", "injected": [], "reserved": [], "scores": {}}
-    monkeypatch.setattr(daily, "_cognition_residency_review", no_review)
-    monkeypatch.setattr(daily.daily_recall_engine, "prepare", no_recall)
+    monkeypatch.setattr(daily_chat_context, "_cognition_residency_review", no_review)
+    monkeypatch.setattr(daily_recall_engine, "prepare", no_recall)
     persona = client.post("/api/daily/personas", json={"label": "合成订阅人格", "ai_persona": "请保留人设设定"}).json()
     conversation = client.post("/api/daily/conversations", json={"persona_id": persona["id"]}).json()
     requests = []
@@ -329,9 +349,9 @@ def test_quota_error_visible_and_no_automatic_api_fallback(client, settings, sub
     assert client.put("/api/daily/model-profiles/assistant_primary", json=body).status_code == 200
     async def no_review(*args, **kw): return {"reviewed": False}
     async def no_recall(*args, **kw): return {"engine": "v2", "context": "", "injected": [], "reserved": [], "scores": {}}
-    monkeypatch.setattr(daily, "_cognition_residency_review", no_review)
-    monkeypatch.setattr(daily.daily_recall_engine, "prepare", no_recall)
-    monkeypatch.setattr(daily, "_request_model", lambda *a, **kw: pytest.fail("subscription must not fall back to API billing"))
+    monkeypatch.setattr(daily_chat_context, "_cognition_residency_review", no_review)
+    monkeypatch.setattr(daily_recall_engine, "prepare", no_recall)
+    monkeypatch.setattr(daily_model_io, "_request_model", lambda *a, **kw: pytest.fail("subscription must not fall back to API billing"))
     persona = client.post("/api/daily/personas", json={"label": "合成额度失败"}).json()
     conversation = client.post("/api/daily/conversations", json={"persona_id": persona["id"]}).json()
     calls = []
@@ -413,11 +433,11 @@ def test_input_images_files_and_tool_output_are_converted_without_upload_api():
 def test_subscription_ignores_api_tool_unsupported_cache(client, settings, subscription, transport, monkeypatch):
     _, body = subscription
     assert client.put("/api/daily/model-profiles/assistant_primary", json=body).status_code == 200
-    daily._TOOL_SUPPORT_CACHE[(auth.RESOURCE, "synthetic-chat")] = False
+    daily_model_io._TOOL_SUPPORT_CACHE[(auth.RESOURCE, "synthetic-chat")] = False
     async def no_review(*args, **kw): return {"reviewed": False}
     async def no_recall(*args, **kw): return {"engine": "v2", "context": "", "injected": [], "reserved": [], "scores": {}}
-    monkeypatch.setattr(daily, "_cognition_residency_review", no_review)
-    monkeypatch.setattr(daily.daily_recall_engine, "prepare", no_recall)
+    monkeypatch.setattr(daily_chat_context, "_cognition_residency_review", no_review)
+    monkeypatch.setattr(daily_recall_engine, "prepare", no_recall)
     p = client.post("/api/daily/personas", json={"label": "缓存隔离"}).json()
     c = client.post("/api/daily/conversations", json={"persona_id": p["id"]}).json()
     seen = []
@@ -440,3 +460,51 @@ def test_subscription_capacity_unknown_is_explicit_and_known_window_is_checked(c
     assert response.status_code == 200 and response.json()["window_source"] == "manual"
     response = client.put("/api/daily/model-profiles/assistant_primary", json={**body, "model_context_tokens": 128000, "hard_input_tokens": 120000})
     assert response.status_code == 422
+
+
+@pytest.mark.parametrize("content_type", [None, "", "  "])
+def test_headerless_sse_requires_completed_response(settings, subscription, transport, content_type):
+    account, _ = subscription
+    def handler(request):
+        assert request.headers["Accept"] == "text/event-stream"
+        headers = {} if content_type is None else {"Content-Type": content_type}
+        return httpx.Response(200, headers=headers, stream=Pieces([
+            {"type": "response.output_text.delta", "delta": "合成回复"}, completed()]))
+    transport(handler)
+    result = asyncio.run(model.request(model_profile(settings, account), [{"role": "user", "content": "合成测试"}]))
+    assert result['content'] == '合成回复'
+    assert result['usage']['total_tokens'] == 25
+
+
+@pytest.mark.parametrize("case", ["html", "json", "invalid_data", "partial", "failed", "incomplete"])
+def test_headerless_response_cannot_turn_errors_or_partial_output_into_success(settings, subscription, transport, case):
+    account, _ = subscription
+    class Raw(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            value = {'html': '<html>not a model stream</html>\n',
+                     'json': json.dumps(completed()['response']) + '\n',
+                     'invalid_data': 'data: not-json\n\n'}[case]
+            yield value.encode()
+    if case in {'html', 'json', 'invalid_data'}:
+        stream = Raw()
+    else:
+        events = [{"type": "response.output_text.delta", "delta": "部分回复"}]
+        if case == 'failed': events.append({'type':'response.failed', 'response':{'error':{'code':'subscription_sharing_usage_limit_exceeded'}}})
+        if case == 'incomplete': events.append({'type':'response.incomplete','response':{'status':'incomplete'}})
+        stream = Pieces(events)
+    transport(lambda request: httpx.Response(200, stream=stream))
+    with pytest.raises(auth.ChatGPTError) as error:
+        asyncio.run(model.request(model_profile(settings, account), [{"role":"user", "content":"合成测试"}]))
+    if case == 'failed': assert error.value.code == 'subscription_sharing_usage_limit_exceeded'
+
+
+def test_headerless_tool_result_uses_existing_function_validation(settings, subscription, transport):
+    account, _ = subscription
+    call = {'type':'function_call','call_id':'headerless-tool','name':'list_memories',
+            'namespace':'aevora','arguments':'{}'}
+    transport(lambda request: httpx.Response(200, stream=Pieces([completed('', [call])])))
+    tools = [{'type':'function','function':{'name':'list_memories','parameters':{'type':'object'}}}]
+    result = asyncio.run(model.request(model_profile(settings, account), [{'role':'user','content':'合成工具测试'}], tools))
+    assert result['tool_calls'][0]['id'] == 'headerless-tool'
+    with pytest.raises(auth.ChatGPTError):
+        asyncio.run(model.request(model_profile(settings, account), [{'role':'user','content':'合成工具测试'}]))

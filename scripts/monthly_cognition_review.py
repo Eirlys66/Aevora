@@ -1,7 +1,7 @@
 """手工触发一次月度认知整理（可绕过到期检查用于验收）。
 
 用法：
-    /opt/aevora/backend/.venv/bin/python scripts/monthly_cognition_review.py --force
+    /opt/Aevora/backend/.venv/bin/python scripts/monthly_cognition_review.py --force
     ... --persona <persona_id> --force
 
 `--force` 只是允许在开关关闭 / 未到期 / 本月没有新增认知时跑；它不会跳过封批预算、

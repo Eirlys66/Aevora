@@ -12,6 +12,8 @@ import pytest
 from dataclasses import replace
 from pathlib import Path
 
+from historical_schema_fixtures import read_historical_schema
+
 from app.db import connect
 from app.services import daily_cognition_planner as planner
 from test_cognition_layer import _persona_and_turn
@@ -24,7 +26,7 @@ def _persona(client) -> dict:
 
 def _t3(settings, persona_id: str, title: str, body: str, key: str) -> dict:
     return daily_self_awareness.create_self_awareness(
-        settings, persona_id, title, body, [], key,
+        settings, persona_id, title, body,  key,
     )
 
 
@@ -68,10 +70,7 @@ def _run_all_keep(settings, persona_id: str, *, now: str | None = None,
 
 
 def test_upgrade_v112_from_v111_preserves_data(tmp_path):
-    v111_schema = subprocess.run(
-        ["git", "show", "f23eaef:backend/app/schema.sql"],
-        capture_output=True, text=True, check=True, cwd="/opt/aevora",
-    ).stdout
+    v111_schema = read_historical_schema(111)
     db_path = tmp_path / "v111.db"
     conn = sqlite3.connect(str(db_path))
     conn.executescript(v111_schema)
@@ -87,7 +86,7 @@ def test_upgrade_v112_from_v111_preserves_data(tmp_path):
     conn.commit()
     conn.close()
 
-    script = Path("/opt/aevora/scripts/upgrade_v112.py")
+    script = Path(__file__).resolve().parents[2] / "scripts" / "upgrade_v112.py"
     for _round in range(2):
         result = subprocess.run([sys.executable, str(script), str(db_path)],
                                 capture_output=True, text=True)
@@ -290,6 +289,7 @@ def _profile(settings) -> None:
     """配一个假档案：请求会被替换掉，这里只是让 get_chat_profile 不报"未配置"。"""
     path = settings.db_path.parent / "model_profiles.json"
     data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    data["cognition_processing"] = {"base_url": "http://127.0.0.1:9/v1", "api_key": "k", "model": "m"}
     data["memory_processing"] = {"base_url": "http://127.0.0.1:9/v1",
                                  "model": "fake-planner", "api_key": "x"}
     path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
@@ -605,7 +605,7 @@ def test_first_ever_review_counts_existing_cognition(client, settings):
     assert old["id"] in pending, "存量条目必须进第一批"
 
 
-def test_done_month_ignores_new_cognition_until_next_month(client, settings):
+def test_done_month_ignores_new_cognition_until_next_month(client, settings, monkeypatch):
     """本月已经整理完：月中新建的认知不进本月的批，留到下一轮月度整理。"""
     persona = _persona(client)
     # 存量条目先于批次存在：批在 11-01 跑完，月中新增的条目 created_at 晚于它
@@ -621,12 +621,16 @@ def test_done_month_ignores_new_cognition_until_next_month(client, settings):
         conn.close()
     _run_all_keep(settings, persona["id"], now="2026-11-01T00:00:00Z")
 
+    # Both creation and polling belong to the same synthetic month, regardless
+    # of the host calendar (a real December poll correctly starts a new month).
+    mid_month = "2026-11-15T00:00:00Z"
+    monkeypatch.setattr(daily_self_awareness, "utcnow_iso", lambda: mid_month)
     fresh = _t3(settings, persona["id"], "月中新增", "正文", "cogmid-0002")
-    same_month = daily_cognition_review.open_batch(settings, persona["id"])
+    same_month = daily_cognition_review.open_batch(settings, persona["id"], now=mid_month)
     assert same_month["status"] == "empty", same_month
     assert same_month["deferred"] == 1, same_month
 
-    next_month = daily_cognition_review.open_batch(settings, persona["id"], now=_shift_days(40))
+    next_month = daily_cognition_review.open_batch(settings, persona["id"], now="2026-12-01T00:00:00Z")
     assert next_month["status"] == "opened", next_month
     conn = connect(settings.db_path)
     try:
@@ -719,10 +723,10 @@ def test_miss_counted_once_per_round(client, settings):
         "同一轮内不能二次累计 miss"
 
 
-def test_aborted_batch_does_not_block_same_month(client, settings):
+def test_aborted_batch_reopens_same_month_with_original_entries(client, settings):
     """作废的批已经放下，当月还能再开一批——否则一次失败等于整月不整理。"""
     persona = _persona(client)
-    _t3(settings, persona["id"], "甲", "正文甲", "cogabort-0001")
+    entry = _t3(settings, persona["id"], "甲", "正文甲", "cogabort-0001")
     first = daily_cognition_review.open_batch(settings, persona["id"])
     assert first["status"] == "opened"
     daily_cognition_review.abort_batch(settings, first["run_id"], first["token"], "模型输出不合规")
@@ -730,6 +734,7 @@ def test_aborted_batch_does_not_block_same_month(client, settings):
     again = daily_cognition_review.open_batch(settings, persona["id"])
     assert again["status"] == "opened", again
     assert again["batch_no"] == first["batch_no"] + 1
+    assert [item["t3_id"] for item in again["entries"]] == [entry["id"]]
 
 
 def _edges(settings, persona_id: str) -> set[tuple[str, str]]:
@@ -901,8 +906,8 @@ def test_chat_evidence_is_readable(client, settings, monkeypatch):
     assert data["source_chat"][0]["source_user_message_id"] == user_id
 
 
-def test_chat_merge_preserves_provenance(client, settings, monkeypatch):
-    """chat 认知合并：产物要写 merged_from 痕迹，前身对话原文过继给产物。"""
+def test_curated_merge_preserves_predecessor_links(client, settings, monkeypatch):
+    """curated 认知合并：产物保留两个 merged_from 前身关联。"""
     persona, _conversation, _user_id = _persona_and_turn(client, settings, monkeypatch)
     first = _t3(settings, persona["id"], "甲", "正文甲", "audit-prov-a001")
     second = _t3(settings, persona["id"], "乙", "正文乙", "audit-prov-b001")
@@ -936,12 +941,7 @@ def test_merge_product_not_repacked_same_month(client, settings):
     assert state["last_month"] is not None, "池空要封月"
 
 
-def test_aborted_batch_entries_return_to_pool(client, settings):
-    """作废批次的条目回到待办池：没真正整理过就不算覆盖。"""
-    persona = _persona(client)
-    _t3(settings, persona["id"], "甲", "正文甲", "audit-repool-0001")
-    opened = daily_cognition_review.open_batch(settings, persona["id"])
-    daily_cognition_review.abort_batch(settings, opened["run_id"], opened["token"], "演练")
-    again = daily_cognition_review.open_batch(settings, persona["id"])
-    assert again["status"] == "opened", again
-    assert [e["t3_id"] for e in again["entries"]], "作废批的条目要重新入池"
+@pytest.fixture(autouse=True)
+def no_retired_schema(client, settings):
+    from cleanup_fixtures import without_legacy_tables
+    without_legacy_tables(settings)

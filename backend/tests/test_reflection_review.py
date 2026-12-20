@@ -8,27 +8,24 @@ import pytest
 
 from app.db import connect
 from app.errors import InvalidRequest
-from app.services import daily, daily_memories
+from app.services import daily_emotion_cards
 from app.services import daily_reflection_review as reflection
 from app.services import daily_self_awareness
 from test_cognition_layer import _persona_and_turn
 
 
 def _memory(client, settings, monkeypatch, key: str) -> tuple[dict, dict, str]:
-    persona, _conversation, user_id = _persona_and_turn(client, settings, monkeypatch)
-    memory = daily_memories.create_memory(
-        settings, persona["id"], "阶段记忆", "这是一段记忆正文",
-        [{"kind": "user", "id": user_id}], key,
-    )
-    return persona, memory, user_id
+    from cleanup_fixtures import seed_atomic
+    case = seed_atomic(client, settings)
+    return {'id':case['p']}, case['atomic'], case['user']
 
 
 def _card(settings, persona, memory, user_id: str, title: str, key: str,
           *, card_type: str = "reflection") -> dict:
-    return daily_memories.create_emotion_card(
+    return daily_emotion_cards.create_emotion_card(
         settings, persona["id"], title, f"{title}的正文",
         [{"kind": "user", "id": user_id}], key,
-        memory_ids=[memory["id"]], card_type=card_type,
+        atomic_memory_id=memory["id"], card_type=card_type,
     )
 
 
@@ -36,6 +33,7 @@ def _profile(settings) -> None:
     """只为让 get_chat_profile 不报"未配置"；请求会被替换。"""
     path = settings.db_path.parent / "model_profiles.json"
     data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    data["cognition_processing"] = {"base_url": "http://127.0.0.1:9/v1", "api_key": "k", "model": "m"}
     data["memory_processing"] = {"base_url": "http://127.0.0.1:9/v1",
                                  "model": "fake-reflection", "api_key": "x",
                                  "max_input_tokens": 30000}
@@ -226,10 +224,10 @@ def test_revised_card_returns_to_pending(client, settings, monkeypatch):
     reflection.run_review(settings, persona["id"], [card["id"]])
     assert reflection.pending_count(settings, persona["id"]) == 0
 
-    daily_memories.revise_emotion_card(
+    daily_emotion_cards.revise_emotion_card(
         settings, card["id"], persona["id"], "我总在回避冲突", "补充：其实我知道自己在躲",
         [{"kind": "user", "id": user_id}], "refl-rev-card-0002", card["revision_id"],
-        memory_ids=[memory["id"]],
+        atomic_memory_id=memory["id"],
     )
     pending = reflection.pending_cards(settings, persona["id"])
     assert [row["id"] for row in pending] == [card["id"]]
@@ -254,3 +252,44 @@ def test_aborted_review_leaves_card_pending(client, settings, monkeypatch):
     assert reviews[0]["error"] is not None
     assert reflection.pending_count(settings, persona["id"]) == 1
     assert reflection.reviewed_cards(settings, persona["id"]) == []
+
+
+@pytest.fixture(autouse=True)
+def no_retired_schema(client, settings):
+    from cleanup_fixtures import without_legacy_tables
+    without_legacy_tables(settings)
+
+
+def test_reflection_files_are_prepared_without_database_write_lock(client,settings,monkeypatch):
+    from app.services import daily_memory_store
+    persona,memory,user_id=_memory(client,settings,monkeypatch,'reflection-file-lock')
+    card=_card(settings,persona,memory,user_id,'认识','reflection-file-card')
+    _profile(settings)
+    _fake(monkeypatch,{'decisions':[{'card_ids':[card['id']],'action':'new','title':'认识','body':'我想先确认。'}]})
+    real=daily_memory_store._atomic_write
+    def write(*args,**kwargs):
+        conn=connect(settings.db_path)
+        try:
+            conn.execute('PRAGMA busy_timeout=0')
+            conn.execute('BEGIN IMMEDIATE')
+        finally:
+            conn.rollback();conn.close()
+        return real(*args,**kwargs)
+    monkeypatch.setattr(daily_memory_store,'_atomic_write',write)
+    assert reflection.run_review(settings,persona['id'],[card['id']])['status']=='done'
+
+
+def test_reflection_merge_rejects_target_changed_during_model_call(client,settings,monkeypatch):
+    persona,memory,user_id=_memory(client,settings,monkeypatch,'reflection-target-race')
+    card=_card(settings,persona,memory,user_id,'原始认识','reflection-target-card')
+    target=daily_self_awareness.create_reflection_self_awareness(settings,persona['id'],'目标','我会先确认。',[card['id']],'reflection-target-t3')
+    _profile(settings)
+    def model(*args,**kwargs):
+        daily_self_awareness.revise_self_awareness(settings,target['id'],persona['id'],'用户新版','我已经更新判断。','reflection-target-edit',target['revision_id'])
+        return json.dumps({'decisions':[{'card_ids':[card['id']],'action':'merge','target_t3_id':target['id'],'title':'过期判断','body':'我不应覆盖新版。'}]})
+    monkeypatch.setattr(reflection,'_request',model)
+    from app.errors import Conflict
+    with pytest.raises(Conflict,match='期间已更新'):
+        reflection.run_review(settings,persona['id'],[card['id']])
+    assert daily_self_awareness.read_self_awareness(settings,target['id'],persona_id=persona['id'])['title']=='用户新版'
+    assert reflection.pending_count(settings,persona['id'])==1

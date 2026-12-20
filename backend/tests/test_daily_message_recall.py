@@ -1,9 +1,13 @@
 """Saved recall belongs to the successful reply; GET does not rerun any model."""
+
+from app.services import daily_chat_context
+from app.services import daily_recall_engine
 import pytest
 
+from app.services import daily_model_io
 from app.db import connect, tx
 from app.errors import UpstreamFailure
-from app.services import daily, daily_message_recall
+from app.services import daily_message_recall
 
 
 @pytest.fixture
@@ -12,7 +16,7 @@ def chat(client, monkeypatch):
     conversation = client.post("/api/daily/conversations", json={"persona_id": persona["id"]}).json()
     response = client.put("/api/daily/model-profiles/assistant_primary", json={"base_url": "https://provider.invalid/v1", "model": "test-only", "api_key": "synthetic-key"})
     assert response.status_code == 200
-    control = {"content": "当次召回的原文。\n保留换行。", "title": "关于窗边的记忆", "engine": "v2", "fail": False}
+    control = {"content": "当次召回的原文。\n保留换行。", "title": "关于窗边的记忆", "engine": "v3", "fail": False}
     calls = []
 
     async def cognition(*args, **kwargs):
@@ -21,7 +25,7 @@ def chat(client, monkeypatch):
     async def prepare(*args, **kwargs):
         content = control["content"]
         return {"engine": control["engine"], "context": content, "reserved": [], "scores": {}, "injected": [{
-            "source": {"source_kind": "batch", "entity_id": "saved-source", "revision_id": "saved-version", "title": control["title"]},
+            "source": {"source_kind": "topic_digest", "entity_id": "saved-source", "revision_id": "saved-version", "title": control["title"]},
             "paragraph_no": 3, "content": content,
             "dependency": {"paragraph_no": 2, "content": "随片段注入的必要前文。"},
         }] if content else []}
@@ -32,9 +36,9 @@ def chat(client, monkeypatch):
             raise UpstreamFailure("合成模型失败")
         return {"content": "这是正式回复。", "tool_calls": []}
 
-    monkeypatch.setattr(daily, "_cognition_residency_review", cognition)
-    monkeypatch.setattr(daily.daily_recall_engine, "prepare", prepare)
-    monkeypatch.setattr(daily, "_request_model", model)
+    monkeypatch.setattr(daily_chat_context, "_cognition_residency_review", cognition)
+    monkeypatch.setattr(daily_recall_engine, "prepare", prepare)
+    monkeypatch.setattr(daily_model_io, "_request_model", model)
 
     def send(key="recall-view-0001"):
         return client.post(f"/api/daily/conversations/{conversation['id']}/turns", json={"content": "聊聊窗边", "idempotency_key": key})

@@ -12,9 +12,17 @@ from __future__ import annotations
 import asyncio
 import json
 
+import pytest
+from cleanup_fixtures import without_legacy_tables
+
+@pytest.fixture(autouse=True)
+def current_schema(client, settings):
+    without_legacy_tables(settings)
+
+
+from app.services import daily_model_io
 from app.db import connect, tx
-from app.services import daily as daily_svc
-from app.services import daily_memories
+from recall_fixtures import make_digest, revise_digest
 from app.services import daily_recall_context as drc
 from app.services import daily_recall_index as dri
 from app.services import daily_recall_rank as drk
@@ -52,7 +60,7 @@ def _seed_one_turn(client, settings, monkeypatch, *, key="seed-turn-0001"):
     def fake(profile, messages, tools=None):
         return {"content": "收到。", "tool_calls": []}
 
-    monkeypatch.setattr(daily_svc, "_request_model", fake)
+    monkeypatch.setattr(daily_model_io, "_request_model", fake)
     for role in ("assistant_primary", "memory_processing"):
         _configure(client, role)
     persona = _persona(client)
@@ -75,21 +83,17 @@ def _seed_one_turn(client, settings, monkeypatch, *, key="seed-turn-0001"):
 T1_BODY = "# 搬家第一批\n\n签约文华苑，定金交了三成。\n\n物业说下月一号可以收房。"
 
 
-def _create_batch_t1(settings, persona_id, user_id, asst_id, *,
+def _create_recall_digest(settings, persona_id, user_id, asst_id, *,
                      key="t1-key-00000001", body=T1_BODY):
-    return daily_memories.create_memory(
-        settings, persona_id, "搬家执行与待办", body,
-        [{"kind": "user", "id": user_id}, {"kind": "assistant", "id": asst_id}],
-        key, memory_kind="batch",
-    )
+    return make_digest(settings, persona_id, "搬家执行与待办", body)
 
 
 def _candidate_for(memory, *, para=2, content="签约文华苑，定金交了三成。", score=0.9):
     """手工构造 rank 输出形状的候选（batch 来源）。"""
-    src = {"source_kind": "batch", "entity_id": memory["id"],
+    src = {"source_kind": "topic_digest", "entity_id": memory["id"],
            "revision_id": memory["revision_id"], "title": "搬家执行与待办"}
     return {
-        "key": ("batch", memory["id"], memory["revision_id"], para),
+        "key": ("topic_digest", memory["id"], memory["revision_id"], para),
         "source": src, "paragraph_no": para, "content": content,
         "score": score, "rrf_score": 0.02, "paths": {"keyword"},
         "redundant_refs": set(),
@@ -116,7 +120,7 @@ def _set_reserved_until_past(settings, persona_id, source_kind, entity_id):
 
 def test_verify_refreshes_content_from_current_body(client, settings, monkeypatch):
     persona_id, conv_id, turn_id, user_id, asst_id = _seed_one_turn(client, settings, monkeypatch)
-    memory = _create_batch_t1(settings, persona_id, user_id, asst_id)
+    memory = _create_recall_digest(settings, persona_id, user_id, asst_id)
     cand = _candidate_for(memory)
     fresh, dropped = drc.verify_units(settings, persona_id, [cand])
     assert dropped == []
@@ -127,14 +131,9 @@ def test_verify_refreshes_content_from_current_body(client, settings, monkeypatc
 def test_verify_drops_revision_changed(client, settings, monkeypatch):
     """检索后换版：旧候选丢弃（revision_changed），绝不注入旧正文。"""
     persona_id, conv_id, turn_id, user_id, asst_id = _seed_one_turn(client, settings, monkeypatch)
-    memory = _create_batch_t1(settings, persona_id, user_id, asst_id)
+    memory = _create_recall_digest(settings, persona_id, user_id, asst_id)
     cand = _candidate_for(memory)
-    daily_memories.revise_memory(
-        settings, memory["id"], persona_id, "搬家执行与待办",
-        "# 搬家第一批\n\n签约文华苑，定金交了三成。有修订。\n\n物业说下月一号可以收房。",
-        [{"kind": "user", "id": user_id}, {"kind": "assistant", "id": asst_id}],
-        "revise-key-0000001", memory["revision_id"],
-    )
+    revise_digest(settings, memory["id"], persona_id, "搬家执行与待办", "# 搬家第一批\n\n签约文华苑，定金交了三成。有修订。\n\n物业说下月一号可以收房。", memory["revision_id"])
     fresh, dropped = drc.verify_units(settings, persona_id, [cand])
     assert fresh == []
     assert dropped[0]["reason"] == "revision_changed"
@@ -142,12 +141,12 @@ def test_verify_drops_revision_changed(client, settings, monkeypatch):
 
 def test_verify_drops_entity_gone(client, settings, monkeypatch):
     persona_id, conv_id, turn_id, user_id, asst_id = _seed_one_turn(client, settings, monkeypatch)
-    memory = _create_batch_t1(settings, persona_id, user_id, asst_id)
+    memory = _create_recall_digest(settings, persona_id, user_id, asst_id)
     cand = _candidate_for(memory)
     conn = connect(settings.db_path)
     try:
         with tx(conn):
-            conn.execute("UPDATE daily_memories SET status='archived' WHERE id=?",
+            conn.execute("UPDATE daily_topic_digests SET status='needs_recheck' WHERE id=?",
                          (memory["id"],))
     finally:
         conn.close()
@@ -163,7 +162,7 @@ def test_verify_drops_entity_gone(client, settings, monkeypatch):
 def test_verify_attaches_previous_to_correction(client, settings, monkeypatch):
     persona_id, conv_id, turn_id, user_id, asst_id = _seed_one_turn(client, settings, monkeypatch)
     body = "# 主题\n\n第一段事实。\n\n更正：之前的说法有变。"
-    memory = _create_batch_t1(settings, persona_id, user_id, asst_id,
+    memory = _create_recall_digest(settings, persona_id, user_id, asst_id,
                               key="t1-key-correction", body=body)
     correction = _candidate_for(memory, para=3, content="更正：之前的说法有变。")
     plain = _candidate_for(memory, para=2, content="# 主题\n\n第一段事实。")
@@ -179,7 +178,7 @@ def test_verify_correction_marker_beyond_window_ignored(client, settings, monkey
     """标记词不在开头窗口内不算纠正段（§七 只认真正的纠正）。"""
     persona_id, conv_id, turn_id, user_id, asst_id = _seed_one_turn(client, settings, monkeypatch)
     body = "# 主题\n\n这一段只是普通的叙述文字，后来才提到那件事。"
-    memory = _create_batch_t1(settings, persona_id, user_id, asst_id,
+    memory = _create_recall_digest(settings, persona_id, user_id, asst_id,
                               key="t1-key-window", body=body)
     cand = _candidate_for(memory, para=2, content="这一段只是普通的叙述文字，后来才提到那件事。")
     fresh, dropped = drc.verify_units(settings, persona_id, [cand])
@@ -192,11 +191,11 @@ def test_verify_correction_marker_beyond_window_ignored(client, settings, monkey
 
 
 def _fat_unit(entity, para, content_len, *, score=0.9):
-    src = {"source_kind": "batch", "entity_id": entity,
-           "revision_id": "rev1", "title": "标题"}
+    src = {"source_kind": "topic_digest", "entity_id": entity,
+           "revision_id": "rev1", "title": "标题", "topic_id":entity, "digest_id":entity}
     return {
-        "key": ("batch", entity, "rev1", para), "source": src,
-        "paragraph_no": para, "content": "字" * content_len,
+        "key": ("topic_digest", entity, "rev1", para), "source": src,
+        "paragraph_no": para, "content": (f"{entity}:" + "字" * max(0, content_len - len(str(entity)) - 1))[:content_len],
         "score": score, "rrf_score": 0.02, "paths": {"keyword"},
         "redundant_refs": set(),
     }
@@ -209,7 +208,7 @@ def test_build_context_full_units_never_truncated():
     context = drc._CONTEXT_PREAMBLE + json.dumps(blocks, ensure_ascii=False, separators=(",", ":"))
     assert len(context) <= 7000, "注入区整体必须落在预算内"
     assert all(len(b["content"]) == 900 for b in blocks), "任何块不得截断"
-    assert "memory_id" in blocks[0] and blocks[0]["paragraph_no"] == 1
+    assert "digest_id" in blocks[0] and blocks[0]["paragraph_no"] == 1
 
 
 def test_build_context_over_budget_substitutes_next():
@@ -240,9 +239,9 @@ def test_build_context_max_units():
 
 def test_build_injection_end_to_end_shape(client, settings, monkeypatch):
     persona_id, conv_id, turn_id, user_id, asst_id = _seed_one_turn(client, settings, monkeypatch)
-    memory = _create_batch_t1(settings, persona_id, user_id, asst_id)
+    memory = _create_recall_digest(settings, persona_id, user_id, asst_id)
     result = drc.build_injection(settings, persona_id, [_candidate_for(memory)])
-    assert result["context"].startswith("以下是依据本轮消息召回的非常驻记忆段落")
+    assert result["context"].startswith("· 这次想起来的相关经历与结论")
     assert len(result["context"]) <= drc.MAX_CONTEXT_CHARS
     assert len(result["injected"]) == 1 and result["dropped"] == []
     assert "文华苑" in result["context"]
@@ -255,7 +254,7 @@ def test_build_injection_end_to_end_shape(client, settings, monkeypatch):
 
 def test_reserve_blocks_other_turn_but_allows_same(client, settings, monkeypatch):
     persona_id, conv_id, turn_id, user_id, asst_id = _seed_one_turn(client, settings, monkeypatch)
-    memory = _create_batch_t1(settings, persona_id, user_id, asst_id)
+    memory = _create_recall_digest(settings, persona_id, user_id, asst_id)
     unit = _candidate_for(memory)
     reserved, blocked = drc.reserve_units(settings, persona_id, "turn-A", [unit])
     assert len(reserved) == 1 and blocked == []
@@ -266,7 +265,7 @@ def test_reserve_blocks_other_turn_but_allows_same(client, settings, monkeypatch
     reserved, blocked = drc.reserve_units(settings, persona_id, "turn-B", [unit])
     assert reserved == [] and blocked[0]["reason"] == "reserved_by_other_turn"
     # 租约过期后可被新一轮领取
-    _set_reserved_until_past(settings, persona_id, "batch", memory["id"])
+    _set_reserved_until_past(settings, persona_id, "topic_digest", memory["id"])
     reserved, blocked = drc.reserve_units(settings, persona_id, "turn-B", [unit])
     assert len(reserved) == 1 and blocked == []
 
@@ -274,7 +273,7 @@ def test_reserve_blocks_other_turn_but_allows_same(client, settings, monkeypatch
 def test_finalize_records_observation_and_never_cooldowns(client, settings, monkeypatch):
     """§十一.4 验收核心：finalize 只记观测不设冷却，下一轮立即可再召回。"""
     persona_id, conv_id, turn_id, user_id, asst_id = _seed_one_turn(client, settings, monkeypatch)
-    memory = _create_batch_t1(settings, persona_id, user_id, asst_id)
+    memory = _create_recall_digest(settings, persona_id, user_id, asst_id)
     unit = _candidate_for(memory)
     drc.reserve_units(settings, persona_id, turn_id, [unit])
     conn = connect(settings.db_path)
@@ -286,7 +285,7 @@ def test_finalize_records_observation_and_never_cooldowns(client, settings, monk
     conn = connect(settings.db_path)
     try:
         row = conn.execute(
-            "SELECT * FROM daily_recall_state WHERE persona_id=? AND source_kind='batch' "
+            "SELECT * FROM daily_recall_state WHERE persona_id=? AND source_kind='topic_digest' "
             "AND entity_id=?", (persona_id, memory["id"])).fetchone()
         event = conn.execute(
             "SELECT type,payload FROM daily_events WHERE type='daily.memory_recall.injected' "
@@ -306,7 +305,7 @@ def test_finalize_records_observation_and_never_cooldowns(client, settings, monk
 
 def test_release_clears_reservations(client, settings, monkeypatch):
     persona_id, conv_id, turn_id, user_id, asst_id = _seed_one_turn(client, settings, monkeypatch)
-    memory = _create_batch_t1(settings, persona_id, user_id, asst_id)
+    memory = _create_recall_digest(settings, persona_id, user_id, asst_id)
     unit = _candidate_for(memory)
     drc.reserve_units(settings, persona_id, "turn-A", [unit])
     drc.release_reservations(settings, persona_id, "turn-A")
@@ -337,7 +336,7 @@ def test_full_chain_two_turns_no_cooldown(client, settings, monkeypatch):
     """端到端两轮：同一来源连续两轮都能注入——全局冷却不再阻止跨轮召回。"""
     persona_id, conv_id, turn_id, user_id, asst_id = _seed_one_turn(client, settings, monkeypatch)
     _configure(client, "reranker")
-    memory = _create_batch_t1(settings, persona_id, user_id, asst_id)
+    memory = _create_recall_digest(settings, persona_id, user_id, asst_id)
     _build_index_vectors(monkeypatch)
     assert dri.run_index_round(settings)["succeeded"] >= 1
     monkeypatch.setattr(dret, "_request_embeddings",
@@ -367,3 +366,92 @@ def test_full_chain_two_turns_no_cooldown(client, settings, monkeypatch):
     second = run_turn("turn-2")
     assert first["injected"][0]["key"] == second["injected"][0]["key"], \
         "同一记忆连续两轮都注入（无冷却）"
+
+
+# ─────────────────────────────────────────────────────────────
+# 时间字段与“摘要 vs 原子记忆”裁决口径（2026-11-23）
+# ─────────────────────────────────────────────────────────────
+
+
+def test_block_carries_source_time_for_conflict_arbitration():
+    """原子记忆带 spoken_at、摘要带 revised_at；快照里没有就不凭空造空键。"""
+    atomic = drc._block({
+        "source": {
+            "source_kind": "atomic_memory", "entity_id": "atom_1", "revision_id": "arev_1",
+            "title": "[工作] 2026-11-20", "domain_name": "工作",
+            "event_date": "2026-11-20", "spoken_at": "2026-11-20T09:30:00+08:00",
+        },
+        "paragraph_no": 1, "score": 0.91, "content": "我昨天把迁移做完了。",
+    })
+    assert atomic["spoken_at"] == "2026-11-20T09:30:00+08:00"
+
+    digest = drc._block({
+        "source": {
+            "source_kind": "topic_digest", "entity_id": "dgst_1", "topic_id": "topic_1",
+            "revision_id": "drev_1", "title": "迁移进度",
+            "revised_at": "2026-11-18T12:00:00+08:00",
+        },
+        "paragraph_no": 2, "score": 0.80, "content": "迁移仍在准备中。",
+    })
+    assert digest["revised_at"] == "2026-11-18T12:00:00+08:00"
+
+    bare = drc._block({
+        "source": {
+            "source_kind": "atomic_memory", "entity_id": "atom_2", "revision_id": "arev_2",
+            "title": "[]", "spoken_at": None,
+        },
+        "paragraph_no": 1, "score": 0.50, "content": "无时间来源的旧快照。",
+    })
+    assert "spoken_at" not in bare, "快照没有时间就不写空键"
+
+
+def test_context_preamble_states_arbitration_rule():
+    """前导要说清：原子记忆是原始事实、摘要只是阶段归纳，冲突时按时间取新。"""
+    text = drc._CONTEXT_PREAMBLE
+    assert "原子记忆" in text and "主题摘要" in text
+    assert "spoken_at" in text and "revised_at" in text
+    assert "以时间更新的原子记忆为准" in text
+
+
+def test_topic_digest_multi_paragraph_over_budget_first_still_dedups_covered_atomic(settings, monkeypatch):
+    from app.services import daily_recall_context as rc
+
+    monkeypatch.setattr(rc, "verify_units", lambda _s, _p, cands: (list(cands), []))
+    monkeypatch.setattr(
+        rc,
+        "covered_atomic_revisions_by_digest",
+        lambda _s, _p, _revs: {"rev_d1": {("atom_1", "rev_a1")}},
+    )
+    k_d0 = ("topic_digest", "topic_1", "rev_d1", 0)
+    k_a1 = ("atomic_memory", "atom_1", "rev_a1", 0)
+    k_d1 = ("topic_digest", "topic_1", "rev_d1", 1)
+    candidates = [
+        {
+            "key": k_d0,
+            "paragraph_no": 0,
+            "score": 0.95,
+            "score_valid": True,
+            "content": "主题摘要第一段超长内容" + ("很长" * 500),
+            "source": {"source_kind": "topic_digest", "entity_id": "topic_1", "topic_id": "topic_1", "revision_id": "rev_d1", "title": "主题1"},
+        },
+        {
+            "key": k_a1,
+            "paragraph_no": 0,
+            "score": 0.90,
+            "score_valid": True,
+            "content": "被涵盖的原子记忆短内容",
+            "source": {"source_kind": "atomic_memory", "entity_id": "atom_1", "revision_id": "rev_a1", "title": "原子1"},
+        },
+        {
+            "key": k_d1,
+            "paragraph_no": 1,
+            "score": 0.85,
+            "score_valid": True,
+            "content": "主题摘要第二段短内容",
+            "source": {"source_kind": "topic_digest", "entity_id": "topic_1", "topic_id": "topic_1", "revision_id": "rev_d1", "title": "主题1"},
+        },
+    ]
+    res = rc.build_injection(settings, "p1", candidates, max_chars=900, max_units=4, threshold=0.5)
+    injected_keys = [u["key"] for u in res["injected"]]
+    assert injected_keys == [k_d1]
+    assert any(d["key"] == k_a1 and d["reason"] == "covered_by_topic_digest" for d in res["dropped"])

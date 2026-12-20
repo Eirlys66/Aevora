@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 端到端冒烟：临时目录 + 临时端口，跑完即关。
-# 不写 /opt/aevora/data，不留常驻进程。
+# 不写 /opt/Aevora/data，不留常驻进程。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

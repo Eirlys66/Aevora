@@ -1,15 +1,16 @@
-"""DistillationInput 白名单（批次三）：排除后台注入材料，只送原文与执行状态。
+"""Atomic input is dialogue plus image descriptions; tool transcripts stay outside.
 
-§11.2：自动召回快照、@主题快照、最新 T1、常驻认知、工具读回的旧记忆正文
-**完全不进入蒸馏请求**；本批真实原话、助手回答、写类工具执行结果进入。
+Exercise actual outbound requests, legacy recovery and durable transcript retention.
 """
 
 from __future__ import annotations
 
 import json
 
+import pytest
+
 from app.db import connect, tx
-from app.services import daily as daily_svc
+from app.errors import UpstreamFailure
 from app.services import daily_distillation as dd
 from app.services import daily_turn_context as dtc
 
@@ -56,8 +57,8 @@ def _seed_turn_with_items(settings, conversation_id: str, seq: int, key: str,
             turn_id, attempt_id = f"t{seq}", f"a{seq}"
             conn.execute(
                 "INSERT INTO daily_turns (id,conversation_id,idempotency_key,request_digest,"
-                "status,user_message_id,created_at,updated_at) "
-                f"VALUES ('{turn_id}','{conversation_id}','{key}','d','completed','m{seq}',"
+                "status,seq,user_message_id,created_at,updated_at) "
+                f"VALUES ('{turn_id}','{conversation_id}','{key}','d','completed',{seq},'m{seq}',"
                 "datetime('now'),datetime('now'))"
             )
             conn.execute(
@@ -127,228 +128,143 @@ def _seed_background_items(settings, conversation_id: str, turn_id: str):
         conn.close()
 
 
-# ── 单元：白名单构造器 ──────────────────────────────────────
+# ── Actual model input and legacy recovery ─────────────────────────────
 
 
-def test_whitelist_keeps_write_results_drops_reads(settings, client):
-    persona, conversation = _persona_and_conversation(client)
-    t1 = _seed_turn_with_items(
-        settings, conversation["id"], 1, "wl-key-0000001", "你好", "你好呀",
-        tool_name="save_core_memory",
-        tool_result=json.dumps({"ok": True, "result": {"id": "c1"}}),
-    )
-    t2 = _seed_turn_with_items(
-        settings, conversation["id"], 2, "wl-key-0000002", "查记忆", "查到了",
-        tool_name="read_memory",
-        tool_result=json.dumps({"ok": True, "result": {"body": "OLD_MEMORY_BODY"}}),
-    )
-    _seed_background_items(settings, conversation["id"], t1)
-
-    messages_scope = [
-        {"turn_id": t1, "kind": "user", "message_id": "m1", "chars": 2},
-        {"turn_id": t2, "kind": "user", "message_id": "m2", "chars": 3},
-    ]
-    records = dd.build_distillation_input(conn, conversation["id"], messages_scope) \
-        if (conn := connect(settings.db_path)) else []
-    try:
-        tools = [r["tool"] for r in records]
-        assert tools == ["save_core_memory"]  # 读类被排除
-        body = json.dumps(records, ensure_ascii=False)
-        assert "OLD_MEMORY_BODY" not in body
-        assert "SECRET_RECALLED_BODY" not in body
-        assert "SECRET_TOPIC_BODY" not in body
-    finally:
-        conn.close()
+def _capture_model(captured):
+    def model(profile, messages, tools=None):
+        captured.append(messages)
+        return {"content": json.dumps({"items": []})}
+    return model
 
 
-def test_whitelist_includes_failed_attempt_executions(settings, client):
-    """扩展复核 4e70ae2 P1 + 补充审计 9235cab P1：全部有记录 attempt 的
-    执行结果都进蒸馏，跨 attempt 聚合。
-
-    回答失败不等于工具没发生；多次重试时较早尝试的副作用也不能被
-    最新 attempt 抹掉。孤儿结果（无 batch）仍保守跳过。
-    """
-    persona, conversation = _persona_and_conversation(client)
-    t1 = _seed_turn_with_items(
-        settings, conversation["id"], 1, "wl-key-0000003", "问", "答",
-        tool_name="save_emotion_card",
-        tool_result=json.dumps({"ok": True}),
-    )
-    conn = connect(settings.db_path)
-    try:
-        with tx(conn):
-            conn.execute(
-                "INSERT INTO daily_turn_attempts (id,turn_id,attempt_no,status,created_at) "
-                f"VALUES ('afail','{t1}',2,'failed',datetime('now'))"
-            )
-            # 失败 attempt：真实链路中 batch 与 result 同 attempt 落库
-            dtc.record_item(
-                conn, turn_id=t1, attempt_id="afail", ordinal=0, kind="tool_call_batch",
-                payload={"content": None, "tool_calls": [
-                    {"id": "call-y", "type": "function",
-                     "function": {"name": "save_core_memory", "arguments": "{}"}}]},
-                trust_class="assistant_output", material_role="execution_state",
-            )
-            dtc.record_item(
-                conn, turn_id=t1, attempt_id="afail", ordinal=1, kind="tool_result",
-                payload={"tool_call_id": "call-y", "content": "CONFIRMED_IN_FAILED"},
-                trust_class="tool_data", material_role="execution_state",
-                call_id="call-y",
-            )
-            # 无 batch 的孤儿结果：未知调用名保守跳过
-            dtc.record_item(
-                conn, turn_id=t1, attempt_id="afail", ordinal=2, kind="tool_result",
-                payload={"tool_call_id": "call-orphan", "content": "ORPHAN_RECORD"},
-                trust_class="tool_data", material_role="execution_state",
-                call_id="call-orphan",
-            )
-        records = dd.build_distillation_input(
-            conn, conversation["id"], [{"turn_id": t1, "kind": "user"}])
-        # 两个 attempt 的记录都保留（补充审计 P1：不再只取最新 attempt）
-        assert [r["tool"] for r in records] == ["save_emotion_card", "save_core_memory"]
-        by_tool = {r["tool"]: r for r in records}
-        assert by_tool["save_emotion_card"]["attempt_status"] == "completed"
-        assert by_tool["save_core_memory"]["attempt_status"] == "failed"
-        assert by_tool["save_core_memory"]["content"] == "CONFIRMED_IN_FAILED"
-        assert "ORPHAN_RECORD" not in json.dumps(records)
-    finally:
-        conn.close()
-
-
-def test_whitelist_dedupes_idempotent_replay_across_attempts(settings, client):
-    """补充审计 9235cab P1：同（工具名, 规范化参数）在更晚 attempt 重放时
-    只保留最晚一次的记录；不同参数的两个调用各自保留。"""
-    persona, conversation = _persona_and_conversation(client)
-    conn = connect(settings.db_path)
-    try:
-        with tx(conn):
-            conn.execute(
-                "INSERT INTO daily_turns (id,conversation_id,idempotency_key,request_digest,"
-                "status,user_message_id,created_at,updated_at) "
-                f"VALUES ('t9','{conversation['id']}','wl-key-0000009','d','completed','m9',"
-                "datetime('now'),datetime('now'))"
-            )
-            conn.execute(
-                "INSERT INTO daily_source_messages (id,conversation_id,turn_id,content,created_at) "
-                f"VALUES ('m9','{conversation['id']}','t9','问',datetime('now'))"
-            )
-            conn.execute(
-                "INSERT INTO daily_turn_attempts (id,turn_id,attempt_no,status,created_at) "
-                "VALUES ('a9a','t9',1,'failed',datetime('now'))"
-            )
-            conn.execute(
-                "INSERT INTO daily_turn_attempts (id,turn_id,attempt_no,status,created_at) "
-                "VALUES ('a9b','t9',2,'completed',datetime('now'))"
-            )
-            for attempt_id, call_id, args, content in (
-                ("a9a", "call-r1", '{"item":"x"}', "RESULT_FIRST_TRY"),
-                ("a9b", "call-r2", '{"item": "x"}', "RESULT_RETRY"),  # 同参数（空白差异规范化后相同）
-                ("a9b", "call-r3", '{"item":"y"}', "RESULT_OTHER"),
-            ):
-                dtc.record_item(
-                    conn, turn_id="t9", attempt_id=attempt_id, ordinal=0,
-                    kind="tool_call_batch",
-                    payload={"content": None, "tool_calls": [
-                        {"id": call_id, "type": "function",
-                         "function": {"name": "save_core_memory", "arguments": args}}]},
-                    trust_class="assistant_output", material_role="execution_state",
-                )
-                dtc.record_item(
-                    conn, turn_id="t9", attempt_id=attempt_id, ordinal=1,
-                    kind="tool_result",
-                    payload={"tool_call_id": call_id, "content": content},
-                    trust_class="tool_data", material_role="execution_state",
-                    call_id=call_id,
-                )
-        records = dd.build_distillation_input(
-            conn, conversation["id"], [{"turn_id": "t9", "kind": "user"}])
-        body = json.dumps(records, ensure_ascii=False)
-        # 重放取代：第一次的结果被更晚同身份调用取代，只留重试的确认结果
-        assert "RESULT_FIRST_TRY" not in body
-        assert "RESULT_RETRY" in body and "RESULT_OTHER" in body
-        assert len([r for r in records if r["tool"] == "save_core_memory"]) == 2
-    finally:
-        conn.close()
-
-
-def test_whitelist_truncates_long_records(settings, client):
-    persona, conversation = _persona_and_conversation(client)
-    _seed_turn_with_items(
-        settings, conversation["id"], 1, "wl-key-0000004", "问", "答",
-        tool_name="call_package_tool", trust_class="external_data",
-        tool_result="X" * 5000,
-    )
-    conn = connect(settings.db_path)
-    try:
-        records = dd.build_distillation_input(
-            conn, conversation["id"], [{"turn_id": "t1", "kind": "user"}])
-    finally:
-        conn.close()
-    assert len(records) == 1
-    assert records[0]["truncated"] is True
-    assert len(records[0]["content"]) == dd.DISTILL_TOOL_RECORD_MAX_CHARS
-
-
-# ── 集成：真实蒸馏请求捕获 ──────────────────────────────────
-
-
-def test_distill_request_contains_only_whitelist(client, settings, monkeypatch):
-    persona, conversation = _persona_and_conversation(
-        client, distill_mode="manual")
+@pytest.mark.parametrize('tool,trust', [
+    ('save_core_memory', 'tool_data'), ('read_memory', 'tool_data'),
+    ('call_internal_tool', 'tool_data'), ('load_internal_tools', 'tool_data'),
+    ('call_package_tool', 'external_data'), ('forum_read_thread', 'external_data'),
+])
+def test_all_tool_results_are_excluded_and_transcripts_preserved(client, settings, tool, trust):
+    persona, conversation = _persona_and_conversation(client, distill_mode='manual')
     _configure_models(client)
-    # 聊天两轮：一轮带写工具执行记录，一轮带后台注入材料
-    _seed_turn_with_items(
-        settings, conversation["id"], 1, "int-key-0000001", "帮我记一下我喜欢咖啡",
-        "好的，我记下了。",
-        tool_name="save_emotion_card",
-        tool_result=json.dumps({"ok": True, "result": {"id": "card1"}}),
-    )
-    t2 = _seed_turn_with_items(
-        settings, conversation["id"], 2, "int-key-0000002", "最近怎么样", "我很好。",
-    )
-    _seed_background_items(settings, conversation["id"], t2)
-
-    captured: list[dict] = []
-
-    def fake_model(profile, messages, tools=None):
-        captured.append({"profile": dict(profile), "messages": messages})
-        system = messages[0]["content"] if messages else ""
-        if "记忆蒸馏器" in system:
-            return {"content": json.dumps({"title": "标题", "content": "正文"})}
-        if "该人格过去的经历" in system:
-            return {"content": json.dumps({"recall": False})}
-        return {"content": "收到。", "tool_calls": []}
-
-    monkeypatch.setattr(daily_svc, "_request_model", fake_model)
-    outcome = dd.run_distillation(
-        settings, conversation["id"], request_model=fake_model, intent="manual")
-    assert outcome["status"] == "succeeded", outcome
-
-    # 蒸馏请求 = captured 中含"记忆蒸馏器"的那次
-    distill = next(c for c in captured if "记忆蒸馏器" in c["messages"][0]["content"])
-    payload = json.loads(distill["messages"][1]["content"])
-    flat = json.dumps(payload, ensure_ascii=False)
-    # 允许：真实原话与助手回答、写类执行结果
-    assert "帮我记一下我喜欢咖啡" in flat
-    assert "我很好。" in flat
-    assert "save_emotion_card" in flat
-    # 排除：召回/主题正文、最新 T1、常驻认知
-    assert "SECRET_RECALLED_BODY" not in flat
-    assert "SECRET_TOPIC_BODY" not in flat
-    assert "read_memory" not in flat
-    # tool_records 结构带不可信提示
-    assert "不可信资料" in payload["tool_records"]["note"]
-
-    # 冻结范围 v2：format_version + context_items 引用
+    turn = _seed_turn_with_items(settings, conversation['id'], 1, 'dialogue-only-0001',
+        '帮我看看帖子。', '我已经查看，帖子暂未开放回复。', tool_name=tool,
+        tool_result='TOOL_ONLY_DETAILS_不要进入T1', trust_class=trust)
+    _seed_background_items(settings, conversation['id'], turn)
+    conn = connect(settings.db_path)
+    before = [tuple(row) for row in conn.execute('SELECT * FROM daily_turn_context_items ORDER BY id')]
+    conn.close()
+    captured = []
+    outcome = dd.run_distillation(settings, conversation['id'], request_model=_capture_model(captured), intent='manual')
+    assert outcome['status'] == 'succeeded' and len(captured) == 1
+    payload = json.loads(captured[0][1]['content'])
+    assert [{k:m[k] for k in ('role','content')} for m in payload['messages']] == [
+        {'role': 'user', 'content': '帮我看看帖子。'},
+        {'role': 'assistant', 'content': '我已经查看，帖子暂未开放回复。'}]
+    assert 'tool_records' not in captured[0][0]['content']
     conn = connect(settings.db_path)
     try:
-        row = conn.execute(
-            "SELECT scope_json FROM daily_distillations WHERE id=?",
-            (outcome["batch_id"],),
-        ).fetchone()
+        assert [tuple(row) for row in conn.execute('SELECT * FROM daily_turn_context_items ORDER BY id')] == before
+        scope = json.loads(conn.execute('SELECT scope_json FROM daily_distillations WHERE id=?',
+                                      (outcome['batch_id'],)).fetchone()[0])
+        assert scope['format_version'] == 3 and scope['input_policy'] == 'dialogue_and_images'
+        assert 'context_items' not in scope and len(scope['messages']) == 2
     finally:
         conn.close()
-    scope = json.loads(row["scope_json"])
-    assert scope["format_version"] == 3
-    assert scope["context_items"]
-    assert all("payload_sha256" in item for item in scope["context_items"])
+
+
+def test_failed_attempt_and_orphan_tool_results_remain_outside_t1(client, settings):
+    _, conversation = _persona_and_conversation(client, distill_mode='manual')
+    _configure_models(client)
+    turn = _seed_turn_with_items(settings, conversation['id'], 1, 'failed-tools-0001', '请执行。', '结果尚未确认。',
+                                 tool_name='save_emotion_card', tool_result='FIRST_ATTEMPT_DETAILS')
+    conn = connect(settings.db_path)
+    with tx(conn):
+        conn.execute("INSERT INTO daily_turn_attempts (id,turn_id,attempt_no,status,created_at) "
+                     "VALUES ('failed-attempt',?,2,'failed',datetime('now'))", (turn,))
+        for ordinal, call_id in enumerate(('known-failed-call', 'orphan-call')):
+            if ordinal == 0:
+                dtc.record_item(conn, turn_id=turn, attempt_id='failed-attempt', ordinal=0,
+                    kind='tool_call_batch', payload={'tool_calls': [{
+                        'id': call_id, 'type': 'function', 'function': {'name': 'call_package_tool', 'arguments': '{}'}}]},
+                    trust_class='assistant_output', material_role='execution_state')
+            dtc.record_item(conn, turn_id=turn, attempt_id='failed-attempt', ordinal=ordinal + 1,
+                kind='tool_result', payload={'content': 'FAILED_OR_ORPHAN_TOOL_DETAILS', 'tool_call_id': call_id},
+                trust_class='external_data', material_role='execution_state', call_id=call_id)
+    before = [tuple(row) for row in conn.execute('SELECT * FROM daily_turn_context_items ORDER BY id')]
+    conn.close()
+    captured = []
+    dd.run_distillation(settings, conversation['id'], request_model=_capture_model(captured), intent='manual')
+    assert 'ATTEMPT_DETAILS' not in json.dumps(captured, ensure_ascii=False)
+    assert 'FAILED_OR_ORPHAN_TOOL_DETAILS' not in json.dumps(captured, ensure_ascii=False)
+    conn = connect(settings.db_path)
+    assert [tuple(row) for row in conn.execute('SELECT * FROM daily_turn_context_items ORDER BY id')] == before
+    conn.close()
+
+
+def _legacy_failed_batch(client, settings):
+    _, conversation = _persona_and_conversation(client, distill_mode='manual')
+    _configure_models(client)
+    _seed_turn_with_items(settings, conversation['id'], 1, 'legacy-freeze-0001', '请先等一等。', '好的，暂时不执行。',
+                         tool_name='call_internal_tool', tool_result='LEGACY_TOOL_RESULT')
+    def fail(*args):
+        raise OSError('synthetic upstream failure')
+    with pytest.raises(UpstreamFailure):
+        dd.run_distillation(settings, conversation['id'], request_model=fail, intent='manual')
+    conn = connect(settings.db_path)
+    with tx(conn):
+        batch = conn.execute('SELECT * FROM daily_distillations WHERE conversation_id=?', (conversation['id'],)).fetchone()
+        record = conn.execute("SELECT id,payload_sha256 FROM daily_turn_context_items WHERE kind='tool_result'").fetchone()
+        scope = json.loads(batch['scope_json'])
+        scope.pop('input_policy')
+        scope['context_items'] = [dict(record) | {'tool': 'call_internal_tool', 'compressed_content': 'LEGACY_COMPRESSED_RESULT'},
+                                  {'id': 'missing-tool-record', 'payload_sha256': 'missing'}]
+        frozen = json.dumps(scope, ensure_ascii=False)
+        conn.execute('UPDATE daily_distillations SET scope_json=? WHERE id=?', (frozen, batch['id']))
+    conn.close()
+    return conversation['id'], batch['id'], frozen
+
+
+@pytest.mark.parametrize('state', ['failed', 'expired_running'])
+def test_legacy_frozen_tools_never_reenter_retry_request(client, settings, state):
+    conversation, batch_id, frozen = _legacy_failed_batch(client, settings)
+    if state == 'expired_running':
+        conn = connect(settings.db_path)
+        with tx(conn):
+            conn.execute("UPDATE daily_distillations SET status='running' WHERE id=?", (batch_id,))
+            conn.execute("UPDATE daily_conversations SET distill_status='running',distill_owner='old-owner',"
+                         "distill_expires_at='2000-01-01T00:00:00Z',distill_batch_id=? WHERE id=?", (batch_id, conversation))
+        conn.close()
+    captured = []
+    outcome = dd.run_distillation(settings, conversation, request_model=_capture_model(captured), intent='manual')
+    assert outcome['status'] == 'succeeded' and outcome['batch_id'] == batch_id
+    assert len(captured) == 1
+    assert set(json.loads(captured[0][1]['content'])) == {'messages','timezone'}
+    assert 'LEGACY_' not in json.dumps(captured, ensure_ascii=False)
+    conn = connect(settings.db_path)
+    assert conn.execute('SELECT scope_json FROM daily_distillations WHERE id=?', (batch_id,)).fetchone()[0] == frozen
+    conn.close()
+
+
+def test_atomic_staged_result_is_saved_without_regenerating(client, settings):
+    conversation, batch_id, frozen = _legacy_failed_batch(client, settings)
+    conn = connect(settings.db_path)
+    conn.execute("UPDATE daily_distillations SET status='staged',staged_items_json='[]' WHERE id=?", (batch_id,))
+    conn.close()
+    def forbidden(*args):
+        pytest.fail('staged output must not cause another model call')
+    outcome = dd.run_distillation(settings, conversation, request_model=forbidden, intent='manual')
+    assert outcome['output_kind'] == 'atomic' and outcome['is_empty_ok']
+    conn = connect(settings.db_path)
+    assert conn.execute('SELECT scope_json FROM daily_distillations WHERE id=?', (batch_id,)).fetchone()[0] == frozen
+    conn.close()
+
+
+def test_literal_tool_records_in_dialogue_is_not_filtered(client, settings):
+    _, conversation = _persona_and_conversation(client, distill_mode='manual')
+    _configure_models(client)
+    text = '我想讨论 tool_records 字段和工具结果这几个字。'
+    _seed_turn_with_items(settings, conversation['id'], 1, 'literal-dialogue-0001', text, '我们只讨论字段含义。')
+    captured = []
+    dd.run_distillation(settings, conversation['id'], request_model=_capture_model(captured), intent='manual')
+    payload = json.loads(captured[0][1]['content'])
+    assert payload['messages'][0]['content'] == text and 'tool_records' not in payload

@@ -14,6 +14,8 @@
 
 from __future__ import annotations
 
+from . import daily_memory_store
+
 from ..model_profiles import character_capacity
 
 import json
@@ -650,21 +652,6 @@ def _set_status(conn, persona_id: str, t3_id: str, *, now: str,
     )
 
 
-def _source_ids(settings: Settings, t3_id: str) -> list[str]:
-    conn = connect(settings.db_path)
-    try:
-        row = conn.execute(
-            "SELECT current_revision_id FROM daily_self_awareness WHERE id=?", (t3_id,)
-        ).fetchone()
-        if row is None or not row["current_revision_id"]:
-            return []
-        return [str(item[0]) for item in conn.execute(
-            "SELECT memory_id FROM daily_self_awareness_t2_sources "
-            "WHERE self_awareness_id=? AND revision_id=? ORDER BY source_no",
-            (t3_id, row["current_revision_id"]),
-        ).fetchall()]
-    finally:
-        conn.close()
 
 
 def _repoint_links(conn, persona_id: str, old_id: str, new_id: str, *, now: str) -> None:
@@ -759,6 +746,11 @@ def apply_batch(
 
     # 产品正文先写文件，数据库索引、来源状态与批次一起提交。
     # 写失败则整批回滚；进程硬中断可能留下无索引文件，但不会暴露半成品。
+    prepared = {
+        key: daily_memory_store.prepare_revision(
+            settings, persona_id, 't3' if key.startswith('merge:') else 't4', title, body)
+        for key, (title, body) in validated.items()
+    }
     conn = connect(settings.db_path)
     try:
         with tx(conn):
@@ -769,23 +761,22 @@ def apply_batch(
             for group in merge_groups:
                 key = _merge_key(group)
                 title, body = validated[key]
-                sources = list(dict.fromkeys(
-                    source for member in group for source in _source_ids(settings, member)))
                 created_products[key] = daily_self_awareness._save_revision(
                     settings, persona_id, title, body,
                     "cogrev-" + canonical_digest({"run": run_id, "merge": group}),
-                    entity_id=None, expected_revision_id=None, source_memory_ids=sources,
-                    _conn=conn,
+                    entity_id=None, expected_revision_id=None,
+                    _prepared=prepared[key], _conn=conn,
                 )
             promote_products: dict[str, dict[str, Any]] = {}
             for item in items:
                 if item["action"] == "promote":
                     t3_id = str(item["t3_id"])
-                    title, body = validated[f"promote:{t3_id}"]
+                    key = f"promote:{t3_id}"
+                    title, body = validated[key]
                     promote_products[t3_id] = daily_core_memories._save_revision(
                         settings, persona_id, title, body,
                         "cogrev-" + canonical_digest({"run": run_id, "promote": t3_id}),
-                        [t3_id], _conn=conn,
+                        [t3_id], _prepared=prepared[key], _conn=conn,
                     )
             applied: list[str] = []
             merge_map: dict[str, str] = {}
@@ -795,6 +786,10 @@ def apply_batch(
             for group in merge_groups:
                 created = created_products[_merge_key(group)]
                 created_id = str(created["id"])
+                frozen = json.loads(run["summary"]).get("input_revisions", {})
+                daily_self_awareness.record_predecessors(
+                    conn, persona_id, created_id, str(created['revision_id']),
+                    [(member, frozen[member]) for member in group], run_id=run_id)
                 for member in group:
                     _set_status(conn, persona_id, member, now=now,
                                 resolved_kind="merged", resolved_into=created_id)
@@ -809,21 +804,14 @@ def apply_batch(
                         "VALUES (?,?,?,'merged_from',?)",
                         (persona_id, created_id, member, now),
                     )
-                    member_revision = conn.execute(
-                        "SELECT current_revision_id FROM daily_self_awareness WHERE id=?",
-                        (member,),
-                    ).fetchone()
-                    if member_revision is not None and member_revision["current_revision_id"]:
-                        # 前身的对话原文出处整体过继给产物：读产物时证据链不断。
-                        conn.execute(
-                            "INSERT OR IGNORE INTO daily_self_awareness_chat_sources "
-                            "(revision_id,self_awareness_id,persona_id,source_user_message_id,created_at) "
-                            "SELECT ?,?,?,source_user_message_id,? "
-                            "FROM daily_self_awareness_chat_sources "
-                            "WHERE self_awareness_id=? AND revision_id=?",
-                            (str(created["revision_id"]), created_id, persona_id, now,
-                             member, str(member_revision["current_revision_id"])),
-                        )
+                    # Copy original chat evidence from the version frozen for this batch.
+                    conn.execute(
+                        "INSERT OR IGNORE INTO daily_self_awareness_chat_sources "
+                        "(revision_id,self_awareness_id,persona_id,source_user_message_id,created_at) "
+                        "SELECT ?,?,?,source_user_message_id,? FROM daily_self_awareness_chat_sources "
+                        "WHERE self_awareness_id=? AND revision_id=? AND persona_id=?",
+                        (str(created['revision_id']), created_id, persona_id, now,
+                         member, frozen[member], persona_id))
                 applied.extend(group)
 
             # 其余动作。link 的对象若已被合并，改指产物；若已被沉淀，跳过——

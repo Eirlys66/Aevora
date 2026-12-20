@@ -22,8 +22,6 @@ def checkpoint_if_idle(settings: Settings) -> dict:
     uri = settings.db_path.resolve().as_uri()
     ro = sqlite3.connect(uri + "?mode=ro", uri=True, timeout=0, isolation_level=None)
     try:
-        if ro.execute("SELECT 1 FROM jobs WHERE status IN ('queued','leased','running') LIMIT 1").fetchone():
-            return {"status": "skipped", "reason": "active_jobs"}
         if ro.execute("SELECT 1 FROM daily_turns WHERE status='pending' LIMIT 1").fetchone():
             return {"status": "skipped", "reason": "active_turn"}
     finally:

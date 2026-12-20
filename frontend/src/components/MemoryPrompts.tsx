@@ -3,11 +3,11 @@ import * as api from "../api";
 import type {MemoryPrompt} from "../api";
 import "./MemoryPrompts.css";
 
-const roleLabels: Record<string,string> = {memory_processing:"记忆处理模型",material_judge:"材料判定模型",topic_digest:"主题摘要模型",assistant_primary:"主聊天模型",reranker:"精排模型"};
+const roleLabels: Record<string,string> = {"memory_processing / user_profile":"记忆处理模型／近况维护模型",cognition_processing:"认知处理模型",user_profile:"用户近况维护模型",memory_processing:"记忆处理模型",nightly_processing:"夜间整理模型",assistant_primary:"主聊天模型",reranker:"精排模型"};
 const errorText = (e: unknown) => e instanceof Error ? e.message : "操作失败，请重试";
 const dateText = (s: string | null) => !s || s === "builtin" ? "系统默认" : new Date(s).toLocaleString("zh-CN");
 
-export default function MemoryPrompts({initialKey = "distill", onCloseGuard}: {
+export default function MemoryPrompts({initialKey = "distill_atomic", onCloseGuard}: {
   initialKey?: string; onCloseGuard: (guard:()=>boolean)=>void;
 }) {
   const [items,setItems] = useState<MemoryPrompt[]>([]);
@@ -61,7 +61,9 @@ export default function MemoryPrompts({initialKey = "distill", onCloseGuard}: {
       if(!mounted.current)return;
       setItems(old=>old.map(i=>i.key===result.key ? result : i));setDraft(result.body);
       saveRequest.current="";rollbackRequest.current="";
-      setNotice(rollback ? "已回退。从下一次调用开始使用；当前没有可回退的上一版。" : "已保存。从下一次调用开始使用，正在进行的调用保持原样。");
+      setNotice(result.warning ? `${rollback ? "已回退" : "已保存"}，但说明过长时会跳过自动信封目录，聊天不受影响；原因见上方提示。`
+        : rollback ? "已回退。从下一次调用开始使用；当前没有可回退的上一版。"
+        : "已保存。从下一次调用开始使用，正在进行的调用保持原样。");
     } catch(e) {if(mounted.current)setError(errorText(e));}
     finally {state.current.busy=false;if(mounted.current)setBusy(false);}
   };
@@ -76,6 +78,7 @@ export default function MemoryPrompts({initialKey = "distill", onCloseGuard}: {
     {item && <section className="prompt-editor" aria-label="提示词编辑">
       <header><p className="prompt-eyebrow">全局通用 · {item.group}</p><h3>{item.label}</h3><p>{item.description}</p><small>使用模型：{roleLabels[item.role] ?? item.role} · 当前保存：{dateText(item.saved_at)}</small></header>
       <p className="prompt-availability">{item.availability}</p>
+      {item.warning && <p className="prompt-warning" role="status">{item.warning}</p>}
       <form onSubmit={e=>{e.preventDefault();void apply();}}>
         <label htmlFor="memory-prompt-body">整理要求</label>
         <p className="prompt-hint">可修改写作风格、保留重点、判断标准、示例和详细程度。双花括号中的称呼或任务类型会由系统填入；JSON 格式由程序固定。</p>

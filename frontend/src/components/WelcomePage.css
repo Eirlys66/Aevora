@@ -188,9 +188,9 @@
 }
 
 /* Artwork is selected by the explicit theme; cards keep their existing material. */
-.welcome-appearance-entry { position:absolute;z-index:3;top:max(14px,env(safe-area-inset-top));right:clamp(16px,4vw,40px);display:inline-flex;align-items:center;gap:7px;min-height:40px;padding:7px 12px;border:1px solid #fff9;border-radius:99px;background:#faf6fbd9;color:#685771;box-shadow:0 4px 16px #75627e12;font:12px/1.5 AevoraUISans,system-ui,sans-serif;cursor:pointer;touch-action:manipulation; }
+.welcome-appearance-entry { position:absolute;z-index:3;top:max(14px,env(safe-area-inset-top));right:clamp(16px,4vw,40px);display:inline-flex;align-items:center;gap:7px;min-height:40px;padding:7px 12px;border:1px solid var(--ui-edge);border-radius:99px;background:color-mix(in srgb,var(--ui-panel) 88%,transparent);color:var(--ui-ink);box-shadow:0 4px 16px #2446381c;font:12px/1.5 AevoraUISans,system-ui,sans-serif;cursor:pointer;touch-action:manipulation; }
 .welcome-appearance-entry svg { width:18px;height:18px; }
-.welcome-appearance-entry:focus-visible { outline:2px solid #827193;outline-offset:4px; }
+.welcome-appearance-entry:focus-visible { outline:2px solid var(--ui-focus);outline-offset:4px; }
 .welcome-construction { background:var(--ui-panel);color:var(--ui-ink);border-color:var(--ui-edge);box-shadow:var(--ui-shadow);color-scheme:var(--ui-scheme);font-family:AevoraUISans,system-ui,sans-serif; }
 .welcome-construction::backdrop { background:var(--ui-backdrop);backdrop-filter:none; }
 .welcome-construction h2 { font-family:var(--ui-serif); }
@@ -199,9 +199,26 @@
 .welcome-construction button { background:var(--ui-primary);color:var(--ui-primary-ink);border-color:transparent;border-radius:99px;min-height:44px; }
 
 :root[data-aevora-theme='dark'] .welcome-page {
-  background-color:#1b1d30;
-  background-image:url('/welcome/welcome-background-dark.webp');
-  color-scheme:dark;
+  --welcome-ink: var(--ui-ink);
+  background-color: #161d19;
+  background-image: linear-gradient(180deg, rgba(22, 29, 25, 0.72), rgba(22, 29, 25, 0.88)), url('/chat/train-dark.jpg');
+  background-size: cover;
+  background-position: center;
+  color: var(--ui-ink);
+  color-scheme: dark;
+  scrollbar-color: #6b7c6e #1f2923;
+}
+:root[data-aevora-theme='dark'] .welcome-page :is(.welcome-starcore, .welcome-portal) {
+  background: rgba(31, 41, 35, 0.84);
+  border-color: rgba(210, 178, 116, 0.28);
+  color: var(--ui-ink);
+  box-shadow: 0 12px 32px -18px rgba(6, 10, 8, 0.75);
+}
+:root[data-aevora-theme='dark'] .welcome-page :is(.welcome-starcore-subtitle, .welcome-card-description, .welcome-card-english, .welcome-starcore-action) {
+  color: var(--ui-muted);
+}
+:root[data-aevora-theme='dark'] .welcome-page :is(.welcome-arrow, .welcome-title-star, .welcome-footer) {
+  color: var(--ui-gold);
 }
 
 .welcome-starcore{text-decoration:none}

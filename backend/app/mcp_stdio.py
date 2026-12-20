@@ -38,7 +38,6 @@ MAX_ENV_VALUE_CHARS = 4_000
 #: 且拼出来的字符串只由本模块产出，模型无法改写。
 _COMMAND_RE = re.compile(r"^/[A-Za-z0-9_./+@-]{1,300}$")
 _ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
-_SCOPE_RE = re.compile(r"[^A-Za-z0-9_-]+")
 
 
 # ---------------------------------------------------------------- manifest
@@ -230,8 +229,7 @@ def _run(
     if len(body.encode("utf-8")) > MAX_REQUEST_BYTES:
         raise InvalidRequest(f"stdio MCP 请求超过 {MAX_REQUEST_BYTES} 字节上限")
 
-    scope = "tool-" + _SCOPE_RE.sub("-", package_id)[:48]
-    env = daily_executor.ensure_environment(persona_id, scope)
+    env = daily_executor.ensure_mcp_environment(persona_id, package_id)
     timeout = int(manifest.get("timeout") or DEFAULT_TIMEOUT)
     result = daily_executor.run_stdio(settings, env, manifest, body + "\n")
     if result.get("timed_out"):

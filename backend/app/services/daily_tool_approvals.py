@@ -63,6 +63,7 @@ def request(
     conversation_id: str | None = None, turn_id: str | None = None,
     uses_allowed: int | None = None, ttl_seconds: int = DEFAULT_TTL_SECONDS,
     now: datetime | None = None,
+    display: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """登记一次待确认。同一 turn + 同一范围重复请求时复用未决记录。"""
     if uses_allowed is not None and (type(uses_allowed) is not int or uses_allowed <= 0):
@@ -74,8 +75,8 @@ def request(
     if turn_id:
         existing = conn.execute(
             "SELECT * FROM daily_tool_approvals WHERE turn_id=? AND status='pending'"
-            " AND scope_sha256=? ORDER BY requested_at DESC LIMIT 1",
-            (turn_id, digest),
+            " AND scope_sha256=? AND (expires_at IS NULL OR expires_at>?) ORDER BY requested_at DESC LIMIT 1",
+            (turn_id, digest, _iso(moment)),
         ).fetchone()
         if existing is not None:
             return dict(existing)
@@ -91,6 +92,10 @@ def request(
     )
     row = conn.execute(
         "SELECT * FROM daily_tool_approvals WHERE id=?", (approval_id,)).fetchone()
+    if display is not None:
+        conn.execute("UPDATE daily_tool_approvals SET display_json=? WHERE id=?",
+                     (json.dumps(display, ensure_ascii=False, sort_keys=True), approval_id))
+        row = conn.execute("SELECT * FROM daily_tool_approvals WHERE id=?", (approval_id,)).fetchone()
     return dict(row)
 
 
@@ -107,7 +112,7 @@ def decide(
     if str(row["status"]) != "pending":
         raise Conflict("这条确认已经处理过了")
     expires = _parse(row["expires_at"])
-    if expires is not None and expires < moment:
+    if expires is not None and expires <= moment:
         conn.execute(
             "UPDATE daily_tool_approvals SET status='expired', decided_at=?, decided_by=?"
             " WHERE id=?", (_iso(moment), decided_by, approval_id))
@@ -125,6 +130,7 @@ def decide(
 def find_valid(
     conn, *, persona_id: str, tool_id: str | None, scope: Any,
     now: datetime | None = None,
+    conversation_id: str | None = None, turn_id: str | None = None,
 ) -> dict[str, Any] | None:
     """找一条仍然有效的批准（未过期、还有次数）。找到不代表已消耗。"""
     moment = now or _now()
@@ -142,8 +148,12 @@ def find_valid(
             (persona_id, digest, tool_id),
         ).fetchall()
     for row in rows:
+        if conversation_id is not None and row['conversation_id'] != conversation_id:
+            continue
+        if turn_id is not None and row['turn_id'] != turn_id:
+            continue
         expires = _parse(row["expires_at"])
-        if expires is not None and expires < moment:
+        if expires is not None and expires <= moment:
             continue
         allowed = row["uses_allowed"]
         if allowed is not None and int(row["uses_used"]) >= int(allowed):
@@ -195,7 +205,7 @@ def expire_stale(conn, *, now: datetime | None = None) -> int:
     moment = now or _now()
     cursor = conn.execute(
         "UPDATE daily_tool_approvals SET status='expired', decided_at=?, decided_by='system'"
-        " WHERE status='pending' AND expires_at IS NOT NULL AND expires_at < ?",
+        " WHERE status='pending' AND expires_at IS NOT NULL AND expires_at <= ?",
         (_iso(moment), _iso(moment)),
     )
     return int(cursor.rowcount or 0)

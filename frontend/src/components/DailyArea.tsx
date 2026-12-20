@@ -1,59 +1,35 @@
+import { ActionContext, EditComposer, reference, useMessageMenu } from "./MessageActions";
+import { useMessageActions } from "../ui/useMessageActions";
+import type { TurnOperation } from "../api/chat";
+import { useDailyHistory } from "../ui/useDailyHistory";
+import { distillationFeedback } from "../ui/dailyDistillationFeedback";
+import { useDailyModelSettings } from "../ui/useDailyModelSettings";
+import MessageAssetList from "./MessageAssetList";
+import NewConversationDialog from "./NewConversationDialog";
+import ConversationManageDialog from "./ConversationManageDialog";
+import DailyFeaturePanel from "./DailyFeaturePanel";
 import { useSeenReplies } from "../ui/useSeenReplies";
-import { FormEvent, useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
+import { FormEvent, memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import * as api from "../api";
-import type { DailyConversation, DailyDistillMode, DailyDistillationStatus, DailyEvent, DailyMessage, DailyMessageAsset, DailyModelProfile, DailyPersona, UnattachedEmotionCardReminder } from "../api";
-import ToolPackagesPanel from "./ToolPackagesPanel";
-import DomainsPanel from "./DomainsPanel";
-import MemoryCenter from "./MemoryCenter";
-import MemoryPrompts from "./MemoryPrompts";
-import AlbumPanel from "./AlbumPanel";
+import type { DailyConversation, DailyDistillMode, DailyDistillationStatus, DailyMessage, DailyPersona, UnattachedEmotionCardReminder } from "../api";
 import ChatStreamView from "./ChatStreamView";
+import ToolApprovalPanel from "./ToolApprovalPanel";
 import MarkdownMessage from "./MarkdownMessage";
 import { follow, terminal, throwIfFailed } from "../dailyStreaming";
-import DailyModelSettings, { type ModelDraft, type ModelNotice } from "./DailyModelSettings";
-import { ChatAvatar, ChatIcon, ChatOverlay } from "./ChatChrome";
+import DailyModelSettings from "./DailyModelSettings";
+import { ChatAvatar, ChatIcon } from "./ChatChrome";
 import { ConversationDrawer, ChatFunctionCenter, type DailyPanel } from "./ChatNavigation";
 import ChatSettings from "./ChatSettings";
 import MessageRecall from "./MessageRecall";
+import MessageTools from "./MessageTools";
+import MessagePresentation from "./ChatPresentation";
 import ChatMemoryStatus, { MEMORY_MODE_LABELS } from "./ChatMemoryStatus";
 import { useChatPreferences, readChatDraft, saveChatDraft } from "../ui/chatPreferences";
 import { CHAT_BACKGROUNDS } from "../ui/chatBackgrounds";
 import { useTheme } from "../ui/useTheme";
 import "./DailyChat.css";
 
-type Props = { personaId: string; initialConversationId?: string; initialMessageId?: string; initialPanel?: "models"|"memoryCenter"; initialMemoryKind?: "batch"|"topic"|"material"; initialMemoryId?: string; initialSettings?:"memory"; onBack: () => void; onError: (message: string | null) => void };
-
-const AI_PERSONA_SECTIONS = [
-  ["identity_core", "核心身份"],
-  ["relationship_core", "关系锚点"],
-  ["personality_core", "人格与判断"],
-  ["communication_style", "表达与互动方式"],
-  ["boundaries_and_forbidden", "边界与禁令"],
-  ["relationship_protocol", "关系约定"],
-  ["tool_and_capability_rules", "能力与工具规则"],
-  ["prompt_hygiene_rules", "提示边界"],
-  ["evolution_notes", "补充备注"],
-] as const;
-const USER_PROFILE_SECTIONS = [
-  ["basic_profile", "基础资料"],
-  ["life_context", "生活与作息"],
-  ["preferences_and_relationship", "偏好与关系期待"],
-  ["additional_notes", "补充"],
-] as const;
-
-const PANEL_TITLES: Record<DailyPanel, string> = {
-  memoryCenter: "记忆总览",
-  memoryPrompts: "记忆提示词",
-  worldbook: "世界书",
-  models: "模型配置",
-  tools: "外部工具包",
-  domains: "域",
-  materialPool: "材料与归属",
-  topicDigest: "主题摘要",
-  reflectionReview: "反思整理",
-  cognitionReview: "认知与整理",
-  album: "相册",
-};
+type Props = { personaId: string; initialConversationId?: string; initialMessageId?: string; initialPanel?: "models"|"memoryCenter"; initialMemoryKind?: "batch"|"topic"; initialMemoryId?: string; initialSettings?:"memory"; onBack: () => void; onError: (message: string | null) => void };
 
 /** 刷新后接管"整理仍在进行"的轮询间隔：状态以服务端为准，完成后就地更新提示。 */
 const DISTILL_POLL_INTERVAL_MS = 2000;
@@ -62,11 +38,11 @@ function pendingStorageKey(conversationId: string) {
   return `aevora_daily_pending:${conversationId}`;
 }
 
-function savePendingTurn(conversationId: string, content: string, key: string, assetIds: string[]) {
+function savePendingTurn(conversationId: string, content: string, key: string, assetIds: string[], draftEdited = false, quoteKey = "") {
   try {
     window.sessionStorage.setItem(
       pendingStorageKey(conversationId),
-      JSON.stringify({ content, key, assetIds }),
+      JSON.stringify({ content, key, assetIds, draftEdited, quoteKey }),
     );
   } catch {
     // Memory-only retry still works if browser storage is unavailable.
@@ -85,11 +61,11 @@ function readPendingTurn(conversationId: string) {
   try {
     const raw = window.sessionStorage.getItem(pendingStorageKey(conversationId));
     if (!raw) return null;
-    const value = JSON.parse(raw) as { content?: unknown; key?: unknown; assetIds?: unknown };
+    const value = JSON.parse(raw) as { content?: unknown; key?: unknown; assetIds?: unknown; draftEdited?: unknown; quoteKey?: unknown };
     const assetIds = Array.isArray(value.assetIds)
       ? value.assetIds.filter((item): item is string => typeof item === "string") : [];
     return typeof value.content === "string" && typeof value.key === "string"
-      ? { conversationId, content: value.content, key: value.key, assetIds }
+      ? { conversationId, content: value.content, key: value.key, assetIds, quoteKey:typeof value.quoteKey==="string"?value.quoteKey:"", draftEdited: value.draftEdited === true }
       : null;
   } catch {
     return null;
@@ -97,79 +73,6 @@ function readPendingTurn(conversationId: string) {
 }
 
 // ── 附件（方案 §10：输入区多图预览、文件卡片、移除、失败提示、单独发送）──
-
-/** 历史消息里的附件渲染：图片走缩略图 + 点击放大，文件显示卡片 + 下载。 */
-function MessageAssetList({ personaId, assets }: { personaId: string; assets: DailyMessageAsset[] }) {
-  const [urls, setUrls] = useState<Record<string, string>>({});
-  const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
-  const urlsRef = useRef<string[]>([]);
-
-  useEffect(() => {
-    let current = true;
-    assets.filter((asset) => asset.kind === "image").forEach((asset) => {
-      api.fetchDailyAssetUrl(personaId, asset.asset_id, "thumbnail").then((url) => {
-        if (!current) { URL.revokeObjectURL(url); return; }
-        urlsRef.current.push(url);
-        setUrls((old) => ({ ...old, [asset.asset_id]: url }));
-      }).catch(() => { /* 单张加载失败显示占位 */ });
-    });
-    return () => {
-      current = false;
-      urlsRef.current.forEach((url) => URL.revokeObjectURL(url));
-      urlsRef.current = [];
-    };
-  }, [assets, personaId]);
-
-  const openOriginal = (assetId: string) => {
-    api.fetchDailyAssetUrl(personaId, assetId, "content").then((url) => {
-      setLightboxUrl(url);
-    }).catch(() => { /* 打不开就保持现状 */ });
-  };
-  const closeLightbox = () => {
-    if (lightboxUrl) URL.revokeObjectURL(lightboxUrl);
-    setLightboxUrl(null);
-  };
-
-  if (assets.length === 0) return null;
-  return (
-    <div className="daily-message-assets">
-      {assets.filter((asset) => asset.kind === "image").map((asset) => (
-        <button
-          key={asset.asset_id} type="button" className="daily-message-image"
-          title="查看原图" onClick={() => openOriginal(asset.asset_id)}
-        >
-          {urls[asset.asset_id]
-            ? <img src={urls[asset.asset_id]} alt={asset.original_filename ?? "图片"} loading="lazy" />
-            : <span className="daily-asset-loading">…</span>}
-        </button>
-      ))}
-      {assets.filter((asset) => asset.kind === "file").map((asset) => (
-        <div key={asset.asset_id} className="daily-asset-card">
-          <span className="daily-asset-icon">📄</span>
-          <span className="daily-asset-name">{asset.original_filename ?? asset.asset_id}</span>
-          <small>{asset.size_bytes < 1024 * 1024
-            ? `${(asset.size_bytes / 1024).toFixed(1)} KB`
-            : `${(asset.size_bytes / 1024 / 1024).toFixed(1)} MB`}</small>
-          <button
-            type="button" className="daily-icon-btn small-icon" title="下载"
-            onClick={() => void api.downloadDailyAsset(
-              personaId, asset.asset_id, asset.original_filename ?? asset.asset_id,
-            )}
-          >↓</button>
-        </div>
-      ))}
-      {lightboxUrl && <div
-        className="daily-modal-backdrop" role="dialog" aria-modal="true" aria-label="查看图片"
-        onMouseDown={(event) => { if (event.target === event.currentTarget) closeLightbox(); }}
-      >
-        <div className="daily-album-lightbox">
-          <header><span>原图</span><button className="daily-icon-btn" onClick={closeLightbox}>×</button></header>
-          <img src={lightboxUrl} alt="原图" />
-        </div>
-      </div>}
-    </div>
-  );
-}
 
 /** 输入区一条待发附件：本地上传中或已就绪（含刷新恢复的已上传资源）。 */
 type ComposerAsset = {
@@ -193,29 +96,37 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
   const [preferences] = useChatPreferences();
   const [theme] = useTheme();
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [managedConversation, setManagedConversation] = useState<DailyConversation | null>(null);
   const [functionsOpen, setFunctionsOpen] = useState(false);
   const [settingsPage, setSettingsPage] = useState<"main" | "memory" | null>(null);
-  const [attachmentsOpen, setAttachmentsOpen] = useState(false);
   const [bindings, setBindings] = useState<api.DailyHomeBindings>({ soren: null, astar: null });
   const [personas, setPersonas] = useState<DailyPersona[]>([]);
   const [personaId, setPersonaId] = useState("");
   const [conversations, setConversations] = useState<DailyConversation[]>([]);
   const [conversationId, setConversationId] = useState("");
-  const [messages, setMessages] = useState<DailyMessage[]>([]);
-  const [events, setEvents] = useState<DailyEvent[]>([]);
+  const history = useDailyHistory(conversationId);
+  const { messages, setMessages, refresh: refreshHistory, load: loadHistory } = history;
+  const [contextNotice, setContextNotice] = useState<{ seq: number } | null>(null);
+  const draftEditVersion = useRef(0);
   const [unattachedCardReminders, setUnattachedCardReminders] = useState<UnattachedEmotionCardReminder[]>([]);
   const [unattachedCardReminderCount, setUnattachedCardReminderCount] = useState(0);
   const [cardReminderLoadError, setCardReminderLoadError] = useState(false);
-  const [draft, setDraft] = useState("");
+  const [draftSeed, setDraftSeed] = useState<{ seq: number; conversationId: string; value: string }>(() => ({ seq: 0, conversationId: "", value: "" }));
+  const seedDraft = useCallback((cid: string, value: string) => { setDraftSeed((old) => ({ seq: old.seq + 1, conversationId: cid, value })); }, []);
   const [busy, setBusy] = useState(false);
   const [liveStream, setLiveStream] = useState<api.ChatStreamState | null>(null);
+  const busyRef = useRef(false);
+  busyRef.current = busy;
+  const liveStreamRef = useRef<api.ChatStreamState | null>(null);
+  liveStreamRef.current = liveStream;
+  const [submission, setSubmission] = useState<{ content: string; assetCount: number } | null>(null);
   const [reconnecting, setReconnecting] = useState(false);
   const chatSubscription = useRef<AbortController | null>(null);
   const followBottom = useRef(true);
-  const lastDistillSeq = Math.max(0, ...events.filter((event) => event.type === "daily.distillation.succeeded").map((event) => event.seq));
-  const contextNotice = events.filter((event) => event.type === "daily.context.notice" && event.seq > lastDistillSeq).slice(-1)[0];
   const [distillNotice, setDistillNotice] = useState<string | null>(null);
   const [distillFailure, setDistillFailure] = useState<string | null>(null);
+  const [manualCheckNotice, setManualCheckNotice] = useState<string | null>(null);
+  const [sendDistillFailure, setSendDistillFailure] = useState<string | null>(null);
   const [retainDraft, setRetainDraft] = useState("");
   // 整理模式（按窗口保存）。draft 与已保存值是两件事：改完要点保存才生效，
   // 否则"改一下就跑一次整理"会让人没法安心填数字。
@@ -223,40 +134,59 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
   const [idleMinutesDraft, setIdleMinutesDraft] = useState("");
   const [idleMessagesDraft, setIdleMessagesDraft] = useState("");
   const [savingMode, setSavingMode] = useState(false);
+  const [settingsRefreshFailure, setSettingsRefreshFailure] = useState<string | null>(null);
+  const [settingsRefreshing, setSettingsRefreshing] = useState(false);
   const [distillStatus, setDistillStatus] = useState<DailyDistillationStatus | null>(null);
+  const toolWarnings = distillStatus?.tool_warnings ?? [];
   const [manualBusy, setManualBusy] = useState(false);
+  const [distillRefreshFailure, setDistillRefreshFailure] = useState<string | null>(null);
+  const [distillRefreshing, setDistillRefreshing] = useState(false);
+  const mountedRef = useRef(true);
+  const conversationVisitGen = useRef(0);
+  const modeSaveSeq = useRef(0);
+  const manualScope = useRef({running: false});
+  const distillationReadVersion = useRef(0);
+  const manualRefreshSeq = useRef(0);
+  const manualRefresh = useRef<{
+    id: string; persona: string; scope: {running: boolean}; label: string;
+    reconcile?: {hadInitialStatus: boolean; priorBatchId: string | null; priorBatchStatus: string | null; priorAttemptCount: number; startedAtMs: number};
+  } | null>(null);
   const [newConvOpen, setNewConvOpen] = useState(false);
   const [creatingConversation, setCreatingConversation] = useState(false);
   const [newConvMode, setNewConvMode] = useState<DailyDistillMode>("retain");
+  const [newConvTitle, setNewConvTitle] = useState("");
   const [newConvMinutes, setNewConvMinutes] = useState("20");
   const [newConvMessages, setNewConvMessages] = useState("10");
   const [loading, setLoading] = useState(true);
   const [panel, setPanel] = useState<DailyPanel | null>(null);
-  const [promptKey,setPromptKey] = useState("distill");
+  const { openModels, modelSettings } = useDailyModelSettings(onError, () => setPanel("models"));
+  const [promptKey,setPromptKey] = useState("distill_atomic");
   const memoryCloseGuard = useRef<() => boolean>(() => true);
   const registerMemoryGuard = useCallback((guard: () => boolean) => { memoryCloseGuard.current = guard; }, []);
   const closePanel = () => {
     if (!memoryCloseGuard.current()) return;
     setPanel(null);
   };
-  const [worldbook, setWorldbook] = useState<DailyPersona | null>(null);
-  const [profiles, setProfiles] = useState<DailyModelProfile[]>([]);
-  const [profileDrafts, setProfileDrafts] = useState<Record<string, ModelDraft>>({});
-  const [availableModels, setAvailableModels] = useState<Record<string, string[]>>({});
-  const [fetchingModels, setFetchingModels] = useState("");
-  const [modelNotices, setModelNotices] = useState<Record<string, ModelNotice>>({});
-  const [savingProfile, setSavingProfile] = useState("");
-  const [saving, setSaving] = useState(false);
-  const pendingRef = useRef<{ conversationId: string; content: string; key: string; assetIds: string[] } | null>(null);
+  const pendingRef = useRef<{ conversationId: string; content: string; key: string; assetIds: string[]; draftEdited?: boolean; quoteKey?: string } | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const activeConversationRef = useRef("");
+  const messageRefreshGeneration = useRef(0);
+  const messageScroller = useRef<HTMLDivElement>(null);
+  const scrollAnchor = useRef<{ id: string; top: number } | null>(null);
   // 输入区待发附件；发送前统一上传（后端同内容幂等），发送失败保留重试。
   const [composerAssets, setComposerAssets] = useState<ComposerAsset[]>([]);
   const [uploading, setUploading] = useState(false);
   const composerSeq = useRef(0);
   // 相册「回到来源消息」的目标；消息列表就绪后滚动定位一次。
   const [jumpTarget, setJumpTarget] = useState<string | null>(null);
-  useSeenReplies(conversationId, messages.filter(m=>m.role==="assistant"&&!(liveStream&&!liveStream.stop_reason&&m.id===liveStream.assistant_message_id)).map(m=>m.id), !loading&&!drawerOpen&&!functionsOpen&&!settingsPage&&!panel&&!newConvOpen);
+  const savedLivePresentation = liveStream?.state === "completed" && messages.some(message =>
+    message.id === liveStream.assistant_message_id && message.presentation_attempts?.some(
+      attempt => attempt.attempt_id === liveStream.attempt_id));
+  const savedFailure = liveStream && terminal(liveStream) && messages.some(m =>
+    m.turn_id === liveStream.turn_id && (m.unfinished || m.replacement_failed));
+  const visibleLiveStream = savedLivePresentation || savedFailure ? null : liveStream;
+  const replyVersions = new Map(messages.filter(m=>m.role==="assistant").map(m=>[m.id,m.presentation_attempts?.slice(-1)[0]?.attempt_id ?? m.fingerprint ?? ""]));
+  const seenReplies = useSeenReplies(conversationId, messages.filter(m=>m.role==="assistant"&&!(visibleLiveStream&&!visibleLiveStream.stop_reason&&m.id===visibleLiveStream.assistant_message_id)).map(m=>m.id), !loading&&!drawerOpen&&!managedConversation&&!functionsOpen&&!settingsPage&&!panel&&!newConvOpen,replyVersions);
   const openedNotificationTarget = useRef(false);
   useEffect(()=>{
     if(loading||!personaId||openedNotificationTarget.current)return;
@@ -268,14 +198,23 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
 
   const pendingJump = useRef<{ conversationId: string; messageId: string } | null>(initialConversationId && initialMessageId ? { conversationId: initialConversationId, messageId: initialMessageId } : null);
 
-  const refreshMessages = useCallback(async (id: string) => {
-    const [nextMessages, nextEvents, nextStatus] = await Promise.all([api.listDailyMessages(id), api.listDailyEvents(id), api.getDailyDistillationStatus(id).catch(() => null)]);
-    if (activeConversationRef.current === id) {
-      setMessages(nextMessages);
-      setEvents(nextEvents.events);
-      if (nextStatus) setDistillStatus(nextStatus);
-    }
-  }, []);
+  const refreshMessages = useCallback(async (id: string, options: {status?: boolean; fresh?: boolean} = {}) => {
+    if (activeConversationRef.current !== id) return;
+    const generation = ++messageRefreshGeneration.current;
+    if (options.fresh || options.status !== false) ++distillationReadVersion.current;
+    const statusVersion = distillationReadVersion.current;
+    // Auxiliary state must not hold message rendering or composer availability.
+    void api.getDailyContextNotice(id)
+      .then(notice => {
+        if (activeConversationRef.current !== id || generation !== messageRefreshGeneration.current) return;
+        setContextNotice(notice.notice);
+      }).catch(() => { /* Keep the previous advisory; later refresh can retry. */ });
+    if (options.status !== false) void api.getDailyDistillationStatus(id).then(status => {
+      if (activeConversationRef.current === id && generation === messageRefreshGeneration.current
+          && statusVersion === distillationReadVersion.current) setDistillStatus(status);
+    }).catch(() => { /* Status polling retries independently of capacity notices. */ });
+    await refreshHistory(id);
+  }, [refreshHistory]);
 
   const refreshCardReminders = useCallback(async (id: string) => {
     try {
@@ -288,17 +227,37 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
     }
   }, []);
 
-  const loadPersonas = useCallback(async (preferredId: string) => {
+  const loadPersonas = useCallback(async (preferredId: string, isCurrent: () => boolean) => {
     setLoading(true);
+    const canPrefetchConversations = Boolean(
+      preferredId && preferredId.trim() === preferredId && !/[/\\?#\s]/.test(preferredId) && preferredId !== "." && preferredId !== "..",
+    );
+    const personasPromise = api.listDailyPersonas();
+    const prefetchedChats = canPrefetchConversations
+      ? api.listDailyConversations(preferredId).then(
+          (value) => ({ ok: true as const, value }),
+          (error: unknown) => ({ ok: false as const, error }),
+        )
+      : null;
     try {
-      const list = await api.listDailyPersonas();
+      const list = await personasPromise;
+      if (!isCurrent()) return;
       setPersonas(list);
       const nextId = list.some((p) => p.id === preferredId) ? preferredId : "";
       setPersonaId(nextId);
       if (nextId) {
-        setWorldbook(list.find((p) => p.id === nextId) ?? null);
-        const chats = await api.listDailyConversations(nextId);
+        let chats: DailyConversation[];
+        if (prefetchedChats) {
+          const result = await prefetchedChats;
+          if (!isCurrent()) return;
+          if (!result.ok) throw result.error;
+          chats = result.value;
+        } else {
+          chats = await api.listDailyConversations(nextId);
+          if (!isCurrent()) return;
+        }
         setConversations(chats);
+        onError(null);
         let lastId = "";
         try { lastId = sessionStorage.getItem(`aevora_chat_last:${nextId}`) ?? ""; } catch { /* Optional navigation memory. */ }
         setConversationId((oldId) => chats.some((c) => c.id === oldId) ? oldId : chats.some((c) => c.id === initialConversationId) ? initialConversationId! : chats.find((c) => c.id === lastId)?.id ?? chats[0]?.id ?? "");
@@ -308,13 +267,20 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
         onError("这个人格入口不存在或已不可用，请返回入口列表重新选择。");
       }
     } catch (error) {
+      if (!isCurrent()) return;
       onError(error instanceof Error ? error.message : "加载日常区失败");
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
   }, [onError, initialConversationId]);
 
-  useEffect(() => { void loadPersonas(requestedPersonaId); }, [loadPersonas, requestedPersonaId]);
+  useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
+  useEffect(() => {
+    let active = true;
+    void loadPersonas(requestedPersonaId, () => active);
+    return () => { active = false; };
+  }, [loadPersonas, requestedPersonaId]);
+  useEffect(() => { setManagedConversation(null); }, [personaId]);
   useEffect(() => {
     let current = true;
     api.listDailyHomeBindings().then((value) => { if (current) setBindings(value); }).catch(() => {});
@@ -351,24 +317,52 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
     return () => { current = false; window.clearInterval(timer); };
   }, [personaId]);
   useEffect(() => {
+    if (!conversationId) return;
+    const refreshIfIdle = () => {
+      if (document.hidden || busyRef.current || (liveStreamRef.current && !terminal(liveStreamRef.current)) || activeConversationRef.current !== conversationId) return;
+      void refreshMessages(conversationId).catch(() => {});
+    };
+    const idleWakePoll = window.setInterval(refreshIfIdle, 30 * 1000);
+    document.addEventListener("visibilitychange", refreshIfIdle);
+    return () => { window.clearInterval(idleWakePoll); document.removeEventListener("visibilitychange", refreshIfIdle); };
+  }, [conversationId, refreshMessages]);
+
+  useEffect(() => {
     activeConversationRef.current = conversationId;
+    ++conversationVisitGen.current;
+    ++modeSaveSeq.current;
+    manualScope.current = {running: false};
+    ++distillationReadVersion.current;
+    manualRefresh.current = null;
+    setSavingMode(false); setSettingsRefreshing(false); setSettingsRefreshFailure(null);
+    setManualBusy(false); setDistillRefreshing(false); setManualCheckNotice(null); setSendDistillFailure(null); setDistillRefreshFailure(null);
+    setContextNotice(null);
+    scrollAnchor.current = null;
+    followBottom.current = !pendingJump.current;
+
     // 换会话：清空上一窗口的待发附件（回收本地预览），重置跳转目标。
     setComposerAssets((old) => {
       old.forEach((asset) => { if (asset.previewUrl) URL.revokeObjectURL(asset.previewUrl); });
       return [];
     });
-    setJumpTarget(pendingJump.current?.conversationId === conversationId ? pendingJump.current.messageId : null);
+    const initialJump = pendingJump.current?.conversationId === conversationId ? pendingJump.current.messageId : null;
+    setJumpTarget(initialJump);
     if (conversationId) pendingJump.current = null;
     chatSubscription.current?.abort();
-    setLiveStream(null); setBusy(false); setReconnecting(false);
-    if (!conversationId) { setMessages([]); setEvents([]); pendingRef.current = null; return; }
+    setLiveStream(null); setBusy(false); setReconnecting(false); setSubmission(null);
+    setDistillStatus(null);
+    if (!conversationId) { setMessages([]); setContextNotice(null); pendingRef.current = null; return; }
     const subscription = new AbortController();
     chatSubscription.current = subscription;
-    // Resolve any existing turn before allowing a second submission or draft edits.
+    // Resolve any existing turn before allowing a second submission; drafting stays available.
     setBusy(true);
+    const recoveryDraftVersion = draftEditVersion.current;
     const pending = readPendingTurn(conversationId);
     pendingRef.current = pending;
-    setDraft(pending?.content ?? (preferences.preserveDraft ? readChatDraft(conversationId) : ""));
+    const savedDraft = preferences.preserveDraft ? readChatDraft(conversationId) : "";
+    const recoveredNextDraft = preferences.preserveDraft && !!pending
+      && (pending.draftEdited === true || (!!savedDraft && savedDraft !== pending.content));
+    seedDraft(conversationId, recoveredNextDraft ? savedDraft : savedDraft || pending?.content || "");
     // 刷新恢复：已上传成功的附件按 ID 拉回元数据（本地文件对象无法持久化）。
     if (pending && pending.assetIds.length > 0) {
       Promise.all(pending.assetIds.map(async (assetId) => {
@@ -402,7 +396,19 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
       current?.distill_idle_min_messages != null ? String(current.distill_idle_min_messages) : "",
     );
     setDistillStatus(null);
-    void refreshMessages(conversationId).catch((error) => onError(error.message));
+    // The recovery poll below owns the initial status read; messages need no second copy.
+    const initialMessages = () => refreshMessages(conversationId, {status: false});
+    void (initialJump ? loadHistory("around", initialJump).then(initialMessages) : initialMessages()).catch((error) => onError(error.message));
+    function finishRecoveredPending() {
+      if (!pending) return;
+      clearPendingTurn(conversationId);
+      pendingRef.current = null;
+      if (!recoveredNextDraft && draftEditVersion.current === recoveryDraftVersion) {
+        seedDraft(conversationId, "");
+        saveChatDraft(conversationId, "");
+      }
+      setComposerAssets([]);
+    }
     // Restore by lookup only. A subscription never starts/retries execution.
     void (async () => {
       try {
@@ -411,8 +417,9 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
         if (!initial || subscription.signal.aborted || chatSubscription.current !== subscription) return;
         if (initial.state === "completed") {
           if (initial.stop_reason) setLiveStream(initial);
-          if (pending) { clearPendingTurn(conversationId); pendingRef.current = null; setDraft(""); setComposerAssets([]); }
-          await refreshMessages(conversationId); return;
+          finishRecoveredPending();
+          if (pending) void refreshMessages(conversationId, {fresh: true}).catch(() => {});
+          return;
         }
         setBusy(!terminal(initial)); setLiveStream(initial);
         const result = await follow(initial, subscription.signal, (state, recovering) => {
@@ -421,11 +428,10 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
           }
         });
         if (subscription.signal.aborted || chatSubscription.current !== subscription) return;
-        if (result.state === "completed") {
-          await refreshMessages(conversationId);
-          if (subscription.signal.aborted || chatSubscription.current !== subscription) return;
-          setLiveStream(result.stop_reason ? result : null);
-          if (pending) { clearPendingTurn(conversationId); pendingRef.current = null; setDraft(""); setComposerAssets([]); }
+        if (result.state !== "completed" && result.error?.detail?.finish_reason !== "reasoning_only") void refreshMessages(conversationId, {fresh:true}).catch(()=>{});
+        if (result.state === "completed" || result.error?.detail?.finish_reason === "reasoning_only") {
+          void refreshMessages(conversationId, {fresh: true}).catch(() => {});
+          finishRecoveredPending();
         }
       } catch (error) {
         if (!subscription.signal.aborted && !(error instanceof api.ApiError && error.status === 404)) {
@@ -444,9 +450,10 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
       let interval = 10_000;
       let running = false;
       try {
-        if (document.hidden) return;
+        if (document.hidden || manualScope.current.running) return;
+        const readVersion = distillationReadVersion.current;
         const status = await api.getDailyDistillationStatus(conversationId);
-        if (cancelled || activeConversationRef.current !== conversationId) return;
+        if (cancelled || activeConversationRef.current !== conversationId || readVersion !== distillationReadVersion.current) return;
         setDistillStatus(status);
         const batch = status.latest_batch;
         if (batch?.status === "running" && status.distillation_running !== false) {
@@ -465,7 +472,7 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
           setDistillFailure(`上次整理失败（${batch.error_code ?? "未知原因"}）；原文与进度完整保留，可重试整理`);
           return;
         }
-        setDistillNotice(sawRunning ? "记忆已整理完成，可以继续发送" : null);
+        if (sawRunning) setDistillNotice("记忆已整理完成，可以继续发送");
       } catch { /* 状态查询失败不打扰聊天 */ }
       finally {
         if (!cancelled) pollTimer = window.setTimeout(() => void poll(running), interval);
@@ -477,9 +484,28 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
       if (pollTimer !== undefined) window.clearTimeout(pollTimer);
       subscription.abort();
     };
-  }, [conversationId, onError, refreshMessages, personaId]); // conversations 仅用于取初值，避免输入时被重置
+  }, [conversationId, onError, refreshMessages, loadHistory, personaId]); // conversations 仅用于取初值，避免输入时被重置
+  useLayoutEffect(() => {
+    const anchor = scrollAnchor.current;
+    if (!anchor || history.loading) return;
+    const element = document.getElementById(anchor.id);
+    if (element && messageScroller.current) messageScroller.current.scrollTop += element.getBoundingClientRect().top - anchor.top;
+    scrollAnchor.current = null;
+  }, [messages, history.loading]);
+
+  async function browseHistory(direction: "older" | "newer" | "latest") {
+    const scroller = messageScroller.current;
+    const anchor = scroller && Array.from(scroller.querySelectorAll<HTMLElement>("[id^='msg-']"))
+      .find(element => element.getBoundingClientRect().bottom > scroller.getBoundingClientRect().top);
+    followBottom.current = direction === "latest";
+    if (anchor && direction !== "latest") scrollAnchor.current = { id: anchor.id, top: anchor.getBoundingClientRect().top };
+    try { await loadHistory(direction); }
+    catch (error) { onError(error instanceof Error ? error.message : "历史消息加载失败，请重试"); }
+  }
+
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => {
+    if (document.querySelector('.chat-tool-modal')) { followBottom.current=false; return; }
     if (followBottom.current) bottomRef.current?.scrollIntoView({ behavior: "auto" });
   }, [messages, busy, liveStream?.seq]);
   // 相册跳转：消息列表就绪后把目标消息滚到视口中央（覆盖自动滚底）。
@@ -496,6 +522,7 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
     if (!personaId) return;
     // 新窗口要先选整理方式：默认沿用现有模式，但让人看见这个选择存在。
     setNewConvMode("retain");
+    setNewConvTitle("");
     setNewConvMinutes("20");
     setNewConvMessages("10");
     setNewConvOpen(true);
@@ -506,6 +533,7 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
     setCreatingConversation(true);
     try {
       const conversation = await api.createDailyConversation(personaId, {
+        title: newConvTitle.trim(),
         mode: newConvMode,
         idleMinutes: newConvMode === "idle" ? Number(newConvMinutes) : null,
         idleMinMessages: newConvMode === "idle" ? Number(newConvMessages) : null,
@@ -513,16 +541,49 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
       setConversations((items) => [conversation, ...items]);
       setConversationId(conversation.id);
       setMessages([]);
-      setEvents([]);
-      setDraft("");
+      setContextNotice(null);
+      seedDraft(conversationId, "");
       setNewConvOpen(false);
     } catch (error) { onError(error instanceof Error ? error.message : "创建会话失败"); }
     finally { setCreatingConversation(false); }
   }
 
+  /** 只读刷新当前会话的整理设置与状态，绝不发起 PATCH 写入。 */
+  async function refreshSettingsStatus() {
+    if (!conversationId || settingsRefreshing) return;
+    const targetId = conversationId;
+    const targetPersona = personaId;
+    const visitGen = conversationVisitGen.current;
+    const readVersion = ++distillationReadVersion.current;
+    const isCurrentVisit = () =>
+      mountedRef.current &&
+      activeConversationRef.current === targetId &&
+      conversationVisitGen.current === visitGen;
+    setSettingsRefreshing(true);
+    try {
+      const [statusResult, convsResult] = await Promise.allSettled([
+        api.getDailyDistillationStatus(targetId),
+        targetPersona ? api.listDailyConversations(targetPersona) : Promise.resolve(null),
+      ]);
+      if (!isCurrentVisit() || readVersion !== distillationReadVersion.current) return;
+      if (convsResult.status === "fulfilled" && convsResult.value) {
+        setConversations(convsResult.value);
+      }
+      if (statusResult.status === "fulfilled") {
+        setDistillStatus(statusResult.value);
+        setSettingsRefreshFailure(null);
+        onError(null);
+      } else {
+        setSettingsRefreshFailure("只读刷新整理状态失败；可稍后重试，不会重新保存设置。");
+      }
+    } finally {
+      if (isCurrentVisit()) setSettingsRefreshing(false);
+    }
+  }
+
   /** 保存整理方式与参数。切到空闲模式或改参数，后端会重新起算空闲时间。 */
   async function saveModeSettings() {
-    if (!conversationId) return;
+    if (!conversationId || savingMode) return;
     const minutes = idleMinutesDraft.trim() === "" ? null : Number(idleMinutesDraft);
     const messages = idleMessagesDraft.trim() === "" ? null : Number(idleMessagesDraft);
     if (modeDraft === "idle" && minutes !== null && (!Number.isInteger(minutes) || minutes < 10 || minutes > 50)) {
@@ -531,67 +592,180 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
     if (modeDraft === "idle" && messages !== null && (!Number.isInteger(messages) || messages < 5 || messages > 100)) {
       onError("未整理消息下限必须在 5 到 100 条之间"); return;
     }
-    setSavingMode(true);
-    try {
-      const body: Parameters<typeof api.updateDailyConversationSettings>[1] = {
-        distill_mode: modeDraft,
-      };
-      if (modeDraft === "retain") {
-        const retain = retainDraft.trim() === "" ? null : Number(retainDraft);
-        if (retain !== null && (!Number.isInteger(retain) || retain < 10 || retain > 500)) {
-          onError("保留消息数必须在 10 到 500 之间");
-          setSavingMode(false);
-          return;
-        }
-        body.retain_count = retain;
-      } else if (modeDraft === "idle") {
-        body.distill_idle_minutes = minutes;
-        body.distill_idle_min_messages = messages;
+    const body: Parameters<typeof api.updateDailyConversationSettings>[1] = {
+      distill_mode: modeDraft,
+    };
+    if (modeDraft === "retain") {
+      const retain = retainDraft.trim() === "" ? null : Number(retainDraft);
+      if (retain !== null && (!Number.isInteger(retain) || retain < 10 || retain > 500)) {
+        onError("保留消息数必须在 10 到 500 之间");
+        return;
       }
-      const updated = await api.updateDailyConversationSettings(conversationId, body);
-      setConversations((items) => items.map((item) => (item.id === updated.id ? updated : item)));
-      setDistillStatus(await api.getDailyDistillationStatus(conversationId));
-      setDistillNotice(modeDraft === "idle" ? "已保存；空闲时间从现在重新开始计算" : "整理设置已保存");
-      onError(null);
+      body.retain_count = retain;
+    } else if (modeDraft === "idle") {
+      body.distill_idle_minutes = minutes;
+      body.distill_idle_min_messages = messages;
+    }
+
+    const targetId = conversationId;
+    const visitGen = conversationVisitGen.current;
+    const saveSeq = ++modeSaveSeq.current;
+    const isCurrentVisit = () =>
+      mountedRef.current &&
+      activeConversationRef.current === targetId &&
+      conversationVisitGen.current === visitGen;
+    const isCurrentSave = () => isCurrentVisit() && modeSaveSeq.current === saveSeq;
+
+    setSavingMode(true);
+    setSettingsRefreshFailure(null);
+    let updated: DailyConversation;
+    try {
+      updated = await api.updateDailyConversationSettings(targetId, body);
     } catch (error) {
-      onError(error instanceof Error ? error.message : "保存整理方式失败");
-    } finally { setSavingMode(false); }
+      if (!isCurrentSave()) return;
+      const unknownReceipt = !(error instanceof api.ApiError);
+      if (unknownReceipt) {
+        onError("整理设置保存回执不明，请先只读刷新状态确认是否已生效，不要重复保存");
+        setSettingsRefreshFailure("整理设置保存回执不明；请先只读刷新状态确认，不会重新写入。");
+      } else {
+        onError(error.message || "保存整理方式失败");
+      }
+      setSavingMode(false);
+      return;
+    }
+
+    if (mountedRef.current) {
+      setConversations((items) => items.map((item) => (item.id === updated.id ? updated : item)));
+    }
+    if (!isCurrentSave()) return;
+
+    // 写入已成功：立即按服务端回执确认保存，并清空旧模式统计避免拼接过期倒计时。
+    setDistillStatus(null);
+    setDistillNotice(
+      updated.distill_mode === "idle"
+        ? "已保存；空闲时间从现在重新开始计算"
+        : "整理设置已保存",
+    );
+    setSettingsRefreshFailure(null);
+    onError(null);
+
+    const readVersion = ++distillationReadVersion.current;
+    try {
+      const nextStatus = await api.getDailyDistillationStatus(targetId);
+      if (!isCurrentVisit() || readVersion !== distillationReadVersion.current) return;
+      setDistillStatus(nextStatus);
+      setSettingsRefreshFailure(null);
+    } catch {
+      if (!isCurrentVisit() || readVersion !== distillationReadVersion.current) return;
+      setSettingsRefreshFailure("整理设置已保存，但状态刷新失败；可只读刷新状态，不会重新保存或重置空闲计时。");
+    } finally {
+      if (isCurrentSave()) setSavingMode(false);
+    }
+  }
+
+  /** Receipts and display reads are separate; this function never posts an operation. */
+  async function refreshManualDisplay(target = manualRefresh.current) {
+    if (!target) return;
+    const valid = () => activeConversationRef.current === target.id && manualScope.current === target.scope;
+    if (!valid()) return;
+    const refreshSeq = ++manualRefreshSeq.current;
+    setDistillRefreshing(true);
+    ++messageRefreshGeneration.current;
+    const version = ++distillationReadVersion.current;
+    try {
+      const results = await Promise.allSettled([
+        refreshHistory(target.id), api.getDailyContextNotice(target.id),
+        api.getDailyDistillationStatus(target.id), api.listDailyConversations(target.persona),
+      ]);
+      if (!valid() || version !== distillationReadVersion.current) return;
+      const [, notice, status, conversations] = results;
+      if (notice.status === 'fulfilled') setContextNotice(notice.value.notice);
+      if (status.status === 'fulfilled') {
+        const next = status.value;
+        setDistillStatus(next);
+        if (target.reconcile) {
+          const r = target.reconcile;
+          const b = next.latest_batch;
+          const running = Boolean(next.distillation_running || b?.status === 'running' || b?.status === 'staged');
+          const batchChanged = Boolean(
+            b && (
+              (b.id ?? null) !== r.priorBatchId
+              || (b.attempt_count ?? 0) > r.priorAttemptCount
+              || b.status !== r.priorBatchStatus
+            ),
+          );
+          const batchTs = b ? Date.parse(b.finished_at ?? b.created_at ?? '') : Number.NaN;
+          const batchRecent = Number.isFinite(batchTs) && batchTs >= r.startedAtMs - 5000;
+          const correlated = r.hadInitialStatus ? batchChanged : batchRecent;
+          if (running) {
+            setManualCheckNotice("整理仍在后台进行中，请稍后刷新状态核对，无需重复整理");
+          } else if (correlated && b?.status === 'succeeded') {
+            target.reconcile = undefined;
+            setManualCheckNotice(null);
+            setDistillFailure(null);
+            setDistillNotice(
+              b.remainder_messages && b.remainder_messages > 0
+                ? `本次整理 ${b.message_count} 条，尚余 ${b.remainder_messages} 条未整理`
+                : `本次整理 ${b.message_count} 条，已全部整理`,
+            );
+          } else if (correlated && b?.status === 'failed') {
+            target.reconcile = undefined;
+            setManualCheckNotice(null);
+            setDistillFailure(`上次整理失败（${b.error_code ?? "未知原因"}）；原文与进度完整保留，可重试整理`);
+          } else {
+            setManualCheckNotice("未确认本次整理结果（当前仅看到历史记录），请先只读刷新核对，不自动重试");
+          }
+        } else {
+          setManualCheckNotice(null);
+        }
+      }
+      if (conversations.status === 'fulfilled') setConversations(conversations.value);
+      setDistillRefreshFailure(results.some(result => result.status === 'rejected')
+        ? `${target.label}，显示更新失败；可以只刷新显示，不会再次整理。` : null);
+    } finally {
+      if (valid() && refreshSeq === manualRefreshSeq.current) setDistillRefreshing(false);
+    }
   }
 
   /** 手动整理：只有这个入口能跳过自动门槛，锁与容量校验一个都不少。 */
   async function manualDistill() {
-    if (!conversationId || manualBusy) return;
+    if (!conversationId || manualScope.current.running) return;
+    const scope = manualScope.current, id = conversationId;
+    const valid = () => activeConversationRef.current === id && manualScope.current === scope;
+    const preStatus = distillStatus;
+    const reconcile = {
+      hadInitialStatus: preStatus !== null,
+      priorBatchId: preStatus?.latest_batch?.id ?? null,
+      priorBatchStatus: preStatus?.latest_batch?.status ?? null,
+      priorAttemptCount: preStatus?.latest_batch?.attempt_count ?? 0,
+      startedAtMs: Date.now(),
+    };
+    scope.running = true;
+    ++messageRefreshGeneration.current;
+    ++distillationReadVersion.current;
     setManualBusy(true);
     setDistillFailure(null);
+    setDistillRefreshFailure(null); setManualCheckNotice(null);
     setDistillNotice("正在整理记忆…");
     try {
-      const result = await api.runDailyDistillation(conversationId, "manual");
-      if (result.status === "blocked") {
-        setDistillNotice(`尚有 ${result.remainder_messages ?? 0} 条未整理：${result.stop_reason ?? "单个完整回合无法装入本批"}`);
-      } else if (result.status === "not_needed") {
-        setDistillNotice("暂无未整理消息");
-      } else if (result.status === "succeeded") {
-        setDistillNotice(
-          result.remainder_messages
-            ? `本次整理 ${result.message_count ?? 0} 条，尚余 ${result.remainder_messages} 条未整理（原文仍完整保留）`
-            : `本次整理 ${result.message_count ?? 0} 条，已全部整理`,
-        );
-      } else {
-        setDistillNotice(null);
-      }
-      await refreshMessages(conversationId);
-      setDistillStatus(await api.getDailyDistillationStatus(conversationId));
-      if (personaId) setConversations(await api.listDailyConversations(personaId));
+      const result = await api.runDailyDistillation(id, "manual");
+      if (!valid()) return;
+      const feedback = distillationFeedback(result);
+      setDistillNotice(feedback.notice);
+      manualRefresh.current = {id, persona: personaId, scope, label: feedback.label};
     } catch (error) {
+      if (!valid()) return;
       setDistillNotice(null);
-      setDistillFailure(error instanceof Error ? error.message : "整理记忆失败");
-    } finally { setManualBusy(false); }
+      setManualCheckNotice(error instanceof Error ? error.message : "整理请求未收到明确结果，请先核对状态");
+      manualRefresh.current = {id, persona: personaId, scope, label: '整理结果尚未确认', reconcile};
+    } finally {
+      if (valid()) {
+        await refreshManualDisplay();
+        if (valid()) { scope.running = false; setManualBusy(false); }
+      }
+    }
   }
 
-  async function send(event: FormEvent) {
-    event.preventDefault();
-    await attemptSend(false);
-  }
 
   /** 添加待发附件：本地预览立即显示，上传推迟到发送时（失败可移除/重试）。 */
   function addComposerFiles(files: FileList | null) {
@@ -628,8 +802,10 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
   /** 相册「回到来源消息」：切到对应会话并把该消息滚到视口中央。 */
   async function jumpToMessage(targetConversationId: string, messageId: string) {
     setPanel(null);
+    followBottom.current = false;
     if (targetConversationId === conversationId) {
-      await refreshMessages(targetConversationId).catch(() => { /* 已有列表也可定位 */ });
+      followBottom.current = false;
+      await loadHistory("around", messageId).catch(error => onError(error.message));
     } else {
       pendingJump.current = { conversationId: targetConversationId, messageId };
       setConversationId(targetConversationId); // 切换 effect 会加载消息
@@ -637,12 +813,46 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
     setJumpTarget(messageId);
   }
 
-  async function runStreamTurn(content: string, key: string, skip: boolean, assetIds: string[]) {
+  const actions = useMessageActions({
+    cid: conversationId, busy: busy || uploading, messages, run: runStreamTurn,
+    jump: jumpToMessage, error: onError,
+    refresh: cid => refreshMessages(cid,{fresh:true}),
+    remove: id => {
+      const anchor = messageScroller.current && Array.from(messageScroller.current.querySelectorAll<HTMLElement>("[id^='msg-']"))
+        .find(el => el.id !== "msg-" + id && el.getBoundingClientRect().bottom > messageScroller.current!.getBoundingClientRect().top);
+      if (anchor && !followBottom.current) scrollAnchor.current = {id:anchor.id,top:anchor.getBoundingClientRect().top};
+      const removed = messages.find(m => m.id === id);
+      if (removed?.role==="user" && pendingRef.current?.content===removed.content) {
+        clearPendingTurn(conversationId); pendingRef.current=null;
+      }
+      history.remove(id);
+      if (liveStreamRef.current && terminal(liveStreamRef.current)) setLiveStream(null);
+      void api.listDailyConversations(personaId).then(rows => {
+        if (activeConversationRef.current === conversationId) setConversations(rows);
+      }).catch(()=>{});
+    },
+    begin: () => {
+      onError(null); setBusy(true); setLiveStream(null); setSubmission(null);
+      followBottom.current = true;
+    },
+    end: () => {setBusy(false); setReconnecting(false);},
+    completed: m => {
+      if (pendingRef.current?.content === m.content) {
+        clearPendingTurn(conversationId);
+        pendingRef.current = null;
+      }
+      void api.listDailyConversations(personaId).then(rows => {
+        if (activeConversationRef.current === conversationId) setConversations(rows);
+      }).catch(()=>{});
+    },
+  });
+  async function runStreamTurn(content: string, key: string, skip: boolean, assetIds: string[], operation?: TurnOperation) {
     chatSubscription.current?.abort();
     const subscription = new AbortController(); chatSubscription.current = subscription;
     const conv = conversationId;
     let initial: api.ChatStreamState;
-    try { initial = await api.startDailyTurn(conv, content, key, skip, assetIds); }
+    try { initial = await api.startDailyTurn(conv, content, key, skip, assetIds,
+      !operation && actions.quote ? reference(actions.quote) : undefined, operation); }
     catch (error) {
       if (subscription.signal.aborted || activeConversationRef.current !== conv) throw new DOMException("订阅已结束", "AbortError");
       if (error instanceof api.ApiError || error instanceof api.DistillationRequired) throw error;
@@ -650,21 +860,54 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
     }
     if (activeConversationRef.current !== conv || subscription.signal.aborted) throw new DOMException("订阅已结束", "AbortError");
     setLiveStream(initial);
-    void refreshMessages(conv).catch(() => {});
+    void refreshMessages(conv, {fresh: true}).catch(() => {});
     const result = await follow(initial, subscription.signal, (state, recovering) => {
       if (activeConversationRef.current === conv && chatSubscription.current === subscription) {
         setLiveStream(state); setReconnecting(recovering);
       }
     });
     if (subscription.signal.aborted || activeConversationRef.current !== conv) throw new DOMException("订阅已结束", "AbortError");
+    if (result.state !== "completed") await refreshMessages(conv,{fresh:true}).catch(()=>{});
+    if (!operation && result.error?.detail?.finish_reason === "reasoning_only") return;
+    if (operation && result.state !== "completed") throw new Error("本次生成未完成，原消息已保留。");
     throwIfFailed(result);
   }
 
+  async function followApprovedCommand(initial: api.ChatStreamState) {
+    const conv = initial.conversation_id;
+    if (activeConversationRef.current !== conv) return;
+    chatSubscription.current?.abort();
+    const subscription = new AbortController();
+    chatSubscription.current = subscription;
+    setBusy(true); setLiveStream(initial); setSubmission(null);
+    try {
+      const result = await follow(initial, subscription.signal, (state, recovering) => {
+        if (activeConversationRef.current === conv && chatSubscription.current === subscription) {
+          setLiveStream(state); setReconnecting(recovering);
+        }
+      });
+      if (subscription.signal.aborted || activeConversationRef.current !== conv) return;
+      throwIfFailed(result);
+    } catch (error) {
+      if (!subscription.signal.aborted && activeConversationRef.current === conv)
+        onError(error instanceof Error ? error.message : '命令续答中断，请查看执行记录');
+    } finally {
+      if (activeConversationRef.current === conv && chatSubscription.current === subscription) {
+        setBusy(false); setReconnecting(false);
+        void refreshMessages(conv, {fresh: true}).catch(() => {});
+      }
+    }
+  }
+
+  const lastSubmittedText = useRef("");
   /** 提交一轮聊天。skip=true 表示"本次暂时继续聊天"（跳过蒸馏检查，不改变进度）。 */
-  async function attemptSend(skip: boolean) {
+  async function attemptSend(skip: boolean, rawDraft?: string) {
     if (!conversationId || busy || uploading) return;
-    if (!draft.trim() && composerAssets.length === 0) return;
-    const content = draft.trim();
+    const sourceText = rawDraft !== undefined ? rawDraft : lastSubmittedText.current;
+    if (!sourceText.trim() && composerAssets.length === 0) return;
+    const content = sourceText.trim();
+    const submittedDraftVersion = draftEditVersion.current;
+    lastSubmittedText.current = content;
     onError(null);
 
     // 附件单独发送：文字可空，附件可空，但不能都空（上面已挡）。
@@ -707,15 +950,22 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
     // 附件，文字不变但换了附件时沿用旧键会持续触发 409。
     const sameAssets = pending !== null
       && JSON.stringify(pending.assetIds) === JSON.stringify(assetIds);
+    const quoteKey = actions.quote?.fingerprint ?? "";
     const key = pending && pending.conversationId === conversationId
-      && pending.content === content && sameAssets
+      && pending.content === content && sameAssets && (pending.quoteKey ?? "") === quoteKey
       ? pending.key : api.newIdempotencyKey();
-    pendingRef.current = { conversationId, content, key, assetIds };
-    savePendingTurn(conversationId, content, key, assetIds);
+    pendingRef.current = { conversationId, content, key, assetIds, quoteKey };
+    savePendingTurn(conversationId, content, key, assetIds, false, quoteKey);
+    setSubmission({ content, assetCount: assetIds.length });
     setBusy(true); followBottom.current = true;
-    setDistillFailure(null);
+    if (draftEditVersion.current === submittedDraftVersion) {
+      saveChatDraft(conversationId, ""); seedDraft(conversationId, "");
+    }
+    setSendDistillFailure(null);
     setDistillNotice(null); // 上一次整理留下的"已完成"提示到此为止，避免和新一轮混淆
     try {
+      if (history.hasNewer) await loadHistory("latest");
+      if (activeConversationRef.current !== conversationId) return;
       if (!skip) {
         try {
           await runStreamTurn(content, key, false, assetIds);
@@ -733,12 +983,17 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
             }
           } catch (distillError) {
             setDistillNotice(null);
-            setDistillFailure(distillError instanceof Error ? distillError.message : "整理记忆失败");
+            setSendDistillFailure(distillError instanceof Error ? distillError.message : "整理记忆失败");
             onError(
               (distillError instanceof Error ? distillError.message : "整理记忆失败")
               + "（草稿保留；可重试整理，或选择本次暂时继续聊天）",
             );
-            if (activeConversationRef.current === conversationId) setBusy(false);
+            if (activeConversationRef.current === conversationId) {
+              if (draftEditVersion.current === submittedDraftVersion) {
+                seedDraft(conversationId, content); saveChatDraft(conversationId, content);
+              }
+              setBusy(false);
+            }
             return;
           }
           setDistillNotice(null);
@@ -755,138 +1010,49 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
       } else {
         onError(error instanceof Error ? `${error.message}（草稿保留；重试将复用同一请求标识）` : "发送失败，草稿已保留");
       }
-      if (activeConversationRef.current === conversationId) setBusy(false);
+      if (activeConversationRef.current === conversationId) {
+        if (pendingRef.current?.key === key && draftEditVersion.current === submittedDraftVersion) {
+          seedDraft(conversationId, content); saveChatDraft(conversationId, content);
+        }
+        setSubmission(null);
+        setBusy(false);
+      }
       return;
     }
+    if (activeConversationRef.current === conversationId) actions.setQuote(null);
     if (personaId) void refreshCardReminders(personaId);
 
     clearPendingTurn(conversationId);
-    saveChatDraft(conversationId, "");
     if (pendingRef.current?.key === key) pendingRef.current = null;
-    if (activeConversationRef.current === conversationId) setDraft("");
     // 发送成功：待发附件清空（预览 object URL 一并回收）。
     if (activeConversationRef.current === conversationId) setComposerAssets((old) => {
       old.forEach((asset) => { if (asset.previewUrl) URL.revokeObjectURL(asset.previewUrl); });
       return [];
     });
+    if (activeConversationRef.current === conversationId) {
+      setSubmission(null); setBusy(false); setReconnecting(false);
+    }
     try {
       if (activeConversationRef.current === conversationId) {
-        await refreshMessages(conversationId);
-        setLiveStream((old) => old?.stop_reason ? old : null);
-        const [chats, nextEvents] = await Promise.all([
-          api.listDailyConversations(personaId), api.listDailyEvents(conversationId),
-        ]);
-        if (activeConversationRef.current === conversationId) {
-          setConversations(chats);
-          setEvents(nextEvents.events);
-        }
+        await refreshMessages(conversationId, {fresh: true});
+        const generation = messageRefreshGeneration.current;
+        void api.listDailyConversations(personaId).then(chats => {
+          if (activeConversationRef.current === conversationId
+              && generation === messageRefreshGeneration.current) {
+            setConversations(chats);
+          }
+        }).catch(() => { /* The formal reply is already shown; later refresh can retry metadata. */ });
       }
     } catch (error) {
       onError(error instanceof Error ? `消息已保存，但刷新显示失败：${error.message}` : "消息已保存，但刷新显示失败");
-    } finally { if (activeConversationRef.current === conversationId) setBusy(false); }
+    }
   }
 
-  async function saveWorldbook(event: FormEvent) {
-    event.preventDefault();
-    if (!worldbook) return;
-    setSaving(true);
-    try {
-      const updated = await api.updateDailyPersona(worldbook.id, worldbook);
-      setWorldbook(updated);
-      setPersonas((items) => items.map((item) => item.id === updated.id ? updated : item));
-      setPanel(null);
-    } catch (error) { onError(error instanceof Error ? error.message : "保存世界书失败"); }
-    finally { setSaving(false); }
-  }
 
-  function updateWorldbookSection(group: "ai_persona_sections" | "user_persona_sections", key: string, value: string) {
-    if (!worldbook) return;
-    setWorldbook({ ...worldbook, [group]: { ...worldbook[group], [key]: value } });
-  }
 
-  function updateWorldbookResident(group: "ai_persona_resident" | "user_persona_resident", key: string, resident: boolean) {
-    if (!worldbook) return;
-    setWorldbook({ ...worldbook, [group]: { ...worldbook[group], [key]: resident } });
-  }
-
-  async function openModels() {
-    try {
-      const response = await api.listModelProfiles();
-      setProfiles(response.profiles);
-      setAvailableModels({});
-      setModelNotices({});
-      setProfileDrafts(Object.fromEntries(response.profiles.map((profile) => [profile.role, {
-        provider: profile.provider, account_id: profile.account_id ?? "", model_context_tokens: profile.model_context_tokens ?? "",
-        base_url: profile.base_url, model: profile.model, api_key: "", clear_credential: false,
-        max_input_tokens: profile.max_input_tokens ?? "",
-        hard_input_tokens: profile.hard_input_tokens ?? "",
-      }])));
-      setPanel("models");
-    } catch (error) { onError(error instanceof Error ? error.message : "读取模型配置失败"); }
-  }
-
-  /** 组装模型配置请求体；输入容量留空表示回到服务端缺省值。 */
-  function profilePayload(values: ModelDraft) {
-    const parseCapacity = (raw: string | number, title: string) => {
-      if (String(raw).trim() === "") return null;
-      const value = Number(raw);
-      if (!Number.isSafeInteger(value) || value <= 0) throw new Error(`${title}必须为正整数 tokens`);
-      return value;
-    };
-    return {
-      provider: values.provider || "openai_compatible", base_url: values.provider === "chatgpt_subscription" ? "https://api.openai.com/v1" : values.base_url, model: values.model,
-      ...(values.provider === "chatgpt_subscription" ? { account_id: values.account_id, model_context_tokens: parseCapacity(values.model_context_tokens, "模型上下文窗口") } : {}),
-      api_key: values.api_key, clear_credential: values.clear_credential,
-      max_input_tokens: parseCapacity(values.max_input_tokens, "工作窗口"),
-      hard_input_tokens: parseCapacity(values.hard_input_tokens, "输入硬墙"),
-    };
-  }
-
-  async function saveProfile(role: string) {
-    const values = profileDrafts[role];
-    if (!values) return;
-    setSaving(true);
-    setSavingProfile(role);
-    setModelNotices((old) => { const next = { ...old }; delete next[role]; return next; });
-    try {
-      const updated = await api.saveModelProfile(role, profilePayload(values));
-      setProfiles((items) => items.map((item) => item.role === role ? updated : item));
-      setProfileDrafts((old) => ({ ...old, [role]: { ...old[role], api_key: "", clear_credential: false } }));
-      setModelNotices((old) => ({ ...old, [role]: { kind: "success", message: `模型配置已保存。${updated.provider === "chatgpt_subscription" && updated.window_notice ? updated.window_notice : ""}` } }));
-    } catch (error) {
-      const message = error instanceof Error ? error.message : "保存模型配置失败";
-      setModelNotices((old) => ({ ...old, [role]: { kind: "error", message } }));
-      onError(message);
-    } finally { setSaving(false); setSavingProfile(""); }
-  }
-
-  async function fetchModels(role: string) {
-    const values = profileDrafts[role];
-    if (!values) return;
-    setFetchingModels(role);
-    setModelNotices((old) => { const next = { ...old }; delete next[role]; return next; });
-    try {
-      if (values.provider === "chatgpt_subscription") {
-        if (!values.account_id) throw new Error("请先连接并选择 ChatGPT 账号。");
-        const models = await api.listChatGPTModels(values.account_id);
-        setAvailableModels((old) => ({ ...old, [role]: models.map(item => item.id) }));
-        setModelNotices((old) => ({ ...old, [role]: models.length ? { kind: "success", message: `已读取 ${models.length} 个订阅模型，请选择后保存。` } : { kind: "error", message: "此账号未返回可用的订阅模型。" } }));
-        return;
-      }
-      // 先将连接配置安全保存到服务端；随后由服务端持密钥请求模型列表。
-      const updated = await api.saveModelProfile(role, profilePayload(values));
-      setProfiles((items) => items.map((item) => item.role === role ? updated : item));
-      setProfileDrafts((old) => ({ ...old, [role]: { ...old[role], api_key: "", clear_credential: false } }));
-      const models = await api.listAvailableModels(role);
-      setAvailableModels((old) => ({ ...old, [role]: models }));
-      setModelNotices((old) => ({ ...old, [role]: models.length === 0
-        ? { kind: "error", message: "服务端没有返回可选择的模型。" }
-        : { kind: "success", message: `已读取 ${models.length} 个模型，请选择后保存模型配置。` } }));
-    } catch (error) {
-      setModelNotices((old) => ({ ...old, [role]: { kind: "error", message: error instanceof Error ? error.message : "拉取模型列表失败" } }));
-    } finally { setFetchingModels(""); }
-  }
-
+  // Keep the live fallback until the saved reply contains this exact attempt.
+  // Old paused messages have no timeline and still need their retained draft.
+  // savedLivePresentation and visibleLiveStream are computed above so useSeenReplies stays in sync.
   const selectedPersona = personas.find((item) => item.id === personaId);
   const activeConversation = conversations.find((item) => item.id === conversationId);
   const savedMode = distillStatus?.mode ?? activeConversation?.distill_mode ?? "retain";
@@ -895,7 +1061,6 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
   const name = selectedPersona?.label ?? "日常对话";
   function openFeature(next: DailyPanel) {
     if (next === "models") { void openModels(); return; }
-    if (next === "worldbook" && selectedPersona) setWorldbook(selectedPersona);
     setPanel(next);
   }
   const memoryControls = <div className="chat-memory-controls">
@@ -903,7 +1068,7 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
     <label>整理方式<select aria-label="整理方式" value={modeDraft} disabled={savingMode || manualBusy || busy} onChange={(event) => setModeDraft(event.target.value as DailyDistillMode)}>
       <option value="retain">保留整理</option><option value="idle">空闲整理</option><option value="manual">手动整理</option>
     </select></label>
-    {modeDraft === "retain" && <><p className="chat-setting-note">按工作窗口容量提醒或要求整理，整理后按完整回合保留近期原文；未整理消息积累到 150 条也会要求整理。</p>
+    {modeDraft === "retain" && <><p className="chat-setting-note">按工作窗口容量提醒或要求整理，整理后按完整回合保留近期原文；未整理消息积累到 100 条也会要求整理。</p>
       <label>近期保留消息数<input type="number" min={10} max={500} value={retainDraft} placeholder="默认 40" onChange={(event) => setRetainDraft(event.target.value)} /></label></>}
     {modeDraft === "idle" && <><p className="chat-setting-note">回复与工具结束后开始计算连续空闲时间，消息数量和空闲时长都达标后由后台整理。保存参数会重新起算空闲时间。</p>
       <label>空闲时长（分钟）<input type="number" min={10} max={50} value={idleMinutesDraft} placeholder="默认 20" onChange={(event) => setIdleMinutesDraft(event.target.value)} /></label>
@@ -911,6 +1076,10 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
     {modeDraft === "manual" && <p className="chat-setting-note">由你主动整理；达到输入容量上限后需要先整理再继续。</p>}
     <button className="daily-primary" disabled={savingMode || manualBusy || busy} onClick={() => void saveModeSettings()}>{savingMode ? "保存中…" : "保存整理设置"}</button>
     {distillNotice && <p className="chat-setting-note" role="status">{distillNotice}</p>}
+    {settingsRefreshFailure && <div className="chat-setting-note" role="status">
+      <span>{settingsRefreshFailure}</span>
+      <button type="button" className="daily-secondary" disabled={settingsRefreshing || savingMode} onClick={() => void refreshSettingsStatus()}>{settingsRefreshing ? "刷新中…" : "只读刷新状态"}</button>
+    </div>}
   </div>;
 
   return (
@@ -924,21 +1093,48 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
           <div className="chat-persona"><ChatAvatar card={card} label={name} /><div><strong>{name}</strong>{english && <small lang="en">{english}</small>}</div></div>
           <button className="chat-icon-button" aria-label="关闭会话，返回日常区" onClick={onBack}><ChatIcon name="close" /></button>
         </header>
-        {conversationId && <ChatMemoryStatus key={conversationId} status={distillStatus} mode={savedMode} busy={busy} manualBusy={manualBusy}
+        {conversationId && <ChatMemoryStatus key={`memory:${conversationId}`} status={distillStatus} mode={savedMode} busy={busy} manualBusy={manualBusy}
           onOrganize={() => void manualDistill()} onSettings={() => setSettingsPage("memory")} />}
-        {contextNotice && savedMode !== "retain" && <div className="daily-distill-notice" role="status">上下文已超过工作窗口的 70%，可适时整理；实际输入上限见整理详情。</div>}
+        {contextNotice && savedMode !== "retain" && <div className="daily-distill-notice" role="status">上下文已超过建议工作窗口的 70%，可适时整理；顶栏百分比按总输入上限计算，详情见上方整理条。</div>}
         {distillNotice && <div className="daily-distill-notice" role="status" aria-live="polite">
           ✦ {distillNotice}
         </div>}
-        {distillFailure && <div className="daily-distill-failure" role="alert">
-          <strong>整理记忆失败：{distillFailure}</strong>
-          <small>原文与进度保持不变，草稿已保留。</small>
+        {settingsRefreshFailure && <div className="daily-distill-notice" role="status">
+          {settingsRefreshFailure}
+          <button className="daily-secondary" disabled={settingsRefreshing || savingMode} onClick={() => void refreshSettingsStatus()}>{settingsRefreshing ? "刷新中…" : "只读刷新状态"}</button>
+        </div>}
+        {distillRefreshFailure && <div className="daily-distill-notice" role="status">
+          {distillRefreshFailure}
+          <button className="daily-secondary" disabled={distillRefreshing || manualBusy} onClick={() => void refreshManualDisplay()}>重试刷新显示</button>
+        </div>}
+        {manualCheckNotice && <div className="daily-distill-failure daily-manual-check" role="alert">
+          <strong>手动整理状态待核对：{manualCheckNotice}</strong>
+          <small>原文、已有结果和草稿仍保留；回执不明时先核对状态，不自动重新整理。</small>
           <div className="daily-profile-actions">
-            <button className="daily-secondary" disabled={busy || manualBusy} onClick={() => { if (pendingRef.current?.conversationId === conversationId) void attemptSend(false); else void manualDistill(); }}>重试整理</button>
+            <button className="daily-secondary" disabled={manualBusy || distillRefreshing} onClick={() => void refreshManualDisplay()}>刷新整理状态</button>
+          </div>
+        </div>}
+        {sendDistillFailure && <div className="daily-distill-failure daily-send-distill-failure" role="alert">
+          <strong>发送前整理未完成：{sendDistillFailure}</strong>
+          <small>原文、草稿与已选附件仍保留；可重试整理并继续发送，或选择本次暂时继续聊天。</small>
+          <div className="daily-profile-actions">
+            <button className="daily-secondary" disabled={busy || manualBusy} onClick={() => void attemptSend(false)}>重试整理并发送</button>
             {pendingRef.current?.conversationId === conversationId && <button className="daily-secondary" disabled={busy} onClick={() => void attemptSend(true)}>本次暂时继续聊天</button>}
           </div>
         </div>}
+        {distillFailure && <div className="daily-distill-failure" role="alert">
+          <strong>整理请求未完成：{distillFailure}</strong>
+          <small>原文、已有结果和草稿仍保留；可重试手动整理。</small>
+          <div className="daily-profile-actions">
+            <button className="daily-secondary" disabled={busy || manualBusy || distillRefreshing} onClick={() => void manualDistill()}>重试整理</button>
+          </div>
+        </div>}
 
+        <ToolApprovalPanel key={`approvals:${conversationId}`} conversationId={conversationId} onResume={stream => void followApprovedCommand(stream)} />
+        {toolWarnings.length > 0 && <details className="daily-card-reminder daily-tool-warning">
+          <summary>工具加载 warning · {toolWarnings.length} 项，聊天可继续</summary>
+          <ul>{toolWarnings.map((message, index) => <li key={index}>{message}</li>)}</ul>
+        </details>}
         {unattachedCardReminderCount > 0 && <div className="daily-card-reminder" role="status" aria-live="polite">
           <strong>{unattachedCardReminderCount} 张心语卡已超过 24 小时，尚未挂靠到日常记忆。</strong>
           <span>{unattachedCardReminders.slice(0, 4).map((card) => card.title).join("、")}
@@ -965,200 +1161,416 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
           </section>
         ) : (
           <>
-            <div className="daily-messages" onScroll={(event) => {
+            <div className="daily-messages" ref={messageScroller} style={{ overflowAnchor: "none" }} onScroll={(event) => {
               const element = event.currentTarget;
               followBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 100;
             }}>
-              {messages.filter((message) => !(liveStream && !liveStream.stop_reason && message.id === liveStream.assistant_message_id)).map((message) => (
-                <article
-                  key={message.id} id={`msg-${message.id}`}
-                  className={`daily-message ${message.role}`}
-                >
-                  <div className="daily-avatar">{message.role === "user" ? "我" : <ChatAvatar card={card} label={name} />}</div>
-                  <div className="daily-message-column">
+              {history.hasOlder && <div className="chat-history-control"><button className="daily-secondary" disabled={history.loading} onClick={() => void browseHistory("older")}>{history.loading ? "正在加载…" : "加载更早消息"}</button></div>}
+              <ActionContext.Provider value={actions.context}>
+              <DailyMessageList
+                messages={messages}
+                hiddenMessageId={visibleLiveStream && !visibleLiveStream.stop_reason ? visibleLiveStream.assistant_message_id ?? null : null}
+                liveTurnId={visibleLiveStream?.turn_id ?? null}
+                personaId={personaId}
+                personaLabel={selectedPersona?.label || "助手"}
+                card={card}
+                avatarName={name}
+                processDetail={preferences.processDetail}
+                autoCollapse={preferences.autoCollapse}
+              />
+              </ActionContext.Provider>
+              {busy && submission && (!liveStream || !liveStream.user_message_id || !messages.some((m) => m.id === liveStream.user_message_id)) && (
+                <div className="daily-message user daily-pending-message">
+                  <div className="daily-avatar">我</div>
                   <div className="daily-message-body">
-                    <div className="daily-message-meta">{message.role === "user" ? "你" : selectedPersona?.label || "助手"}<time dateTime={message.created_at} title={new Date(message.created_at).toLocaleString("zh-CN")}>{new Date(message.created_at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}</time></div>
-                    {message.content && (message.role === "assistant"
-                      ? <MarkdownMessage content={message.content} />
-                      : <div className="daily-message-content">{message.content}</div>)}
-                    {message.assets && message.assets.length > 0
-                      && <MessageAssetList personaId={personaId} assets={message.assets} />}
-                    {message.role === "assistant" && message.model_name && <small className="daily-model-stamp">{message.model_name}</small>}
+                    {!liveStream && <small>正在发送…</small>}
+                    <div className="daily-message-content">{submission.content || `${submission.assetCount} 个附件`}</div>
                   </div>
-                  {message.role === "assistant" && <MessageRecall key={`${message.conversation_id}:${message.id}`} conversationId={message.conversation_id} messageId={message.id} />}
-                  {message.role === "assistant" && <span data-seen-reply={message.id} className="chat-seen-marker" aria-hidden="true"/>}
-                  </div>
-                </article>
-              ))}
-              {liveStream && <ChatStreamView state={liveStream} reconnecting={reconnecting} avatar={<ChatAvatar card={card} label={name} />} detail={preferences.processDetail} autoCollapse={preferences.autoCollapse} />}
-              {busy && !liveStream && <div className="daily-message user"><div className="daily-avatar">我</div><div className="daily-message-body"><small>正在提交…</small><div className="daily-message-content">{draft || "附件消息"}</div></div></div>}
-              {busy && !liveStream && <div className="daily-thinking"><span className="daily-avatar"><ChatAvatar card={card} label={name} /></span><span>正在思考…</span></div>}
+                </div>
+              )}
+              {visibleLiveStream && <ChatStreamView state={visibleLiveStream} reconnecting={reconnecting} avatar={<ChatAvatar card={card} label={name} />} detail={preferences.processDetail} autoCollapse={preferences.autoCollapse} />}
+              {busy && !liveStream && submission && <div className="daily-thinking"><span className="daily-avatar"><ChatAvatar card={card} label={name} /></span><span>正在准备回复…</span></div>}
+              {history.hasNewer && <div className="chat-history-control">
+                <button className="daily-secondary" disabled={history.loading} onClick={() => void browseHistory("newer")}>加载后续消息</button>
+                <button className="daily-secondary" disabled={history.loading} onClick={() => void browseHistory("latest")}>回到最新</button>
+              </div>}
               <div ref={bottomRef} />
             </div>
-            <form className="daily-composer" onSubmit={(event) => void send(event)}>
-              {composerAssets.length > 0 && <div className="daily-composer-assets">
-                {composerAssets.map((asset) => (
-                  <div key={asset.localKey} className={`daily-composer-asset ${asset.state}`}>
-                    {asset.kind === "image" && asset.previewUrl
-                      ? <img src={asset.previewUrl} alt={asset.filename} />
-                      : <span className="daily-asset-icon">{asset.kind === "image" ? "🖼" : "📄"}</span>}
-                    <span className="daily-asset-name" title={asset.filename}>{asset.filename}</span>
-                    <small>{asset.state === "ready" ? "已就绪"
-                      : asset.state === "error" ? (asset.errorMessage ?? "上传失败")
-                      : "待上传"}</small>
-                    <button
-                      type="button" className="daily-icon-btn small-icon"
-                      title="移除附件" aria-label={`移除附件 ${asset.filename}`}
-                      disabled={busy || uploading}
-                      onClick={() => removeComposerAsset(asset.localKey)}
-                    >×</button>
-                  </div>
-                ))}
-              </div>}
-              <textarea
-                value={draft} onChange={(event) => { setDraft(event.target.value); if (preferences.preserveDraft) saveChatDraft(conversationId, event.target.value); }}
-                placeholder={composerAssets.length > 0 ? "可补充文字，或直接发送附件…" : "发送消息…"}
-                rows={1} maxLength={20000} disabled={busy} aria-label="消息内容" onKeyDown={(event) => {
-                  if (event.nativeEvent.isComposing || event.key !== "Enter" || matchMedia("(pointer: coarse)").matches) return;
-                  const modified = event.ctrlKey || event.metaKey;
-                  if ((preferences.sendMode === "enter" && !event.shiftKey) || (preferences.sendMode === "modified" && modified)) {
-                    event.preventDefault(); event.currentTarget.form?.requestSubmit();
-                  }
-                }}
-              />
-              <div className="daily-composer-foot">
-                <div className="daily-composer-tools">
-                  <button type="button" className="chat-icon-button chat-attach-toggle" aria-label="添加附件" aria-expanded={attachmentsOpen} onClick={() => setAttachmentsOpen(!attachmentsOpen)}><ChatIcon name="plus" /></button>
-                  <button
-                    type="button" className={`daily-icon-btn chat-attachment-choice ${attachmentsOpen ? "is-open" : ""}`} title="添加图片" aria-label="添加图片"
-                    disabled={busy || uploading} onClick={() => document.getElementById("daily-image-input")?.click()}
-                  ><ChatIcon name="image" /></button>
-                  <button
-                    type="button" className={`daily-icon-btn chat-attachment-choice ${attachmentsOpen ? "is-open" : ""}`} title="添加文件" aria-label="添加文件"
-                    disabled={busy || uploading} onClick={() => document.getElementById("daily-file-input")?.click()}
-                  ><ChatIcon name="file" /></button>
-                  <input
-                    id="daily-image-input" type="file" accept="image/jpeg,image/png,image/gif,image/webp"
-                    multiple hidden disabled={busy || uploading}
-                    onChange={(event) => { addComposerFiles(event.target.files); event.target.value = ""; }}
-                  />
-                  <input
-                    id="daily-file-input" type="file" multiple hidden disabled={busy || uploading}
-                    onChange={(event) => { addComposerFiles(event.target.files); event.target.value = ""; }}
-                  />
-                  <span className="chat-send-hint">{uploading ? "附件上传中…" : preferences.sendMode === "enter" ? "Enter 发送 · Shift + Enter 换行" : "Ctrl / ⌘ + Enter 发送"}</span>
-                </div>
-                {busy && <button type="button" className="daily-secondary" onClick={() => {
-                  const stoppedSubscription = chatSubscription.current;
-                  void api.stopDailyTurn(conversationId).then(() => {
-                    if (activeConversationRef.current !== conversationId || chatSubscription.current !== stoppedSubscription) return;
-                    setDistillNotice("已请求停止，已完成的操作会保留。");
-                    setLiveStream((old) => old && !terminal(old) ? { ...old, state: "stopping" } : old);
-                  })
-                    .catch((error) => {
-                      if (activeConversationRef.current === conversationId && chatSubscription.current === stoppedSubscription)
-                        onError(error instanceof Error ? error.message : "停止失败");
-                    });
-                }}>停止</button>}
-                <button
-                  className="daily-primary chat-send-button" aria-label="发送" title="发送"
-                  disabled={busy || uploading || (!draft.trim() && composerAssets.length === 0)}
-                >
-                  <ChatIcon name="send" />
-                </button>
-              </div>
-            </form>
+            {seenReplies.error&&<p className="chat-read-sync" role="status">回复已读状态尚未同步，会自动重试。<button type="button" onClick={seenReplies.retry}>立即重试</button></p>}
+            {actions.edit && actions.edit.conversation_id === conversationId && <EditComposer
+              key={actions.edit.id} message={actions.edit} busy={busy} cancel={()=>actions.setEdit(null)}
+              stop={()=>void api.stopDailyTurn(conversationId).catch(e=>onError(e.message))}
+              submit={(text, assets, topics)=>void actions.replace(actions.edit!, "edit_resend", text, assets, topics)}/>}
+            <DailyComposer
+              hidden={!!actions.edit}
+              quote={actions.quote}
+              cancelQuote={()=>actions.setQuote(null)}
+              conversationId={conversationId}
+              draftSeed={draftSeed}
+              composerAssets={composerAssets}
+              busy={busy}
+              uploading={uploading}
+              preserveDraft={preferences.preserveDraft}
+              sendMode={preferences.sendMode}
+              onRemoveAsset={removeComposerAsset}
+              onAddFiles={addComposerFiles}
+              onStop={() => {
+                const stoppedSubscription = chatSubscription.current;
+                void api.stopDailyTurn(conversationId).then(() => {
+                  if (activeConversationRef.current !== conversationId || chatSubscription.current !== stoppedSubscription) return;
+                  setDistillNotice("已请求停止，已完成的操作会保留。");
+                  setLiveStream((old) => old && !terminal(old) ? { ...old, state: "stopping" } : old);
+                })
+                  .catch((error) => {
+                    if (activeConversationRef.current === conversationId && chatSubscription.current === stoppedSubscription)
+                      onError(error instanceof Error ? error.message : "停止失败");
+                  });
+              }}
+              onEdit={() => {
+                draftEditVersion.current += 1;
+                const pending = pendingRef.current;
+                if (pending?.conversationId === conversationId && !pending.draftEdited) {
+                  pending.draftEdited = true;
+                  savePendingTurn(conversationId, pending.content, pending.key, pending.assetIds, true, pending.quoteKey);
+                }
+              }}
+              onSubmit={(rawDraft) => void attemptSend(false, rawDraft)}
+            />
           </>
         )}
       </main>
 
       {drawerOpen && <ConversationDrawer name={name} english={english} card={card} conversations={conversations} activeId={conversationId} loading={loading}
         onClose={() => setDrawerOpen(false)} onSelect={(id) => { setConversationId(id); setDrawerOpen(false); }}
+        onManage={conversation => { setDrawerOpen(false); setManagedConversation(conversation); }}
         onCreate={() => { setDrawerOpen(false); newConversation(); }}
         onFunctions={() => { setDrawerOpen(false); setFunctionsOpen(true); }} onSettings={() => { setDrawerOpen(false); setSettingsPage("main"); }} />}
       {functionsOpen && <ChatFunctionCenter onClose={() => setFunctionsOpen(false)} onOpen={openFeature} />}
       {settingsPage && <ChatSettings key={settingsPage} initialPage={settingsPage} onClose={() => setSettingsPage(null)}
         onModels={() => void openModels()} onTools={() => setPanel("tools")}
         conversationName={activeConversation?.title || (conversationId ? "新会话" : "")} modeName={MEMORY_MODE_LABELS[savedMode]} memoryControls={memoryControls} />}
-      {newConvOpen && <ChatOverlay title="新建会话" onClose={() => setNewConvOpen(false)}>
-        <div className="daily-modal daily-mode-modal">
-          <h3>这个窗口怎么整理记忆？</h3>
-          <ul>
-            <li><strong>保留整理</strong>：按容量或消息积累提醒、要求整理，整理后按消息条数保留近期完整回合。</li>
-            <li><strong>空闲整理</strong>：安静够久且攒够条数，后台自动整理；不保留尾部原文。</li>
-            <li><strong>手动整理</strong>：只在你点「整理当前记忆」时整理。</li>
-          </ul>
-          <div className="daily-modal-options">
-            {(["retain", "idle", "manual"] as DailyDistillMode[]).map((mode) => (
-              <label key={mode} className={`daily-modal-option ${newConvMode === mode ? "active" : ""}`}>
-                <input
-                  type="radio" name="new-conv-mode" value={mode}
-                  checked={newConvMode === mode}
-                  onChange={() => setNewConvMode(mode)}
-                />
-                <span>{MEMORY_MODE_LABELS[mode]}</span>
-              </label>
-            ))}
-          </div>
-          {newConvMode === "idle" && <div className="daily-modal-params">
-            <label className="daily-mode-setting">
-              空闲
-              <input
-                type="number" min={10} max={50} value={newConvMinutes}
-                onChange={(event) => setNewConvMinutes(event.target.value)}
-              />
-              分钟
-            </label>
-            <label className="daily-mode-setting">
-              至少
-              <input
-                type="number" min={5} max={100} value={newConvMessages}
-                onChange={(event) => setNewConvMessages(event.target.value)}
-              />
-              条未整理
-            </label>
-          </div>}
-          <p className="daily-modal-hint">随时可以在这个窗口里改；已有窗口继续用原来的设置。</p>
-          <div className="daily-modal-actions">
-            <button className="daily-secondary" onClick={() => setNewConvOpen(false)}>取消</button>
-            <button className="daily-primary" disabled={creatingConversation} onClick={() => void confirmNewConversation()}>{creatingConversation ? "创建中…" : "创建"}</button>
-          </div>
-        </div>
-      </ChatOverlay>}
+      {managedConversation?.persona_id === personaId && <ConversationManageDialog key={managedConversation.id} conversation={managedConversation}
+        deletionBlocked={managedConversation.id === conversationId && (busy || manualBusy)}
+        onClose={() => { setManagedConversation(null); setDrawerOpen(true); }}
+        onRenamed={updated => { setConversations(items => items.map(item => item.id === updated.id ? updated : item)); setManagedConversation(null); setDrawerOpen(true); }}
+        onArchived={id => {
+          setConversations(items => items.filter(item => item.id !== id));
+          if (activeConversationRef.current === id) {
+            chatSubscription.current?.abort();
+            activeConversationRef.current = "";
+            messageRefreshGeneration.current++;
+            setMessages([]); setContextNotice(null); seedDraft(conversationId, "");
+            setConversationId(conversations.find(item => item.id !== id)?.id ?? "");
+          }
+          setManagedConversation(null); setDrawerOpen(true);
+        }} />}
+      {newConvOpen && <NewConversationDialog title={newConvTitle} onTitleChange={setNewConvTitle} mode={newConvMode} minutes={newConvMinutes} messages={newConvMessages}
+        creating={creatingConversation} onModeChange={setNewConvMode} onMinutesChange={setNewConvMinutes}
+        onMessagesChange={setNewConvMessages} onCreate={confirmNewConversation} onClose={() => setNewConvOpen(false)} />}
 
-      {panel === "models" && <DailyModelSettings profiles={profiles} drafts={profileDrafts}
-        availableModels={availableModels} notices={modelNotices} fetchingRole={fetchingModels} savingRole={savingProfile}
-        onChange={(role, patch) => {
-          setProfileDrafts((old) => ({ ...old, [role]: { ...old[role], ...patch } }));
-          if (patch.provider !== undefined || patch.account_id !== undefined) setAvailableModels((old) => ({ ...old, [role]: [] }));
-          setModelNotices((old) => { const next = { ...old }; delete next[role]; return next; });
-        }} onFetch={(role) => void fetchModels(role)} onSave={(role) => void saveProfile(role)} onClose={() => setPanel(null)} />}
-      {panel && panel !== "models" && <ChatOverlay title={PANEL_TITLES[panel]} onClose={closePanel}>
-        <section className="daily-modal">
-          <header><h2>{PANEL_TITLES[panel]}</h2><button className="daily-icon-btn" onClick={closePanel}>×</button></header>
-          {panel === "worldbook" && worldbook && <form onSubmit={(event) => void saveWorldbook(event)} className="daily-form daily-worldbook-form">
-            <label>人格名称<input value={worldbook.label} maxLength={120} onChange={(e) => setWorldbook({ ...worldbook, label: e.target.value })} /></label>
-            <p className="daily-muted">常驻分节每轮都会注入；关闭常驻后不会自动触发或召回，只有聊天模型主动查询时才会读取。</p>
-            <h3>人格设定</h3>
-            {AI_PERSONA_SECTIONS.map(([key, title]) => <div key={key} className="daily-worldbook-entry"><label>{title}<textarea value={worldbook.ai_persona_sections[key] ?? ""} maxLength={5000} rows={3} onChange={(e) => updateWorldbookSection("ai_persona_sections", key, e.target.value)} /></label><label className="daily-check"><input type="checkbox" checked={worldbook.ai_persona_resident[key] ?? true} onChange={(e) => updateWorldbookResident("ai_persona_resident", key, e.target.checked)} />常驻上下文</label></div>)}
-            <h3>用户资料</h3>
-            {USER_PROFILE_SECTIONS.map(([key, title]) => <div key={key} className="daily-worldbook-entry"><label>{title}<textarea value={worldbook.user_persona_sections[key] ?? ""} maxLength={5000} rows={3} onChange={(e) => updateWorldbookSection("user_persona_sections", key, e.target.value)} /></label><label className="daily-check"><input type="checkbox" checked={worldbook.user_persona_resident[key] ?? true} onChange={(e) => updateWorldbookResident("user_persona_resident", key, e.target.checked)} />常驻上下文</label></div>)}
-            <label className="daily-check"><input type="checkbox" checked={worldbook.prompt_enabled} onChange={(e) => setWorldbook({ ...worldbook, prompt_enabled: e.target.checked })} />启用系统提示</label>
-            <label>系统提示词<textarea value={worldbook.system_prompt} maxLength={12000} rows={5} disabled={!worldbook.prompt_enabled} onChange={(e) => setWorldbook({ ...worldbook, system_prompt: e.target.value })} /></label>
-            <button className="daily-primary" disabled={saving}>{saving ? "保存中…" : "保存世界书"}</button>
-          </form>}
-          {["memoryCenter","materialPool","topicDigest","reflectionReview","cognitionReview"].includes(panel) && personaId && <MemoryCenter key={`${personaId}:${panel}`} personaId={personaId} conversationId={conversationId} onError={onError} onCloseGuard={registerMemoryGuard} onOpenPrompts={(key)=>{if(memoryCloseGuard.current()){setPromptKey(key);setPanel("memoryPrompts");}}}
-            initialSelection={initialPanel==="memoryCenter"&&initialMemoryKind&&initialMemoryId?{kind:initialMemoryKind,id:initialMemoryId,title:"通知关联记录"}:undefined}
-            initialKind={panel === "memoryCenter"&&initialMemoryKind?initialMemoryKind:panel === "materialPool" ? "material" : panel === "topicDigest" ? "topic" : panel === "reflectionReview" ? "card" : panel === "cognitionReview" ? "cognition" : "batch"} />}
-          {panel === "memoryPrompts" && <MemoryPrompts initialKey={promptKey} onCloseGuard={registerMemoryGuard}/>}
-          {panel === "domains" && personaId && <DomainsPanel personaId={personaId} onError={onError} />}
-          {panel === "album" && personaId && <AlbumPanel
-            key={personaId} personaId={personaId}
-            conversations={conversations} onError={onError} onJumpToMessage={jumpToMessage}
-          />}
-          {panel === "tools" && personaId && <ToolPackagesPanel key={personaId} personaId={personaId} onError={onError} />}
-        </section>
-      </ChatOverlay>}
+      {panel === "models" && <DailyModelSettings {...modelSettings} onClose={() => setPanel(null)} />}
+      {panel && panel !== "models" && <DailyFeaturePanel panel={panel} personaId={personaId} conversationId={conversationId}
+        conversations={conversations} promptKey={promptKey} onError={onError} closePanel={closePanel}
+        registerMemoryGuard={registerMemoryGuard} jumpToMessage={jumpToMessage}
+        onModels={() => { if (memoryCloseGuard.current()) void openModels(); }}
+        onCoreUpdated={(updated) => setPersonas((items) => items.map((item) => (item.id === updated.id ? updated : item)))}
+        onOpenPrompts={(key) => { if (memoryCloseGuard.current()) { setPromptKey(key); setPanel("memoryPrompts"); } }}
+        initialSelection={initialPanel === "memoryCenter" && initialMemoryKind && initialMemoryId ? { kind: initialMemoryKind, id: initialMemoryId, title: "通知关联记录" } : undefined}
+        initialKind={panel === "memoryCenter" && initialMemoryKind ? initialMemoryKind : panel === "topicDigest" ? "topic" : panel === "reflectionReview" ? "card" : panel === "cognitionReview" ? "cognition" : "batch"} />}
     </div>
+  );
+}
+
+
+const timeFormatCache = new Map<string, { full: string; short: string }>();
+function formatMessageTimes(iso: string): { full: string; short: string } {
+  const cached = timeFormatCache.get(iso);
+  if (cached) return cached;
+  const date = new Date(iso);
+  const value = {
+    full: date.toLocaleString("zh-CN"),
+    short: date.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" }),
+  };
+  if (timeFormatCache.size >= 500) timeFormatCache.clear();
+  timeFormatCache.set(iso, value);
+  return value;
+}
+
+const DailyMessageRow = memo(function DailyMessageRow({
+  message, liveTurnId, personaId, personaLabel, card, avatarName, processDetail, autoCollapse,
+}: {
+  message: DailyMessage;
+  liveTurnId: string | null | undefined;
+  personaId: string;
+  personaLabel: string;
+  card: api.DailyHomeCard | null | undefined;
+  avatarName: string;
+  processDetail: "compact" | "detailed";
+  autoCollapse: boolean;
+}) {
+  const menu = useMessageMenu(message);
+  if (message.source_kind === "cognition_introspect") {
+    const firstLine = (message.content || "").split("\n")[0] || "夜间认知内省";
+    const timeLabel = new Date(message.created_at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
+    return (
+      <details className="daily-wake-notice daily-introspect-notice" data-message-id={message.id}>
+        <summary>
+          <span>{firstLine}</span>
+          <time>{timeLabel}</time>
+        </summary>
+        <pre className="daily-introspect-body">{message.content}</pre>
+      </details>
+    );
+  }
+  if (message.source_kind === "autonomous_wake" || message.role === "system") {
+    return (
+      <div className="daily-wake-notice" data-message-id={message.id} role="status">
+        <span>{message.content}</span>
+        <time>{new Date(message.created_at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}</time>
+      </div>
+    );
+  }
+  const times = formatMessageTimes(message.created_at);
+  return (
+    <>
+    <article id={`msg-${message.id}`} className={`daily-message ${message.role}`}>
+      <div className="daily-avatar">{message.role === "user" ? "我" : <ChatAvatar card={card ?? undefined} label={avatarName} />}</div>
+      <div className="daily-message-column">
+        <div className="daily-message-body" {...menu.gesture}>
+          <div className="daily-message-meta">
+            {message.role === "user" ? "你" : personaLabel}
+            <time dateTime={message.created_at} title={times.full}>{times.short}</time>
+            {menu.controls}
+          </div>
+          {menu.quoted}
+          {message.role === "assistant" && message.presentation_attempts?.length ? (
+            <MessagePresentation
+              key={`${message.conversation_id}:${message.id}:${message.fingerprint}`}
+              conversation={message.conversation_id}
+              turn={message.turn_id}
+              attempts={message.presentation_attempts}
+              detail={processDetail}
+              autoCollapse={autoCollapse}
+            />
+          ) : message.content && (
+            message.role === "assistant"
+              ? <MarkdownMessage content={message.content} />
+              : <div className="daily-message-content">{message.content}</div>
+          )}
+          {message.assets && message.assets.length > 0 && <MessageAssetList personaId={personaId} assets={message.assets} />}
+          {message.role === "assistant" && message.model_name && <small className="daily-model-stamp">{message.model_name}</small>}
+        </div>
+        {message.role === "assistant" && <MessageRecall key={`${message.conversation_id}:${message.id}:${message.fingerprint}`} conversationId={message.conversation_id} messageId={message.id} />}
+        {message.replacement_failed && <p className="unfinished-note">本次替换未完成，已保留原回答。</p>}
+        {message.role === "assistant" && !message.presentation_attempts?.length && (message.tool_call_count ?? 0) > 0 && (
+          <MessageTools key={`tools:${message.id}`} conversationId={message.conversation_id} messageId={message.id} count={message.tool_call_count!} />
+        )}
+        {message.role === "assistant" && <span data-seen-reply={message.id} className="chat-seen-marker" aria-hidden="true" />}
+      </div>
+    </article>
+    {message.role === "user" && (message.unfinished || !!message.presentation_attempts?.length)
+      && liveTurnId !== message.turn_id && <article className="daily-message assistant chat-unfinished">
+        <div className="daily-avatar"><ChatAvatar card={card ?? undefined} label={avatarName}/></div>
+        <div className="daily-message-column"><div className="daily-message-body">
+          <div className="daily-message-meta">{personaLabel}</div>
+          {!!message.presentation_attempts?.length && <MessagePresentation
+            key={message.presentation_attempts[0].attempt_id} conversation={message.conversation_id}
+            turn={message.turn_id} attempts={message.presentation_attempts} detail={processDetail} autoCollapse={autoCollapse}/>}
+          <p className="unfinished-note" role="alert">{message.unfinished === "reasoning_only" ? "这次没有生成回复正文。"
+            : message.unfinished === "server_interrupted" ? "服务重启中断了本次回复，已保留过程。"
+            : message.unfinished === "interrupted" ? "回复已中断。"
+            : message.unfinished === "model_provider_failed" ? "模型未能完成回复。" : "本轮未完成。"}</p>
+          {menu.retry}
+        </div></div>
+      </article>}
+    </>
+  );
+});
+
+const DailyMessageList = memo(function DailyMessageList({
+  messages, hiddenMessageId, liveTurnId, personaId, personaLabel, card, avatarName, processDetail, autoCollapse,
+}: {
+  messages: DailyMessage[];
+  hiddenMessageId: string | null;
+  liveTurnId: string | null | undefined;
+  personaId: string;
+  personaLabel: string;
+  card: api.DailyHomeCard | null | undefined;
+  avatarName: string;
+  processDetail: "compact" | "detailed";
+  autoCollapse: boolean;
+}) {
+  return (
+    <>
+      {messages
+        .filter((message) => message.id !== hiddenMessageId)
+        .map((message) => (
+          <DailyMessageRow
+            key={message.id}
+            message={message}
+            liveTurnId={message.role === "user" ? liveTurnId : null}
+            personaId={personaId}
+            personaLabel={personaLabel}
+            card={card}
+            avatarName={avatarName}
+            processDetail={processDetail}
+            autoCollapse={autoCollapse}
+          />
+        ))}
+    </>
+  );
+});
+
+function DailyComposer({
+  conversationId, draftSeed, composerAssets, busy, uploading, preserveDraft, sendMode,
+  onRemoveAsset, onAddFiles, onStop, onSubmit, onEdit, hidden, quote, cancelQuote,
+}: {
+  hidden: boolean;
+  quote: DailyMessage | null;
+  cancelQuote: () => void;
+  conversationId: string;
+  draftSeed: { seq: number; conversationId: string; value: string };
+  composerAssets: ComposerAsset[];
+  busy: boolean;
+  uploading: boolean;
+  preserveDraft: boolean;
+  sendMode: "enter" | "modified";
+  onRemoveAsset: (localKey: string) => void;
+  onAddFiles: (files: FileList | null) => void;
+  onStop: () => void;
+  onSubmit: (rawDraft: string) => void;
+  onEdit: () => void;
+}) {
+  const [draft, setDraft] = useState("");
+  const [attachmentsOpen, setAttachmentsOpen] = useState(false);
+  const debounceTimer = useRef<number | undefined>(undefined);
+  const pendingSave = useRef<{ cid: string; text: string } | null>(null);
+
+  const cancelPendingSave = useCallback(() => {
+    if (debounceTimer.current !== undefined) {
+      window.clearTimeout(debounceTimer.current);
+      debounceTimer.current = undefined;
+    }
+    pendingSave.current = null;
+  }, []);
+
+  const flushPendingSave = useCallback(() => {
+    if (debounceTimer.current !== undefined) {
+      window.clearTimeout(debounceTimer.current);
+      debounceTimer.current = undefined;
+    }
+    if (pendingSave.current && preserveDraft) {
+      saveChatDraft(pendingSave.current.cid, pendingSave.current.text);
+    }
+    pendingSave.current = null;
+  }, [preserveDraft]);
+
+  useEffect(() => {
+    if (pendingSave.current && pendingSave.current.cid !== conversationId) {
+      flushPendingSave();
+    }
+    if (draftSeed.conversationId === conversationId) {
+      cancelPendingSave();
+      setDraft(draftSeed.value);
+    }
+  }, [conversationId, draftSeed, cancelPendingSave, flushPendingSave]);
+
+  useEffect(() => {
+    const handlePageHide = () => flushPendingSave();
+    window.addEventListener("pagehide", handlePageHide);
+    return () => {
+      window.removeEventListener("pagehide", handlePageHide);
+      flushPendingSave();
+    };
+  }, [flushPendingSave]);
+
+  function handleDraftChange(next: string) {
+    onEdit();
+    setDraft(next);
+    if (!preserveDraft) return;
+    pendingSave.current = { cid: conversationId, text: next };
+    if (debounceTimer.current !== undefined) window.clearTimeout(debounceTimer.current);
+    debounceTimer.current = window.setTimeout(() => {
+      debounceTimer.current = undefined;
+      if (pendingSave.current) {
+        saveChatDraft(pendingSave.current.cid, pendingSave.current.text);
+        pendingSave.current = null;
+      }
+    }, 300);
+  }
+
+  function handleFormSubmit(event: FormEvent) {
+    event.preventDefault();
+    if (busy || uploading) return;
+    cancelPendingSave();
+    onSubmit(draft);
+  }
+
+  return (
+    <form className="daily-composer" hidden={hidden} onSubmit={handleFormSubmit}>
+      {quote && quote.conversation_id === conversationId && <div className="message-draft-bar">
+        <span>引用{quote.role==="user"?"你":"人格"}　{Array.from(quote.content).slice(0,80).join("") || "［附件］"}</span>
+        <button type="button" disabled={busy} onClick={cancelQuote}>取消引用</button>
+      </div>}
+      {composerAssets.length > 0 && <div className="daily-composer-assets">
+        {composerAssets.map((asset) => (
+          <div key={asset.localKey} className={`daily-composer-asset ${asset.state}`}>
+            {asset.kind === "image" && asset.previewUrl
+              ? <img src={asset.previewUrl} alt={asset.filename} />
+              : <span className="daily-asset-icon">{asset.kind === "image" ? "🖼" : "📄"}</span>}
+            <span className="daily-asset-name" title={asset.filename}>{asset.filename}</span>
+            <small>{asset.state === "ready" ? "已就绪"
+              : asset.state === "error" ? (asset.errorMessage ?? "上传失败")
+              : "待上传"}</small>
+            <button
+              type="button" className="daily-icon-btn small-icon"
+              title="移除附件" aria-label={`移除附件 ${asset.filename}`}
+              disabled={busy || uploading}
+              onClick={() => onRemoveAsset(asset.localKey)}
+            >×</button>
+          </div>
+        ))}
+      </div>}
+      <textarea
+        value={draft} onChange={(event) => handleDraftChange(event.target.value)}
+        placeholder={composerAssets.length > 0 ? "可补充文字，或直接发送附件…" : "发送消息…"}
+        rows={1} maxLength={20000} aria-label="消息内容" onKeyDown={(event) => {
+          if (event.nativeEvent.isComposing || event.key !== "Enter" || matchMedia("(pointer: coarse)").matches) return;
+          const modified = event.ctrlKey || event.metaKey;
+          if ((sendMode === "enter" && !event.shiftKey) || (sendMode === "modified" && modified)) {
+            event.preventDefault(); event.currentTarget.form?.requestSubmit();
+          }
+        }}
+      />
+      <div className="daily-composer-foot">
+        <div className="daily-composer-tools">
+          <button type="button" className="chat-icon-button chat-attach-toggle" aria-label="添加附件" aria-expanded={attachmentsOpen} onClick={() => setAttachmentsOpen(!attachmentsOpen)}><ChatIcon name="plus" /></button>
+          <button
+            type="button" className={`daily-icon-btn chat-attachment-choice ${attachmentsOpen ? "is-open" : ""}`} title="添加图片" aria-label="添加图片"
+            disabled={busy || uploading} onClick={() => document.getElementById("daily-image-input")?.click()}
+          ><ChatIcon name="image" /></button>
+          <button
+            type="button" className={`daily-icon-btn chat-attachment-choice ${attachmentsOpen ? "is-open" : ""}`} title="添加文件" aria-label="添加文件"
+            disabled={busy || uploading} onClick={() => document.getElementById("daily-file-input")?.click()}
+          ><ChatIcon name="file" /></button>
+          <input
+            id="daily-image-input" type="file" accept="image/jpeg,image/png,image/gif,image/webp"
+            multiple hidden disabled={busy || uploading}
+            onChange={(event) => { onAddFiles(event.target.files); event.target.value = ""; }}
+          />
+          <input
+            id="daily-file-input" type="file" multiple hidden disabled={busy || uploading}
+            onChange={(event) => { onAddFiles(event.target.files); event.target.value = ""; }}
+          />
+          <span className="chat-send-hint">{uploading ? "附件上传中…" : sendMode === "enter" ? "Enter 发送 · Shift + Enter 换行" : "Ctrl / ⌘ + Enter 发送"}</span>
+        </div>
+        {busy ? <button type="button" className="daily-secondary chat-stop-button" onClick={onStop} aria-label="停止" title="停止回复">停止</button> : <button
+          className="daily-primary chat-send-button" aria-label="发送" title="发送"
+          disabled={busy || uploading || (!draft.trim() && composerAssets.length === 0)}
+        >
+          <ChatIcon name="send" />
+        </button>}
+      </div>
+    </form>
   );
 }

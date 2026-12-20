@@ -14,9 +14,17 @@ import json
 import sqlite3
 from dataclasses import replace
 
+import pytest
+from cleanup_fixtures import without_legacy_tables
+
+@pytest.fixture(autouse=True)
+def current_schema(client, settings):
+    without_legacy_tables(settings)
+
+
+from app.services import daily_model_io
 from app.db import connect, tx
-from app.services import daily as daily_svc
-from app.services import daily_memories
+from recall_fixtures import make_digest, revise_digest
 from app.services import daily_recall_context as drc
 from app.services import daily_recall_index as dri
 from app.services import daily_recall_rank as drk
@@ -51,7 +59,7 @@ def _seed_one_turn(client, settings, monkeypatch, *, key="seed-turn-0001"):
     def fake(profile, messages, tools=None):
         return {"content": "收到。", "tool_calls": []}
 
-    monkeypatch.setattr(daily_svc, "_request_model", fake)
+    monkeypatch.setattr(daily_model_io, "_request_model", fake)
     for role in ("assistant_primary", "memory_processing"):
         _configure(client, role)
     persona = _persona(client)
@@ -74,20 +82,13 @@ def _seed_one_turn(client, settings, monkeypatch, *, key="seed-turn-0001"):
 T1_BODY = "# 搬家第一批\n\n签约文华苑，定金交了三成。\n\n物业说下月一号可以收房。"
 
 
-def _create_batch_t1(settings, persona_id, user_id, asst_id, *,
+def _create_recall_digest(settings, persona_id, user_id, asst_id, *,
                      key="t1-key-00000001", body=T1_BODY):
-    return daily_memories.create_memory(
-        settings, persona_id, "搬家执行与待办", body,
-        [{"kind": "user", "id": user_id}, {"kind": "assistant", "id": asst_id}],
-        key, memory_kind="batch",
-    )
+    return make_digest(settings, persona_id, "搬家执行与待办", body)
 
 
 def _revise(settings, persona_id, user_id, memory, body, key):
-    return daily_memories.revise_memory(
-        settings, memory["id"], persona_id, "搬家执行与待办", body,
-        [{"kind": "user", "id": user_id}], key, memory["revision_id"],
-    )
+    return revise_digest(settings, memory["id"], persona_id, "搬家执行与待办", body, memory["revision_id"])
 
 
 def _jobs(settings):
@@ -125,7 +126,7 @@ def _build_index_vectors(monkeypatch):
 def test_crashed_lease_not_reclaimed_before_expiry(client, settings, monkeypatch):
     """租约未过期：悬挂的 running 任务不得被重复领取。"""
     persona_id, _, _, user_id, asst_id = _seed_one_turn(client, settings, monkeypatch)
-    _create_batch_t1(settings, persona_id, user_id, asst_id)
+    _create_recall_digest(settings, persona_id, user_id, asst_id)
     first = dri.claim_jobs(settings)
     assert len(first) == 1
     assert dri.claim_jobs(settings) == [], "租约在手时不得重复领取"
@@ -135,7 +136,7 @@ def test_crashed_running_job_reclaimed_after_lease_expiry(client, settings, monk
     """进程崩溃租约悬挂 → 到期后原子重领（新 token、attempts 累计）→ 执行成功。"""
     persona_id, _, _, user_id, asst_id = _seed_one_turn(client, settings, monkeypatch)
     _configure(client, "embedding")
-    _create_batch_t1(settings, persona_id, user_id, asst_id)
+    _create_recall_digest(settings, persona_id, user_id, asst_id)
     crashed = dri.claim_jobs(settings)[0]
     _expire_lease(settings, str(crashed["id"]))
 
@@ -164,7 +165,7 @@ def test_crashed_running_job_reclaimed_after_lease_expiry(client, settings, monk
 def test_old_token_cannot_finish_after_reclaim(client, settings, monkeypatch):
     """回收换 token 后，旧进程的收尾按 lost 处理，绝不覆盖新执行者。"""
     persona_id, _, _, user_id, asst_id = _seed_one_turn(client, settings, monkeypatch)
-    _create_batch_t1(settings, persona_id, user_id, asst_id)
+    _create_recall_digest(settings, persona_id, user_id, asst_id)
     crashed = dri.claim_jobs(settings)[0]
     _expire_lease(settings, str(crashed["id"]))
     reclaimed = dri.claim_jobs(settings)[0]
@@ -189,7 +190,7 @@ def test_consecutive_publishes_cannot_overwrite_new_index(client, settings, monk
     """v2 任务执行中连续发布 v3：旧任务被栅栏拒，索引与检索只认 v3。"""
     persona_id, _, _, user_id, asst_id = _seed_one_turn(client, settings, monkeypatch)
     _configure(client, "embedding")
-    memory = _create_batch_t1(settings, persona_id, user_id, asst_id)
+    memory = _create_recall_digest(settings, persona_id, user_id, asst_id)
     revised = _revise(settings, persona_id, user_id, memory,
                       "# 搬家第一批\n\n签约文华苑，定金改到四成。\n\n物业说下月一号可以收房。",
                       "revise-key-0000002")
@@ -245,7 +246,7 @@ def test_vector_and_rerank_both_fail_end_to_end(client, settings, monkeypatch):
     persona_id, conv_id, turn_id, user_id, asst_id = _seed_one_turn(client, settings, monkeypatch)
     _configure(client, "embedding")
     _configure(client, "reranker")
-    memory = _create_batch_t1(settings, persona_id, user_id, asst_id)
+    memory = _create_recall_digest(settings, persona_id, user_id, asst_id)
     _build_index_vectors(monkeypatch)
     assert dri.run_index_round(settings)["succeeded"] == 1
 
@@ -290,7 +291,7 @@ def test_rebuild_keeps_queries_working(client, settings, monkeypatch):
     """清空派生索引（模拟重建中）：关键词路照常返回，向量路报 no_vectors。"""
     persona_id, _, _, user_id, asst_id = _seed_one_turn(client, settings, monkeypatch)
     _configure(client, "embedding")
-    _create_batch_t1(settings, persona_id, user_id, asst_id)
+    _create_recall_digest(settings, persona_id, user_id, asst_id)
     _build_index_vectors(monkeypatch)
     assert dri.run_index_round(settings)["succeeded"] == 1
 
@@ -307,5 +308,5 @@ def test_rebuild_keeps_queries_working(client, settings, monkeypatch):
     result = dret.retrieve(settings, persona_id=persona_id, query="文华苑 定金")
     assert result["keyword"], "重建期间关键词路照常可用"
     assert result["vector"] == [] and result["vector_mode"] == "no_vectors"
-    assert result["mode"] == "keyword_only"
+    assert result["mode"] == "keyword"
     assert "文华苑" in result["keyword"][0]["content"]

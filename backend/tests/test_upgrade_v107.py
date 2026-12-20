@@ -1,6 +1,6 @@
 """v106 → v107 迁移：两张表要重建，所以验的是**数据与约束**，不是 DDL 文本。
 
-做法：先用真实链路造一份有内容的历史（人格、主题、摘要版本、来源、一次已发布的
+做法：先加载冻结 DDL 与合成关联样本中的历史（人格、主题、摘要版本、来源、一次已发布的
 综合任务带着产物、两行轮次账本、一条人工操作），再把它**降级**成 v106（DDL 冻结在
 本文件里，取值都在 v106 的 CHECK 之内），然后跑迁移。
 
@@ -15,10 +15,11 @@ import sqlite3
 import sys
 from pathlib import Path
 
+from legacy_memory_fixtures import load_legacy_topic_history as _build_history
+from memory_fixtures import _later
+
 import pytest
 
-from app.db import connect
-from app.services import daily_topic_digests
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT / "scripts") not in sys.path:
@@ -26,18 +27,6 @@ if str(ROOT / "scripts") not in sys.path:
 
 import upgrade_v107  # noqa: E402
 
-from test_topic_digests import (  # noqa: F401 — 复用造数据工具
-    FIVE_PARAGRAPHS,
-    _configure,
-    _create_reply,
-    _judge_all,
-    _later,
-    _memory,
-    _persona,
-    _register,
-    _rows,
-    _topic,
-)
 
 # ── v106 的两张表：冻结快照，只作为迁移的**输入**，不跟着新结构走 ──
 V106_RUNS = """
@@ -179,48 +168,6 @@ def _downgrade_to_v106(db_path: Path) -> None:
         conn.close()
 
 
-def _build_history(client, settings) -> dict:
-    """一条完整的历史：摘要、来源、已发布任务（带产物）、两行轮次账本。"""
-    persona = _persona(client)
-    _configure(client, "material_judge")
-    _configure(client, "topic_digest")
-    memory = _memory(client, settings, persona["id"], FIVE_PARAGRAPHS, "mig")
-    material = _register(settings, persona["id"], memory)
-    _judge_all(settings, persona["id"], "周末买菜")
-    out = daily_topic_digests.run_synthesis(
-        settings, persona_id=persona["id"],
-        request_model=lambda profile, messages: _create_reply(
-            [{"material_id": material["id"], "paragraphs": [1, 2, 3]}],
-            body="第一版摘要正文：买菜、做饭、收拾厨房。",
-        ),
-        now=_later(0),
-    )
-    assert out["status"] == "published", out
-    topic = _topic(settings, persona["id"], "周末买菜")
-
-    conn = connect(settings.db_path)
-    try:
-        conn.execute("BEGIN IMMEDIATE")
-        # 一条人工操作 + 一行由它开出来的第二轮：迁移要能保住这条关联。
-        conn.execute(
-            "INSERT INTO daily_topic_manual_ops "
-            "(id,persona_id,topic_id,kind,idempotency_key,state,request,result,note,"
-            "created_at,finished_at) VALUES ('manualop_mig',?,?,'reopen_round','mig-key',"
-            "'done','{}','{\"round_no\":2}','迁移测试',?,?)",
-            (persona["id"], topic["id"], _later(0), _later(0)),
-        )
-        conn.execute(
-            "INSERT INTO daily_topic_rounds "
-            "(id,persona_id,topic_id,round_no,started_at,expires_at,closed_at,"
-            "close_reason,close_detail,member_count,opened_op_id) "
-            "VALUES ('topicround_mig2',?,?,2,?,?,?,'reopened_manually','人工重开',0,"
-            "'manualop_mig')",
-            (persona["id"], topic["id"], _later(0), _later(14), _later(1)),
-        )
-        conn.execute("COMMIT")
-    finally:
-        conn.close()
-    return {"persona": persona, "topic": topic, "digest": out}
 
 
 def _v106_copy(client, settings, tmp_path: Path) -> Path:

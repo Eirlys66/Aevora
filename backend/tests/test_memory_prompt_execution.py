@@ -10,11 +10,6 @@ import pytest
 from app.services import memory_prompts as prompts
 
 CASES = [
-    ('distill','test_daily_distillation','test_full_context_lifecycle_count_fallback_and_token_tail','daily_distillation','_distill_with_model',0),
-    ('material_judge','test_topic_digests','test_create_publishes_exactly_one_digest_and_promotes','daily_materials','run_judge_batch',None),
-    ('topic_create','test_topic_digests','test_create_publishes_exactly_one_digest_and_promotes','daily_topic_digests','run_synthesis',None),
-    ('topic_coverage','test_topic_coverage','test_rescan_does_not_ask_the_model_again','daily_topic_coverage','check_coverage',None),
-    ('topic_update','test_topic_synthesis','test_update_writes_a_new_revision_and_keeps_the_old_one','daily_topic_synthesis','run_update_synthesis',None),
     ('reflection','test_reflection_review','test_new_decision_creates_reflection_entry','daily_reflection_review','run_review','module'),
     ('cognition_plan','test_cognition_review','test_planner_plans_once_and_fills_merge_body','daily_cognition_planner','plan_batch','module'),
     ('cognition_body','test_cognition_review','test_planner_plans_once_and_fills_merge_body','daily_cognition_planner','plan_batch','module'),
@@ -36,7 +31,7 @@ def test_edited_prose_reaches_actual_model_call(client,settings,monkeypatch,key,
         def wrapped(profile,messages,*a,**kw):
             content=messages[0]['content']
             if key=='image_description':content=content[0]['text']
-            applies = not (key=='cognition_plan' and str(content).startswith('把下面这些认知条目')) and not (key=='cognition_body' and not str(content).startswith('把下面这些认知条目'))
+            applies = not (key=='cognition_plan' and '把下面这些认知条目' in str(content)) and not (key=='cognition_body' and '把下面这些认知条目' not in str(content))
             if applies:
                 assert marker in content,(key,content)
                 seen.append(content)
@@ -68,30 +63,3 @@ def test_edited_prose_reaches_actual_model_call(client,settings,monkeypatch,key,
     import inspect
     case(**{name:available[name] for name in inspect.signature(case).parameters})
     assert seen,'Actual model call was not exercised'
-
-
-def test_edit_during_distillation_retry_keeps_request_then_next_batch_uses_new_prose(client,settings):
-    import json
-    from app.services import daily_distillation as dd
-    from test_topic_digests import _persona,_conversation,_seed_turns,_configure
-    _configure(client,'memory_processing')
-    p=_persona(client);one=_conversation(client,p['id']);two=_conversation(client,p['id'])
-    _seed_turns(settings,one['id'],4);_seed_turns(settings,two['id'],4)
-    from app.db import connect
-    conn=connect(settings.db_path)
-    conn.execute("UPDATE daily_conversations SET distill_mode='manual' WHERE id IN (?,?)",(one['id'],two['id']));conn.close()
-    original=prompts.load(settings,'distill');seen=[]
-    def fake(profile,messages):
-        seen.append(messages[0]['content'])
-        if len(seen)==1:
-            prompts.change(settings,'distill',expected_revision=original.revision,request_id='change-while-calling',body='新版：先记录纠正，再记录决定。')
-            raise OSError('transient synthetic upstream failure')
-        return {'content':json.dumps({'title':'整理','content':'我记录了实际安排。'},ensure_ascii=False)}
-    first=dd.run_distillation(settings,one['id'],request_model=fake,intent='manual')
-    assert seen[0]==seen[1] and not seen[1].startswith('新版：')
-    dd.run_distillation(settings,two['id'],request_model=fake,intent='manual')
-    assert seen[2].startswith('新版：')
-    from app.db import connect
-    conn=connect(settings.db_path)
-    assert conn.execute('select count(*) from daily_distillations where status=\'succeeded\'').fetchone()[0]==2
-    conn.close()

@@ -44,19 +44,3 @@ def load_task(conn: sqlite3.Connection, task_id: str) -> sqlite3.Row:
         "任务",
         task_id,
     )
-
-
-def load_proposal(conn: sqlite3.Connection, proposal_id: str) -> sqlite3.Row:
-    return require_row(
-        conn.execute("SELECT * FROM proposals WHERE id = ?", (proposal_id,)).fetchone(),
-        "提案",
-        proposal_id,
-    )
-
-
-def load_job(conn: sqlite3.Connection, job_id: str) -> sqlite3.Row:
-    return require_row(
-        conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone(),
-        "作业",
-        job_id,
-    )

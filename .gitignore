@@ -19,23 +19,9 @@ artifacts/
 projects/*
 !projects/.gitkeep
 
-# 数据库与日志：data/ 之外也要挡住，防止调试时在别处留下的库文件被误提交
-*.db
-*.sqlite
-*.sqlite3
-*-wal
-*-shm
-*-journal
-*.log
-logs/
-*.bak
-
 # 环境与密钥（本项目首版不持有任何真实凭据）
 .env
 .env.local
-.env.*
-# 环境变量模板要进版本库，别被上面的通配规则吃掉
-!.env.example
 *.pem
 
 # 编辑器 / 系统
@@ -48,5 +34,25 @@ Thumbs.db
 # 部署前备份：含库文件、环境变量、模型档案（明文凭据），绝不入库
 backups/
 
-# 本机登录程序的编译产物（由 tools/chatgpt-login 重建）
+# Native sign-in program (rebuild from tools/chatgpt-login)
 tools/chatgpt-login/dist/
+
+# 本地工具、验收证据与运行时私有配置
+/.aws/
+/.codex/
+/.agents/
+/audit/
+/.ruff_cache/
+.env.*
+!.env.example
+*.key
+*.p12
+*.pfx
+*.sqlite
+*.sqlite3
+*.db
+*.db-wal
+*.db-shm
+*.sqlite-wal
+*.sqlite-shm
+*.log

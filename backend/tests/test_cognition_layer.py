@@ -6,11 +6,15 @@ import subprocess
 import sys
 from pathlib import Path
 
+from historical_schema_fixtures import read_historical_schema
+
 import pytest
 
+from app.services import daily_tool_dispatch
+from app.services import daily_model_io
 from app.db import connect, init_db
 from app.errors import InvalidRequest, NotFound
-from app.services import daily, daily_memories, daily_self_awareness
+from app.services import daily_emotion_cards, daily_self_awareness
 
 
 def _persona_and_turn(client, settings, monkeypatch):
@@ -25,7 +29,7 @@ def _persona_and_turn(client, settings, monkeypatch):
         json={"base_url": "https://provider.invalid/v1", "model": "test-chat"},
     )
     monkeypatch.setattr(
-        daily, "_request_model", lambda *_args, **_kwargs: {"content": "回复", "tool_calls": []},
+        daily_model_io, "_request_model", lambda *_args, **_kwargs: {"content": "回复", "tool_calls": []},
     )
     turn = client.post(
         f"/api/daily/conversations/{conversation['id']}/turns",
@@ -39,11 +43,8 @@ def _insert_active_topic(settings, persona_id: str, topic_id: str) -> None:
     conn = connect(settings.db_path)
     try:
         conn.execute(
-            "INSERT INTO daily_topics (id,persona_id,name,normalized_name,status,origin,"
-            "current_round_no,round_started_at,round_expires_at,created_at,updated_at) "
-            "VALUES (?,?,'搬家','搬家','active','model',1,'2026-01-01T00:00:00Z',"
-            "'2026-01-08T00:00:00Z','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')",
-            (topic_id, persona_id),
+            "INSERT INTO daily_topics (id,persona_id,name,normalized_name,status,origin,created_at,updated_at) VALUES (?,?,'搬家','搬家','active','model','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')",
+            (topic_id,persona_id,),
         )
         conn.commit()
     finally:
@@ -63,6 +64,18 @@ def test_chat_cognition_requires_conversation_source(client, settings, monkeypat
         daily_self_awareness.create_chat_self_awareness(
             settings, persona["id"], "关于自己的认识", "正文", "msg_not_exist", "chatcog-test-0002",
         )
+    other, _conversation, foreign_source = _persona_and_turn(client, settings, monkeypatch)
+    assert other['id'] != persona['id']
+    with pytest.raises(InvalidRequest, match="不属于当前人格"):
+        daily_self_awareness.create_chat_self_awareness(
+            settings, persona['id'], '跨人格引用拒绝', '合成正文', foreign_source, 'chatcog-test-foreign',
+        )
+    conn = connect(settings.db_path)
+    try:
+        assert conn.execute('SELECT COUNT(*) FROM daily_self_awareness').fetchone()[0] == 0
+        assert conn.execute('SELECT COUNT(*) FROM daily_self_awareness_chat_sources').fetchone()[0] == 0
+    finally:
+        conn.close()
 
 
 def test_chat_cognition_create_and_revise(client, settings, monkeypatch):
@@ -97,28 +110,9 @@ def test_chat_cognition_create_and_revise(client, settings, monkeypatch):
 def test_chat_revise_rejected_on_curated_entity(client, settings, monkeypatch):
     """渠道是实体的稳定属性：curated 条目不能用对话原文出处修订。"""
     persona, _conversation, user_id = _persona_and_turn(client, settings, monkeypatch)
-    memory_a = daily_memories.create_memory(
-        settings, persona["id"], "来源一", "正文一",
-        [{"kind": "user", "id": user_id}], "curated-src-a-0001",
-    )
-    memory_b = daily_memories.create_memory(
-        settings, persona["id"], "来源二", "正文二",
-        [{"kind": "user", "id": user_id}], "curated-src-b-0001",
-    )
-    # curated T3 的来源必须是 T2（挂了心语卡的 T1）
-    daily_memories.create_emotion_card(
-        settings, persona["id"], "卡一", "感受一",
-        [{"kind": "user", "id": user_id}], "curated-card-a-0001",
-        memory_ids=[memory_a["id"]],
-    )
-    daily_memories.create_emotion_card(
-        settings, persona["id"], "卡二", "感受二",
-        [{"kind": "user", "id": user_id}], "curated-card-b-0001",
-        memory_ids=[memory_b["id"]],
-    )
     curated = daily_self_awareness.create_self_awareness(
         settings, persona["id"], "整理出的认识", "正文",
-        [memory_a["id"], memory_b["id"]], "curated-create-0001",
+         "curated-create-0001",
     )
     with pytest.raises(InvalidRequest, match="不是 chat 渠道"):
         daily_self_awareness.revise_chat_self_awareness(
@@ -128,23 +122,14 @@ def test_chat_revise_rejected_on_curated_entity(client, settings, monkeypatch):
 
 
 def test_curated_cognition_has_no_minimum_source_count(client, settings, monkeypatch):
-    """月度整理（curated）不设来源条数下限：一条 T2 来源即可提交。"""
+    """月度整理（curated）不伪造原子／T1 来源，不设来源条数下限。"""
     persona, _conversation, user_id = _persona_and_turn(client, settings, monkeypatch)
-    memory = daily_memories.create_memory(
-        settings, persona["id"], "唯一来源", "正文",
-        [{"kind": "user", "id": user_id}], "curated-single-memory-0001",
-    )
-    daily_memories.create_emotion_card(
-        settings, persona["id"], "唯一卡", "感受",
-        [{"kind": "user", "id": user_id}], "curated-single-card-0001",
-        memory_ids=[memory["id"]],
-    )
     entry = daily_self_awareness.create_self_awareness(
         settings, persona["id"], "单来源整理", "正文",
-        [memory["id"]], "curated-single-0001",
+         "curated-single-0001",
     )
     assert entry["revision_no"] == 1
-    assert entry["source_t2_count"] == 1
+    assert entry["source_cards"] == [] and entry["source_predecessors"] == []
     conn = connect(settings.db_path)
     try:
         assert conn.execute(
@@ -160,20 +145,20 @@ def test_save_cognition_tool_uses_turn_source_and_idempotent(client, settings, m
         f"/api/daily/conversations/{conversation['id']}/turns",
         json={"content": "第二轮", "idempotency_key": "cognition-turn-002"},
     ).json()["turn"]["id"]
-    result = daily._execute_memory_tool(
+    result = daily_tool_dispatch._execute_memory_tool(
         settings, persona["id"], turn_id, 0, "save_cognition",
         {"operation": "create", "title": "工具创建的认识", "body": "正文"},
         set(), {"used": 0},
     )
     assert result["ok"] is True
-    again = daily._execute_memory_tool(
+    again = daily_tool_dispatch._execute_memory_tool(
         settings, persona["id"], turn_id, 0, "save_cognition",
         {"operation": "create", "title": "工具创建的认识", "body": "正文"},
         set(), {"used": 0},
     )
     assert again["self_awareness_id"] == result["self_awareness_id"]
     # 同一轮第二个创建不撞幂等键
-    second = daily._execute_memory_tool(
+    second = daily_tool_dispatch._execute_memory_tool(
         settings, persona["id"], turn_id, 1, "save_cognition",
         {"operation": "create", "title": "另一条认识", "body": "另一段"},
         set(), {"used": 0},
@@ -188,18 +173,18 @@ def test_emotion_card_attaches_to_topic(client, settings, monkeypatch):
     persona, _conversation, user_id = _persona_and_turn(client, settings, monkeypatch)
     topic_id = "topic_cogtest_0001"
     _insert_active_topic(settings, persona["id"], topic_id)
-    card = daily_memories.create_emotion_card(
+    card = daily_emotion_cards.create_emotion_card(
         settings, persona["id"], "对主题的评论", "这段摘要让我想到……",
         [{"kind": "user", "id": user_id}], "topic-card-create-0001",
         topic_id=topic_id, card_type="reflection",
     )
-    cards = daily_memories.list_topic_emotion_cards(
+    cards = daily_emotion_cards.list_topic_emotion_cards(
         settings, topic_id, persona["id"], limit=5,
     )
     assert cards["total_count"] == 1
     assert cards["cards"][0]["id"] == card["id"]
     assert cards["cards"][0]["card_type"] == "reflection"
-    body = daily_memories.read_topic_emotion_card_revision(
+    body = daily_emotion_cards.read_topic_emotion_card_revision(
         settings, topic_id, persona["id"], card["id"],
     )
     assert "这段摘要" in body["markdown"]
@@ -208,22 +193,19 @@ def test_emotion_card_attaches_to_topic(client, settings, monkeypatch):
 def test_emotion_card_topic_rejections(client, settings, monkeypatch):
     persona, _conversation, user_id = _persona_and_turn(client, settings, monkeypatch)
     _insert_active_topic(settings, persona["id"], "topic_cogtest_0002")
-    # 候选主题不能挂
+    # 归档主题不能挂；目标 schema 已不接受 candidate
     conn = connect(settings.db_path)
     try:
         conn.execute(
-            "INSERT INTO daily_topics (id,persona_id,name,normalized_name,status,origin,"
-            "current_round_no,round_started_at,round_expires_at,created_at,updated_at) "
-            "VALUES ('topic_cogtest_0003',?,'候选','候选','candidate','model',1,"
-            "'2026-01-01T00:00:00Z','2026-01-08T00:00:00Z','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')",
+            "INSERT INTO daily_topics (id,persona_id,name,normalized_name,status,origin,created_at,updated_at) VALUES ('topic_cogtest_0003',?,'归档','归档','archived','model','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')",
             (persona["id"],),
         )
         conn.commit()
     finally:
         conn.close()
     with pytest.raises(InvalidRequest, match="正式主题"):
-        daily_memories.create_emotion_card(
-            settings, persona["id"], "候选主题卡", "不应创建",
+        daily_emotion_cards.create_emotion_card(
+            settings, persona["id"], "归档主题卡", "不应创建",
             [{"kind": "user", "id": user_id}], "topic-card-candidate-0001",
             topic_id="topic_cogtest_0003",
         )
@@ -233,14 +215,14 @@ def test_emotion_card_topic_rejections(client, settings, monkeypatch):
     ).json()
     _insert_active_topic(settings, other["id"], "topic_cogtest_0004")
     with pytest.raises(InvalidRequest, match="当前人格"):
-        daily_memories.create_emotion_card(
+        daily_emotion_cards.create_emotion_card(
             settings, persona["id"], "越权卡", "不应创建",
             [{"kind": "user", "id": user_id}], "topic-card-cross-0001",
             topic_id="topic_cogtest_0004",
         )
     # 主题不存在
     with pytest.raises(InvalidRequest, match="不存在"):
-        daily_memories.create_emotion_card(
+        daily_emotion_cards.create_emotion_card(
             settings, persona["id"], "空主题卡", "不应创建",
             [{"kind": "user", "id": user_id}], "topic-card-missing-0001",
             topic_id="topic_missing",
@@ -254,11 +236,7 @@ def test_upgrade_v111_from_v110_preserves_data(tmp_path):
     """v110 库 → v111：新列/新表齐、数据保全、重复执行幂等。"""
     import sqlite3
 
-    v110_schema = subprocess.run(
-        ["git", "show", "657e4ef:backend/app/schema.sql"],
-        capture_output=True, text=True, check=True,
-        cwd="/opt/aevora",
-    ).stdout
+    v110_schema = read_historical_schema(110)
     db_path = tmp_path / "v110.db"
     conn = sqlite3.connect(str(db_path))
     conn.executescript(v110_schema)
@@ -278,7 +256,7 @@ def test_upgrade_v111_from_v110_preserves_data(tmp_path):
     conn.commit()
     conn.close()
 
-    script = Path("/opt/aevora/scripts/upgrade_v111.py")
+    script = Path(__file__).resolve().parents[2] / "scripts" / "upgrade_v111.py"
     python = sys.executable
     for _round in range(2):
         result = subprocess.run(
@@ -303,3 +281,9 @@ def test_upgrade_v111_from_v110_preserves_data(tmp_path):
     assert sa_row == ("curated", 0, None)
     assert {"daily_topic_emotion_cards", "daily_self_awareness_chat_sources",
             "daily_cognition_links"} <= tables
+
+
+@pytest.fixture(autouse=True)
+def no_retired_schema(client, settings):
+    from cleanup_fixtures import without_legacy_tables
+    without_legacy_tables(settings)

@@ -3,37 +3,55 @@ from __future__ import annotations
 
 import importlib.util
 import sqlite3
-import subprocess
 from pathlib import Path
 
 import pytest
 
+from historical_schema_fixtures import read_historical_schema
+
 ROOT = Path(__file__).resolve().parents[2]
-BASE_COMMIT = "d464d90876a6474a6ee431fd09c0c755e0397719"
 spec = importlib.util.spec_from_file_location("upgrade_v120", ROOT / "scripts/upgrade_v120.py")
 migration = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(migration)
 
 
 @pytest.fixture
-def old_db(tmp_path, client, low_risk_proposal, settings):
-    client.post(f"/api/proposals/{low_risk_proposal['id']}/confirm")
-    schema = subprocess.run(["git", "-C", str(ROOT), "show", f"{BASE_COMMIT}:backend/app/schema.sql"], capture_output=True, text=True, check=True).stdout
+def old_db(tmp_path):
+    schema = read_historical_schema(119)
     path = tmp_path / "v119.db"
     target = sqlite3.connect(path, isolation_level=None)
     target.executescript(schema)
-    source = sqlite3.connect(settings.db_path)
     try:
-        target.execute("PRAGMA foreign_keys=OFF")
-        for table in ("projects", "tasks", "proposals", "authorizations", "jobs"):
-            columns = [r[1] for r in target.execute(f"PRAGMA table_info({table})")]
-            names = ','.join(columns)
-            for row in source.execute(f"SELECT {names} FROM {table}"):
-                target.execute(f"INSERT INTO {table} ({names}) VALUES ({','.join('?' for _ in columns)})", row)
+        now = "2026-11-11T00:00:00Z"
+        target.execute("PRAGMA foreign_keys=ON")
+        work_root = str(tmp_path / "demo")
+        target.execute(
+            "INSERT INTO projects (id, name, goal, work_root, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+            ("proj_v119", "demo", "验证迁移", work_root, now, now),
+        )
+        target.execute(
+            "INSERT INTO tasks (id, project_id, title, goal, done_criteria, phase, current_proposal_id, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            ("task_v119", "proj_v119", "迁移任务", "测试", "通过", "authorized", "prop_v119", now, now),
+        )
+        target.execute(
+            "INSERT INTO proposals (id, task_id, version, goal, scope, command_argv, capabilities, done_criteria, risk_notes, project_root, digest, status, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            ("prop_v119", "task_v119", 1, "目标", "范围", "[]", '["read_project_files"]', "完成", "无", work_root, "sha256:v119", "confirmed", now),
+        )
+        target.execute(
+            "INSERT INTO authorizations (id, task_id, proposal_id, proposal_version, proposal_digest, kind, project_root, capabilities, source, confirmed_by, confirmed_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            ("auth_v119", "task_v119", "prop_v119", 1, "sha256:v119", "proposal_confirm", work_root, '["read_project_files"]', "ui_button", "owner", now),
+        )
+        target.execute(
+            "INSERT INTO jobs (id, task_id, authorization_id, proposal_id, executor, status, idempotency_key, attempt, max_attempts, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            ("job_v119", "task_v119", "auth_v119", "prop_v119", "null", "queued", "idem_v119", 0, 3, now, now),
+        )
         target.execute("INSERT INTO meta VALUES ('schema_version','119','2026-11-11T00:00:00Z')")
         assert not target.execute("PRAGMA foreign_key_check").fetchall()
     finally:
-        source.close()
         target.close()
     return path
 

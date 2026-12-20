@@ -11,9 +11,10 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from app.services import daily_model_io
 from app.db import connect, tx
+from distill_seed_fixtures import seed_completed_turns
 from app.errors import Conflict, UpstreamFailure
-from app.services import daily as daily_svc
 from app.services import daily_distillation as dd
 from app.services import daily_distill_scheduler as scheduler
 
@@ -48,17 +49,20 @@ def _make_model(*, fail_distill: bool = False, calls: list | None = None):
         system = messages[0]["content"] if messages else ""
         if calls is not None:
             calls.append({"role": profile.get("role"), "system": system, "messages": messages})
-        if "记忆蒸馏器" in system:
+        if profile.get("model") == "test-memory_processing":
+            payload = json.loads(messages[-1]["content"])
+            if "current_message" in payload:
+                return {"content": json.dumps({"recall": False})}
+            frozen = payload["messages"]
             if fail_distill:
                 raise TimeoutError("provider unavailable")
-            payload = json.loads(messages[1]["content"])
-            count = len(payload["messages"])
-            return {"content": json.dumps({
-                "title": f"蒸馏记忆（{count} 条）",
-                "content": f"本批蒸馏覆盖 {count} 条原文。",
-            }, ensure_ascii=False)}
-        if "该人格过去的经历" in system:
-            return {"content": json.dumps({"recall": False})}
+            return {"content": json.dumps({"items": [{
+                "domain": "life",
+                "content": f"本批整理覆盖 {len(frozen)} 条原文。",
+                "sources": [{"kind": item["role"], "message_id": item["message_id"]}
+                            for item in frozen],
+            }]}, ensure_ascii=False)}
+        assert profile.get("model") == "test-assistant_primary", profile
         return {"content": "收到。", "tool_calls": []}
 
     return fake
@@ -72,11 +76,21 @@ def _send(client, conversation_id: str, content: str, *, key: str, skip: bool = 
 
 
 def _chat(client, settings, conversation_id: str, rounds: int, *, prefix: str = "消息", extra: int = 0, skip: bool = False):
-    """聊 rounds 轮（每轮 2 条消息）；extra 用于加长正文。"""
+    """始终走真实 HTTP 聊 rounds 轮（每轮 2 条消息）；extra 用于加长正文。"""
     for index in range(rounds):
         body = f"{prefix}第{index + 1}轮：今天聊了露营装备和周末安排" + ("啊" * extra)
         response = _send(client, conversation_id, body, key=f"key-{index:03d}-{prefix}", skip=skip)
         assert response.status_code == 200, response.text
+
+
+def _seed_chat(settings, conversation_id: str, rounds: int, *, prefix: str = "消息", extra: int = 0) -> None:
+    """显式调用：为长历史批量准备直接等价种子化已完成回合，避免无意义重复 HTTP 循环。"""
+    seed_completed_turns(
+        settings,
+        conversation_id,
+        (f"{prefix}第{index + 1}轮：今天聊了露营装备和周末安排" + ("啊" * extra) for index in range(rounds)),
+        key_prefix=f"key-{prefix}",
+    )
 
 
 def _iso_ago(seconds: int) -> str:
@@ -209,7 +223,7 @@ def test_new_conversation_requires_mode_and_defaults_to_retain(client):
 # ── 二、空闲资格：时间与条数必须同时满足 ──────────────────
 def test_idle_needs_both_time_and_message_floor(client, settings, monkeypatch):
     _configure(client, "assistant_primary")
-    monkeypatch.setattr(daily_svc, "_request_model", _make_model())
+    monkeypatch.setattr(daily_model_io, "_request_model", _make_model())
     persona = _persona(client)
     conv = _conversation(client, persona["id"], distill_mode="idle")
 
@@ -240,7 +254,7 @@ def test_idle_needs_both_time_and_message_floor(client, settings, monkeypatch):
 
 def test_idle_waits_while_reply_is_running(client, settings, monkeypatch):
     _configure(client, "assistant_primary")
-    monkeypatch.setattr(daily_svc, "_request_model", _make_model())
+    monkeypatch.setattr(daily_model_io, "_request_model", _make_model())
     persona = _persona(client)
     conv = _conversation(client, persona["id"], distill_mode="idle")
     _chat(client, settings, conv["id"], 5)
@@ -255,7 +269,7 @@ def test_idle_waits_while_reply_is_running(client, settings, monkeypatch):
 
 def test_new_message_resets_idle_clock(client, settings, monkeypatch):
     _configure(client, "assistant_primary")
-    monkeypatch.setattr(daily_svc, "_request_model", _make_model())
+    monkeypatch.setattr(daily_model_io, "_request_model", _make_model())
     persona = _persona(client)
     conv = _conversation(client, persona["id"], distill_mode="idle")
     _chat(client, settings, conv["id"], 5)
@@ -272,7 +286,7 @@ def test_idle_runs_without_browser(client, settings, monkeypatch):
     """关掉网页也能整理：调度只看库里的锚点，不看任何前端连接。"""
     _configure(client, "assistant_primary")
     _configure(client, "memory_processing")
-    monkeypatch.setattr(daily_svc, "_request_model", _make_model())
+    monkeypatch.setattr(daily_model_io, "_request_model", _make_model())
     persona = _persona(client)
     conv = _conversation(client, persona["id"], distill_mode="idle")
     _chat(client, settings, conv["id"], 5)
@@ -296,10 +310,13 @@ def test_idle_runs_without_browser(client, settings, monkeypatch):
 def test_manual_mode_never_starts_by_itself(client, settings, monkeypatch):
     _configure(client, "assistant_primary")
     _configure(client, "memory_processing")
-    monkeypatch.setattr(daily_svc, "_request_model", _make_model())
+    monkeypatch.setattr(daily_model_io, "_request_model", _make_model())
     persona = _persona(client)
     conv = _conversation(client, persona["id"], distill_mode="manual")
-    _chat(client, settings, conv["id"], 25)  # 50 条，早超过现有模式的 40 条阈值
+    # 显式预置 50 轮（100 条消息，达到保留模式的 100 条数量触发门槛），
+    # 再走 1 次真实 HTTP 发送（合计 102 条），确认手动模式依然不自动触发整理。
+    _seed_chat(settings, conv["id"], 50)
+    _chat(client, settings, conv["id"], 1, prefix="末轮")
 
     assert scheduler.scan_candidates(settings)["candidates"] == []
     with pytest.raises(Conflict) as excinfo:
@@ -309,13 +326,13 @@ def test_manual_mode_never_starts_by_itself(client, settings, monkeypatch):
 
     outcome = _run_manual(settings, conv["id"])
     assert outcome["status"] == "succeeded"
-    assert outcome["message_count"] == 50
+    assert outcome["message_count"] == 102
 
 
 def test_manual_mode_one_turn_is_enough(client, settings, monkeypatch):
     _configure(client, "assistant_primary")
     _configure(client, "memory_processing")
-    monkeypatch.setattr(daily_svc, "_request_model", _make_model())
+    monkeypatch.setattr(daily_model_io, "_request_model", _make_model())
     persona = _persona(client)
     conv = _conversation(client, persona["id"], distill_mode="manual")
     _chat(client, settings, conv["id"], 1)  # 2 条，远低于任何自动门槛
@@ -329,7 +346,7 @@ def test_manual_mode_one_turn_is_enough(client, settings, monkeypatch):
 def test_manual_mode_with_nothing_to_do_says_so(client, settings, monkeypatch):
     _configure(client, "assistant_primary")
     _configure(client, "memory_processing")
-    monkeypatch.setattr(daily_svc, "_request_model", _make_model())
+    monkeypatch.setattr(daily_model_io, "_request_model", _make_model())
     persona = _persona(client)
     conv = _conversation(client, persona["id"], distill_mode="manual")
 
@@ -343,7 +360,7 @@ def test_mode_switch_races_with_send(client, settings, monkeypatch):
     """扫描时够格，真正开始前来了新消息：必须放弃，不能按旧快照开挖。"""
     _configure(client, "assistant_primary")
     calls: list[dict] = []
-    monkeypatch.setattr(daily_svc, "_request_model", _make_model(calls=calls))
+    monkeypatch.setattr(daily_model_io, "_request_model", _make_model(calls=calls))
     persona = _persona(client)
     conv = _conversation(client, persona["id"], distill_mode="idle")
     _chat(client, settings, conv["id"], 5)
@@ -365,7 +382,7 @@ def test_mode_switch_races_with_send(client, settings, monkeypatch):
 def test_idle_failure_pauses_auto_retry(client, settings, monkeypatch):
     _configure(client, "assistant_primary")
     _configure(client, "memory_processing")
-    monkeypatch.setattr(daily_svc, "_request_model", _make_model())
+    monkeypatch.setattr(daily_model_io, "_request_model", _make_model())
     persona = _persona(client)
     conv = _conversation(client, persona["id"], distill_mode="idle")
     _chat(client, settings, conv["id"], 5)
@@ -388,7 +405,7 @@ def test_idle_failure_pauses_auto_retry(client, settings, monkeypatch):
 
     # 后台再扫：暂停位挡住了它，模型一次都不该被调。
     calls: list[dict] = []
-    monkeypatch.setattr(daily_svc, "_request_model", _make_model(calls=calls))
+    monkeypatch.setattr(daily_model_io, "_request_model", _make_model(calls=calls))
     summary = scheduler.run_idle_round(enabled)
     assert summary["scanned"] == 0
     assert calls == []
@@ -398,7 +415,7 @@ def test_failed_idle_batch_retries_same_frozen_scope(client, settings, monkeypat
     """失败后改参数、继续聊天，再重试仍按原冻结范围，不另建一份不同范围的任务。"""
     _configure(client, "assistant_primary")
     _configure(client, "memory_processing")
-    monkeypatch.setattr(daily_svc, "_request_model", _make_model())
+    monkeypatch.setattr(daily_model_io, "_request_model", _make_model())
     persona = _persona(client)
     conv = _conversation(client, persona["id"], distill_mode="idle")
     _chat(client, settings, conv["id"], 5)
@@ -433,13 +450,13 @@ def test_failed_idle_batch_retries_same_frozen_scope(client, settings, monkeypat
 def test_manual_batches_process_all_complete_prefixes(client, settings, monkeypatch):
     _configure(client, "assistant_primary")
     _configure(client, "memory_processing", max_input_tokens=14000)
-    monkeypatch.setattr(daily_svc, "_request_model", _make_model())
+    monkeypatch.setattr(daily_model_io, "_request_model", _make_model())
     persona = _persona(client)
     conv = _conversation(client, persona["id"], distill_mode="manual")
     _chat(client, settings, conv["id"], 8, extra=2000)
     outcome = _run_manual(settings, conv["id"])
     assert outcome["status"] == "succeeded"
-    assert outcome["message_count"] == 16 and outcome["partial"] is False
+    assert outcome["message_count"] == 16 and outcome.get("partial", False) is False
     assert outcome["remainder_messages"] == 0
     assert len(outcome["batches"]) > 1
     assert _undistilled_count(settings, conv["id"]) == 0
@@ -449,7 +466,7 @@ def test_manual_batches_process_all_complete_prefixes(client, settings, monkeypa
 def test_single_turn_too_large_blocks_without_model_call(client, settings, monkeypatch):
     _configure(client, "assistant_primary")
     _configure(client, "memory_processing", max_input_tokens=8500)
-    monkeypatch.setattr(daily_svc, "_request_model", _make_model())
+    monkeypatch.setattr(daily_model_io, "_request_model", _make_model())
     persona = _persona(client)
     conv = _conversation(client, persona["id"], distill_mode="manual")
     calls: list[dict] = []
@@ -471,10 +488,10 @@ def test_single_turn_too_large_blocks_without_model_call(client, settings, monke
 def test_retain_mode_batches_large_sources(client, settings, monkeypatch):
     _configure(client, "assistant_primary")
     _configure(client, "memory_processing", max_input_tokens=2_000_000)
-    monkeypatch.setattr(daily_svc, "_request_model", _make_model())
+    monkeypatch.setattr(daily_model_io, "_request_model", _make_model())
     persona = _persona(client)
     conv = _conversation(client, persona["id"])
-    _chat(client, settings, conv["id"], 40, extra=16000, skip=True)
+    _seed_chat(settings, conv["id"], 40, extra=16000)
     outcome = _run_manual(settings, conv["id"])
     assert outcome["status"] == "succeeded" and len(outcome["batches"]) > 1
     assert outcome["remainder_messages"] == 0
@@ -503,7 +520,7 @@ def test_conversation_settings_are_isolated(client, settings):
 def test_idle_round_batches_then_waits_for_next_idle_period(client, settings, monkeypatch):
     _configure(client, "assistant_primary")
     _configure(client, "memory_processing", max_input_tokens=14000)
-    monkeypatch.setattr(daily_svc, "_request_model", _make_model())
+    monkeypatch.setattr(daily_model_io, "_request_model", _make_model())
     persona = _persona(client)
     conv = _conversation(client, persona["id"], distill_mode="idle")
     _chat(client, settings, conv["id"], 8, extra=2000)
@@ -523,10 +540,10 @@ def test_idle_round_batches_then_waits_for_next_idle_period(client, settings, mo
 def test_idle_mode_does_not_block_chat(client, settings, monkeypatch):
     """空闲/手动模式不拿条数把消息顶回去：整理不是发送的前置条件。"""
     _configure(client, "assistant_primary")
-    monkeypatch.setattr(daily_svc, "_request_model", _make_model())
+    monkeypatch.setattr(daily_model_io, "_request_model", _make_model())
     persona = _persona(client)
     conv = _conversation(client, persona["id"], distill_mode="idle")
-    _chat(client, settings, conv["id"], 95)  # 190 条，现有模式已达到 150 条待蒸阈值
+    _seed_chat(settings, conv["id"], 95)  # 190 条，已超过保留模式的 100 条门槛；下方走真实 HTTP 发送验证不阻断
     assert _undistilled_count(settings, conv["id"]) == 190
 
     response = _send(client, conv["id"], "继续聊", key="still-chatting")
@@ -543,7 +560,7 @@ def test_idle_scope_too_large_pauses_and_stops_scanning(client, settings, monkey
     """
     _configure(client, "assistant_primary")
     _configure(client, "memory_processing", max_input_tokens=8500)
-    monkeypatch.setattr(daily_svc, "_request_model", _make_model())
+    monkeypatch.setattr(daily_model_io, "_request_model", _make_model())
     persona = _persona(client)
     conv = _conversation(client, persona["id"], distill_mode="idle")
 
@@ -574,10 +591,10 @@ def test_stale_remainder_is_not_reported_after_reselect(client, settings, monkey
     """恢复失败后按现有模式重新选材：余数必须归零，不能报出不存在的"尚余 N 条"。"""
     _configure(client, "assistant_primary")
     _configure(client, "memory_processing", max_input_tokens=2_000_000)
-    monkeypatch.setattr(daily_svc, "_request_model", _make_model())
+    monkeypatch.setattr(daily_model_io, "_request_model", _make_model())
     persona = _persona(client)
     conv = _conversation(client, persona["id"])
-    _chat(client, settings, conv["id"], 75, extra=1000, skip=True)  # 待蒸 20 条、超 150000 字
+    _seed_chat(settings, conv["id"], 75, extra=1000)  # 待蒸 20 条、超 150000 字
 
     # 造一条"上个进程崩了、锁已过期、但批次还 running 且带着旧余数"的记录。
     row = _conversation_row(settings, conv["id"])
@@ -620,13 +637,13 @@ def test_stale_remainder_is_not_reported_after_reselect(client, settings, monkey
     # 取完，不是单批吞下全部。（_batches 的 created_at 秒级精度会把同秒
     # 两批按 id 乱序，这里按覆盖位置排序。）
     assert fresh[-1]["remainder_messages"] == 0, "现有模式整批取完，没有余数"
-    assert outcome["partial"] is False
+    assert outcome.get("partial", False) is False
 
 
 def test_idle_later_batch_failure_pauses_auto_and_preserves_completed_batches(client, settings, monkeypatch):
     _configure(client, 'assistant_primary')
     _configure(client, 'memory_processing', max_input_tokens=14000)
-    monkeypatch.setattr(daily_svc, '_request_model', _make_model())
+    monkeypatch.setattr(daily_model_io, '_request_model', _make_model())
     persona = _persona(client)
     conv = _conversation(client, persona['id'], distill_mode='idle')
     _chat(client, settings, conv['id'], 8, extra=2000)
@@ -636,15 +653,67 @@ def test_idle_later_batch_failure_pauses_auto_and_preserves_completed_batches(cl
     fake = _make_model()
     state = {'distill_calls':0}
     def fail_later(profile, messages, tools=None):
-        if '记忆蒸馏器' in messages[0]['content']:
+        if profile.get('model') == 'test-memory_processing' and 'messages' in json.loads(messages[-1]['content']):
             state['distill_calls'] += 1
             if state['distill_calls'] >= 2:
                 raise TimeoutError('later batch failed')
         return fake(profile, messages, tools)
-    monkeypatch.setattr(daily_svc, '_request_model', fail_later)
+    monkeypatch.setattr(daily_model_io, '_request_model', fail_later)
     result = scheduler.run_idle_round(enabled)
     assert result['results'][0]['status'] == 'skipped'
     batches = _batches(settings, conv['id'])
     assert any(row['status']=='succeeded' for row in batches)
     assert any(row['status']=='failed' for row in batches)
     assert _conversation_row(settings, conv['id'])['distill_auto_paused'] == 1
+
+
+def test_stale_failed_scope_already_committed_moves_aside_and_distills_new(client, settings, monkeypatch):
+    """失败行残留且原范围已被其他批次提交时：作废失败行，继续整理新原文。
+
+    线上 2026-12-14 手动整理失效回归：中午自动整理失败（model_failed）后，
+    同范围的重试已成功提交，失败行残留；此后每次手动点击都在恢复入口
+    短路返回 already_committed，新原文永远轮不到整理。
+    """
+    _configure(client, "assistant_primary")
+    _configure(client, "memory_processing")
+    monkeypatch.setattr(daily_model_io, "_request_model", _make_model())
+    persona = _persona(client)
+    conv = _conversation(client, persona["id"], distill_mode="manual")
+    _chat(client, settings, conv["id"], 5)
+
+    # 造现场：一次失败 + 一次同范围成功提交。
+    with pytest.raises(UpstreamFailure):
+        dd.run_distillation(settings, conv["id"], request_model=_make_model(fail_distill=True),
+                            intent="manual")
+    outcome = _run_manual(settings, conv["id"])
+    assert outcome["status"] == "succeeded"
+    committed = next(b for b in _batches(settings, conv["id"]) if b["status"] == "succeeded")
+
+    # 复制一条同 digest 的失败行，模拟生产事故残留。
+    conn = connect(settings.db_path)
+    try:
+        row = dict(conn.execute("SELECT * FROM daily_distillations WHERE id=?",
+                                (committed["id"],)).fetchone())
+        row.update({"id": "distill_stale_residual", "status": "failed",
+                    "error_code": "model_failed", "trigger_source": "existing_auto"})
+        cols = ", ".join(row.keys())
+        marks = ", ".join("?" for _ in row)
+        with tx(conn):
+            conn.execute(f"INSERT INTO daily_distillations ({cols}) VALUES ({marks})",
+                         list(row.values()))
+    finally:
+        conn.close()
+
+    _chat(client, settings, conv["id"], 2, prefix="事故后新聊")
+    outcome = _run_manual(settings, conv["id"])
+    assert outcome["status"] == "succeeded"
+    assert outcome.get("already_committed") is not True, "过期失败行不能吞掉本次点击"
+    assert outcome["message_count"] == 4, "新聊的 4 条原文要被整理"
+    conn = connect(settings.db_path)
+    try:
+        stale = dict(conn.execute(
+            "SELECT status,error_code FROM daily_distillations WHERE id='distill_stale_residual'"
+        ).fetchone())
+    finally:
+        conn.close()
+    assert stale["status"] == "failed" and stale["error_code"] == "scope_superseded",         "失败行标记作废，不再被恢复"

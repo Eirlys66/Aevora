@@ -1,11 +1,12 @@
-"""T3 自我觉察：Markdown 正文、版本化来源与动态 T2 展示。
+"""T3认知的人工创建、版本修订、合并、状态与读取，以及pending版本恢复。
 
-周度自动整理（定时消费 T1 记忆生成/更新觉察）已随旧记忆生产链路移除；
-本模块只保留人工创建、修订、合并、状态与读取能力，以及进程重启后的
-pending 版本恢复。
+聊天渠道保存用户原文来源，反思渠道保存冻结卡片版本；月度批次编排由
+cognition服务负责，前身版本依据写入事件账本。
 """
 
 from __future__ import annotations
+
+from . import daily_memory_store
 
 import hashlib
 import json
@@ -19,10 +20,8 @@ from ..config import Settings
 from ..db import connect, tx
 from ..errors import Conflict, InvalidRequest, NotFound, ServiceUnavailable
 from ..ids import canonical_digest, new_id
-from . import daily_memories
 
 _ID_RE = re.compile(r"^[a-z][a-z0-9_]{1,95}$")
-_MAX_SOURCE_T2 = 100
 _MAX_SOURCE_CARDS = 20
 log = logging.getLogger("aevora.daily.self_awareness")
 
@@ -38,35 +37,12 @@ def _event(conn, entity_id: str, persona_id: str, event_type: str,
     )
 
 
-def _validate_sources(conn, persona_id: str, memory_ids: list[str]) -> list[str]:
-    # 不设条数下限：月度整理合并、单条反思归拢都可能只带一条来源。
-    if not isinstance(memory_ids, list) or len(memory_ids) > _MAX_SOURCE_T2:
-        raise InvalidRequest("T3 来源最多 100 条，且必须是 T2 记忆 ID 列表")
-    if any(not isinstance(item, str) or not item for item in memory_ids):
-        raise InvalidRequest("T2 来源 ID 无效")
-    ordered = list(dict.fromkeys(memory_ids))
-    if len(ordered) != len(memory_ids):
-        raise InvalidRequest("T3 来源中不能重复添加同一条 T2")
-    for memory_id in ordered:
-        row = conn.execute(
-            "SELECT 1 FROM daily_memories memory "
-            "JOIN daily_memory_emotion_cards link ON link.memory_id=memory.id "
-            "JOIN daily_emotion_cards card ON card.id=link.card_id "
-            "JOIN daily_emotion_card_revisions revision "
-            "ON revision.id=card.current_revision_id AND revision.state='current' "
-            "WHERE memory.id=? AND memory.persona_id=? AND memory.status IN ('active','archived') "
-            "AND card.status='active' LIMIT 1",
-            (memory_id, persona_id),
-        ).fetchone()
-        if row is None:
-            raise InvalidRequest(f"来源 {memory_id} 不存在、人格不符，或当前没有有效心语卡（不是 T2）")
-    return ordered
 
 
 def _validate_card_sources(
     conn, persona_id: str, card_ids: list[str],
 ) -> list[tuple[str, str]]:
-    """用户整理的来源是心语卡本身，不是 T1：只认反思卡、只认当前有效版本。"""
+    """用户整理的来源是心语卡本身，只认反思卡、只认当前有效版本。"""
     if not isinstance(card_ids, list) or not 1 <= len(card_ids) <= _MAX_SOURCE_CARDS:
         raise InvalidRequest(f"心语卡来源须为 1 至 {_MAX_SOURCE_CARDS} 张")
     ordered = list(dict.fromkeys(card_ids))
@@ -90,11 +66,11 @@ def _validate_card_sources(
 
 def _read_body(settings: Settings, row) -> str:
     try:
-        path = daily_memories._resolve_memory_path(
-            daily_memories._memory_root(settings), str(row["relative_path"])
+        path = daily_memory_store._resolve_memory_path(
+            daily_memory_store._memory_root(settings), str(row["relative_path"])
         )
         data = path.read_bytes()
-    except (OSError, daily_memories.PathSecurityError) as exc:
+    except (OSError, daily_memory_store.PathSecurityError) as exc:
         raise ServiceUnavailable("T3 正文文件缺失或路径不安全；已保留现场") from exc
     if hashlib.sha256(data).hexdigest() != str(row["sha256"]):
         raise ServiceUnavailable("T3 正文与索引校验值不一致；已保留现场")
@@ -104,60 +80,18 @@ def _read_body(settings: Settings, row) -> str:
         raise ServiceUnavailable("T3 正文不是有效 UTF-8；已保留现场") from exc
 
 
-def _current_source_rows(
-    conn, entity_id: str, revision_id: str, *, offset: int = 0, limit: int | None = None,
-) -> list[dict[str, Any]]:
-    rows = conn.execute(
-        "SELECT source.source_no,source.memory_id,memory.title AS memory_title,"
-        "memory.status AS memory_status,memory.current_revision_id AS memory_revision_id,"
-        "card.id AS card_id,card.title AS card_title,card_revision.id AS card_revision_id,"
-        "card_revision.revision_no AS card_revision_no,card_revision.created_at AS card_revision_created_at "
-        "FROM daily_self_awareness_t2_sources source "
-        "JOIN daily_memories memory ON memory.id=source.memory_id "
-        "LEFT JOIN daily_memory_emotion_cards link ON link.memory_id=memory.id "
-        "LEFT JOIN daily_emotion_cards card ON card.id=link.card_id AND card.status='active' "
-        "AND card.current_revision_id IS NOT NULL "
-        "LEFT JOIN daily_emotion_card_revisions card_revision "
-        "ON card_revision.id=card.current_revision_id AND card_revision.state='current' "
-        "WHERE source.self_awareness_id=? AND source.revision_id=? "
-        "ORDER BY source.source_no,COALESCE((SELECT MAX(event.seq) FROM daily_memory_events event "
-        "WHERE event.card_id=card.id AND event.type='daily.emotion_card.revision_committed'),0) DESC,"
-        "card.updated_at DESC,card.id DESC",
-        (entity_id, revision_id),
-    ).fetchall()
-    result: list[dict[str, Any]] = []
-    seen: set[int] = set()
-    for row in rows:
-        source_no = int(row["source_no"])
-        if source_no in seen:
-            continue
-        seen.add(source_no)
-        result.append({
-            "source_no": source_no,
-            "memory_id": row["memory_id"],
-            "memory_title": row["memory_title"],
-            "memory_status": row["memory_status"],
-            "memory_revision_id": row["memory_revision_id"],
-            "latest_emotion_card": None if row["card_id"] is None else {
-                "id": row["card_id"],
-                "title": row["card_title"],
-                "revision_id": row["card_revision_id"],
-                "revision_no": row["card_revision_no"],
-                "created_at": row["card_revision_created_at"],
-            },
-        })
-    return result[offset:] if limit is None else result[offset:offset + limit]
 
 
 def _save_revision(
     settings: Settings, persona_id: str, title: str, body: str, idempotency_key: str,
     *, entity_id: str | None, expected_revision_id: str | None,
-    source_memory_ids: list[str],
     origin: str = "curated",
     chat_source_user_message_id: str | None = None,
     card_source_ids: list[str] | None = None,
     edit_actor: str | None = None,
     preserve_card_revisions: bool = False,
+    _merge_source_ids: list[str] | None = None,
+    _prepared: daily_memory_store.PreparedRevision | None = None,
     _conn=None,
 ) -> dict[str, Any]:
     # 批次调用方持有整个发布事务；独立写入仍使用原有恢复流程。
@@ -179,12 +113,11 @@ def _save_revision(
     if origin not in {"chat", "curated", "reflection"}:
         raise InvalidRequest("T3 产生渠道无效")
     if origin == "chat":
-        # chat 渠道必须附当时的对话原文（用户消息）；T1 来源可为零。
+        # chat 渠道必须附当时的对话原文（用户消息）。
         if not chat_source_user_message_id:
             raise InvalidRequest("chat 渠道认知条目必须附当时的对话原文")
-        source_memory_ids = []
     elif origin == "reflection":
-        # 用户整理渠道：来源是被选中的反思卡，不写对话原文，T1 来源可为零。
+        # 用户整理渠道：来源是被选中的反思卡，不写对话原文。
         if chat_source_user_message_id is not None:
             raise InvalidRequest("reflection 渠道不写对话原文出处")
         if entity_id is None and not card_source_ids:
@@ -195,12 +128,19 @@ def _save_revision(
     content = f"# {title}\n\n{body}\n"
     content_bytes = content.encode("utf-8")
     sha256 = hashlib.sha256(content_bytes).hexdigest()
+    if _conn is not None and _prepared is None:
+        raise RuntimeError('批次产品必须在发布事务前准备正文文件')
+    if _prepared is not None and (
+        _conn is None or (entity_id is not None and entity_id != _prepared.entity_id) or _prepared.kind != 't3'
+        or _prepared.persona_id != persona_id or _prepared.sha256 != sha256
+    ):
+        raise RuntimeError('预写产物与本次版本不一致')
     digest = canonical_digest({
         "entity_id": entity_id,
+        **({"merge_sources": sorted(_merge_source_ids)} if _merge_source_ids is not None else {}),
         **({"edit_actor": edit_actor, "source_revision": expected_revision_id} if edit_actor else {}),
         "title": title,
         "body": body,
-        "source_memory_ids": source_memory_ids,
         "origin": origin,
         "chat_source_user_message_id": chat_source_user_message_id,
         "card_source_ids": list(card_source_ids or []),
@@ -216,7 +156,7 @@ def _save_revision(
                 raise NotFound("人格不存在或已归档")
             if origin == "chat":
                 source = conn.execute(
-                    "SELECT source.id FROM daily_source_messages source "
+                    "SELECT source.id FROM daily_visible_inputs source "
                     "JOIN daily_conversations conversation ON conversation.id=source.conversation_id "
                     "WHERE source.id=? AND conversation.persona_id=?",
                     (str(chat_source_user_message_id), persona_id),
@@ -242,14 +182,10 @@ def _save_revision(
                 return ({"id": entity_id, "revision_id": revision_id} if _conn is not None
                         else _read_revision(settings, entity_id, revision_id))
 
-            ordered_sources = (
-                [] if origin == "chat"
-                else _validate_sources(conn, persona_id, source_memory_ids)
-            )
             now = utcnow_iso()
             is_new = entity_id is None
             if is_new:
-                entity_id = new_id("t3")
+                entity_id = _prepared.entity_id if _prepared else new_id("t3")
                 conn.execute(
                     "INSERT INTO daily_self_awareness "
                     "(id,persona_id,title,status,origin,created_at,updated_at) "
@@ -288,10 +224,12 @@ def _save_revision(
                 "SELECT COALESCE(MAX(revision_no),0)+1 FROM daily_self_awareness_revisions "
                 "WHERE self_awareness_id=?", (entity_id,),
             ).fetchone()[0])
-            revision_id = new_id("t3rev")
+            revision_id = _prepared.revision_id if _prepared else new_id("t3rev")
             relative_path = (
                 f"personas/{persona_id}/self-awareness/{entity_id}/revisions/{revision_no:06d}.md"
             )
+            if _prepared:
+                relative_path = _prepared.relative_path
             conn.execute(
                 "INSERT INTO daily_self_awareness_revisions "
                 "(id,self_awareness_id,persona_id,revision_no,title,relative_path,sha256,body_chars,"
@@ -300,13 +238,7 @@ def _save_revision(
                 (revision_id, entity_id, persona_id, revision_no, title, relative_path,
                  sha256, len(body), digest, key, now),
             )
-            for source_no, memory_id in enumerate(ordered_sources, 1):
-                conn.execute(
-                    "INSERT INTO daily_self_awareness_t2_sources "
-                    "(revision_id,self_awareness_id,persona_id,source_no,memory_id,created_at) "
-                    "VALUES (?,?,?,?,?,?)",
-                    (revision_id, entity_id, persona_id, source_no, memory_id, now),
-                )
+            conn.execute("UPDATE daily_self_awareness_revisions SET edit_actor=? WHERE id=?", (edit_actor or 'assistant', revision_id))
             if origin == "chat":
                 # 先写出处、后翻 state：current 门槛触发器要求本版已有 ≥1 条原文。
                 conn.execute(
@@ -340,10 +272,28 @@ def _save_revision(
                     (revision_id, entity_id, persona_id, card_no, card_id,
                      card_revision_id, now),
                 )
+            if expected_revision_id:
+                record_predecessors(conn, persona_id, entity_id, revision_id,
+                                    [(entity_id, expected_revision_id)])
+            if _merge_source_ids is not None:
+                predecessors = []
+                for member in _merge_source_ids:
+                    previous = conn.execute(
+                        "SELECT current_revision_id FROM daily_self_awareness WHERE id=? AND persona_id=? "
+                        "AND status IN ('active','inactive')", (member,persona_id)).fetchone()
+                    if previous is None or not previous[0]:
+                        raise NotFound('合并前身不存在或人格不符')
+                    predecessors.append((member,previous[0]))
+                record_predecessors(conn, persona_id, entity_id, revision_id, predecessors)
             _event(conn, entity_id, persona_id, "daily.self_awareness.revision_prepared",
-                   {"revision_no": revision_no, "source_t2_count": len(ordered_sources),
-                    **({"edit_actor": edit_actor} if edit_actor else {})}, revision_id)
-        _write_pending(settings, conn, persona_id, entity_id, revision_id, content, sha256)
+                   {"revision_no": revision_no,
+                    **{"edit_actor": edit_actor or "assistant"}}, revision_id)
+        if _prepared:
+            _finalize(conn, entity_id, revision_id)
+            from . import daily_recall_index
+            daily_recall_index.enqueue_for_self_awareness(conn, settings, str(entity_id))
+        else:
+            _write_pending(settings, conn, persona_id, entity_id, revision_id, content, sha256)
         return ({"id": entity_id, "revision_id": revision_id} if _conn is not None
                 else _read_revision(settings, entity_id, revision_id))
     finally:
@@ -365,8 +315,8 @@ def _write_pending(
         raise Conflict("T3 写入内容与待提交版本摘要不一致；已保留现场")
     if row["state"] == "pending":
         try:
-            daily_memories._atomic_write(
-                daily_memories._memory_root(settings), str(row["relative_path"]), content, sha256
+            daily_memory_store._atomic_write(
+                daily_memory_store._memory_root(settings), str(row["relative_path"]), content, sha256
             )
             with (nullcontext(conn) if conn.in_transaction else tx(conn)):
                 current = conn.execute(
@@ -374,6 +324,8 @@ def _write_pending(
                 ).fetchone()
                 if current is not None and current["state"] == "pending":
                     _finalize(conn, entity_id, revision_id)
+                    from . import daily_recall_index
+                    daily_recall_index.enqueue_for_self_awareness(conn, settings, str(entity_id))
         except Exception:
             try:
                 with (nullcontext(conn) if conn.in_transaction else tx(conn)):
@@ -426,10 +378,7 @@ def _finalize(conn, entity_id: str, revision_id: str) -> None:
     )
     _event(conn, str(entity_id), str(entity["persona_id"]),
            "daily.self_awareness.revision_committed",
-           {"revision_no": revision["revision_no"], "source_t2_count": int(conn.execute(
-               "SELECT COUNT(*) FROM daily_self_awareness_t2_sources WHERE revision_id=?",
-               (revision_id,),
-           ).fetchone()[0])}, revision_id)
+           {"revision_no": revision["revision_no"]}, revision_id)
 
 
 _LINKED_MEMBER_LIMIT = 20
@@ -490,11 +439,7 @@ def _read_revision(
         if row["state"] == "inconsistent":
             raise ServiceUnavailable("T3 版本已标记为不一致；已保留现场")
         body = _read_body(settings, row)
-        total_sources = int(conn.execute(
-            "SELECT COUNT(*) FROM daily_self_awareness_t2_sources WHERE revision_id=?",
-            (revision_id,),
-        ).fetchone()[0])
-        sources = _current_source_rows(conn, entity_id, revision_id, offset=offset, limit=limit)
+        cards, predecessors = revision_sources(conn, str(row["persona_id"]), entity_id, revision_id)
         chat_sources = [dict(item) for item in conn.execute(
             "SELECT source_user_message_id, created_at FROM daily_self_awareness_chat_sources "
             "WHERE revision_id=? ORDER BY created_at, source_user_message_id",
@@ -510,11 +455,10 @@ def _read_revision(
             "revision_no": row["revision_no"],
             "created_at": row["created_at"],
             "markdown": body,
-            "source_t2_count": total_sources,
-            "source_t2_total": total_sources,
-            "source_t2": sources,
-            "source_t2_offset": offset,
-            "source_t2_has_more": offset + len(sources) < total_sources,
+            "source_cards": cards,
+            "source_predecessors": predecessors[offset:offset + limit] if limit else predecessors[offset:],
+            "source_predecessor_count": len(predecessors),
+            "source_predecessor_has_more": bool(limit and offset + limit < len(predecessors)),
             "source_chat": chat_sources,
             "source_chat_count": len(chat_sources),
             "linked": linked,
@@ -524,13 +468,10 @@ def _read_revision(
         conn.close()
 
 
-def create_self_awareness(
-    settings: Settings, persona_id: str, title: str, body: str,
-    source_memory_ids: list[str], idempotency_key: str,
-) -> dict[str, Any]:
+def create_self_awareness(settings: Settings, persona_id: str, title: str, body: str,
+                          idempotency_key: str) -> dict[str, Any]:
     return _save_revision(settings, persona_id, title, body, idempotency_key,
-                          entity_id=None, expected_revision_id=None,
-                          source_memory_ids=source_memory_ids)
+                          entity_id=None, expected_revision_id=None)
 
 
 def create_chat_self_awareness(
@@ -538,11 +479,11 @@ def create_chat_self_awareness(
     source_user_message_id: str, idempotency_key: str,
 ) -> dict[str, Any]:
     """日常自主形成认知条目（chat 渠道）：附当时的对话原文（用户消息），
-    不要求 T1 来源。门槛由 ``trg_daily_self_awareness_minimum_sources`` 兜底。
+    不要求旧记忆来源。聊天渠道的门槛由 ``trg_daily_self_awareness_minimum_sources`` 兜底。
     """
     return _save_revision(settings, persona_id, title, body, idempotency_key,
                           entity_id=None, expected_revision_id=None,
-                          source_memory_ids=[], origin="chat",
+                          origin="chat",
                           chat_source_user_message_id=source_user_message_id)
 
 
@@ -553,7 +494,7 @@ def revise_chat_self_awareness(
     """chat 渠道认知条目修订：每个版本都必须带对话原文（门槛触发器逐版核验）。"""
     return _save_revision(settings, persona_id, title, body, idempotency_key,
                           entity_id=entity_id, expected_revision_id=expected_revision_id,
-                          source_memory_ids=[], origin="chat",
+                          origin="chat",
                           chat_source_user_message_id=source_user_message_id)
 
 
@@ -564,7 +505,7 @@ def create_reflection_self_awareness(
     """用户整理（reflection 渠道）：来源是被选中的反思心语卡，不要求对话原文。"""
     return _save_revision(settings, persona_id, title, body, idempotency_key,
                           entity_id=None, expected_revision_id=None,
-                          source_memory_ids=[], origin="reflection",
+                          origin="reflection",
                           card_source_ids=card_ids)
 
 
@@ -606,56 +547,47 @@ def _current_entity(settings: Settings, entity_id: str, persona_id: str | None =
         conn.close()
 
 
-def revise_self_awareness(
-    settings: Settings, entity_id: str, persona_id: str, title: str, body: str,
-    add_memory_ids: list[str], idempotency_key: str, expected_revision_id: str,
-) -> dict[str, Any]:
-    current = _current_entity(settings, entity_id, persona_id)
+def revise_self_awareness(settings: Settings, entity_id: str, persona_id: str, title: str,
+                          body: str, idempotency_key: str, expected_revision_id: str) -> dict[str, Any]:
+    entity = _current_entity(settings, entity_id, persona_id)
     conn = connect(settings.db_path)
     try:
-        prior = [str(row[0]) for row in conn.execute(
-            "SELECT memory_id FROM daily_self_awareness_t2_sources "
-            "WHERE self_awareness_id=? AND revision_id=? ORDER BY source_no",
-            (entity_id, current["current_revision_id"]),
-        ).fetchall()]
+        origin = conn.execute("SELECT origin FROM daily_self_awareness WHERE id=? AND persona_id=?",
+                              (entity_id, persona_id)).fetchone()[0]
+        chat = conn.execute("SELECT source_user_message_id FROM daily_self_awareness_chat_sources "
+                            "WHERE revision_id=? AND persona_id=? ORDER BY created_at,source_user_message_id LIMIT 1",
+                            (expected_revision_id, persona_id)).fetchone()
     finally:
         conn.close()
-    additions = list(dict.fromkeys(add_memory_ids or []))
-    sources = prior + [item for item in additions if item not in set(prior)]
     return _save_revision(settings, persona_id, title, body, idempotency_key,
                           entity_id=entity_id, expected_revision_id=expected_revision_id,
-                          source_memory_ids=sources)
+                          origin=origin, chat_source_user_message_id=chat[0] if origin == 'chat' and chat else None,
+                          preserve_card_revisions=origin == 'reflection', edit_actor='owner')
 
 
-def merge_self_awareness(
-    settings: Settings, target_id: str, persona_id: str, source_t3_ids: list[str],
-    title: str, body: str, idempotency_key: str, expected_revision_id: str,
-) -> dict[str, Any]:
-    target = _current_entity(settings, target_id, persona_id)
-    if not isinstance(source_t3_ids, list) or not source_t3_ids or len(source_t3_ids) > 20:
-        raise InvalidRequest("合并时至少指定 1 条、最多 20 条来源 T3")
-    if target_id in source_t3_ids or len(set(source_t3_ids)) != len(source_t3_ids):
-        raise InvalidRequest("合并来源不能包含目标 T3 或重复 ID")
+def merge_self_awareness(settings: Settings, target_id: str, persona_id: str, source_t3_ids: list[str],
+                         title: str, body: str, idempotency_key: str, expected_revision_id: str) -> dict[str, Any]:
+    if (not isinstance(source_t3_ids, list) or not 1 <= len(source_t3_ids) <= 20
+            or not all(isinstance(x,str) for x in source_t3_ids)
+            or target_id in source_t3_ids or len(set(source_t3_ids)) != len(source_t3_ids)):
+        raise InvalidRequest('合并须指定 1 至 20 条不重复的其他 T3')
+    _current_entity(settings, target_id, persona_id)
     conn = connect(settings.db_path)
     try:
-        ids = [str(row[0]) for row in conn.execute(
-            "SELECT memory_id FROM daily_self_awareness_t2_sources "
-            "WHERE self_awareness_id=? AND revision_id=? ORDER BY source_no",
-            (target_id, target["current_revision_id"]),
-        ).fetchall()]
-        for source_id in source_t3_ids:
-            source = _current_entity(settings, source_id, persona_id)
-            ids.extend(str(row[0]) for row in conn.execute(
-                "SELECT memory_id FROM daily_self_awareness_t2_sources "
-                "WHERE self_awareness_id=? AND revision_id=? ORDER BY source_no",
-                (source_id, source["current_revision_id"]),
-            ).fetchall())
-        sources = list(dict.fromkeys(ids))
+        origin = conn.execute('SELECT origin FROM daily_self_awareness WHERE id=? AND persona_id=?',
+                              (target_id,persona_id)).fetchone()[0]
+        chat = conn.execute('SELECT source_user_message_id FROM daily_self_awareness_chat_sources '
+                            'WHERE revision_id=? AND persona_id=? ORDER BY created_at,source_user_message_id LIMIT 1',
+                            (expected_revision_id,persona_id)).fetchone()
     finally:
         conn.close()
+    # Freeze predecessor heads in the same preparation transaction as the new
+    # revision. File publication retains the ordinary pending/recovery boundary.
     return _save_revision(settings, persona_id, title, body, idempotency_key,
-                          entity_id=target_id, expected_revision_id=expected_revision_id,
-                          source_memory_ids=sources)
+                          entity_id=target_id, expected_revision_id=expected_revision_id, origin=origin,
+                          chat_source_user_message_id=chat[0] if origin=='chat' and chat else None,
+                          preserve_card_revisions=origin=='reflection', edit_actor='owner',
+                          _merge_source_ids=source_t3_ids)
 
 
 def set_self_awareness_status(settings: Settings, entity_id: str, persona_id: str, status: str) -> dict[str, Any]:
@@ -677,6 +609,8 @@ def set_self_awareness_status(settings: Settings, entity_id: str, persona_id: st
                 "UPDATE daily_self_awareness SET status=?,updated_at=? WHERE id=?",
                 (status, now, entity_id),
             )
+            from . import daily_recall_index
+            daily_recall_index.enqueue_for_self_awareness(conn, settings, entity_id)
             _event(conn, entity_id, persona_id, "daily.self_awareness.status_changed",
                    {"from": row["status"], "to": status}, str(row["current_revision_id"]))
     finally:
@@ -690,7 +624,7 @@ def read_self_awareness(
 ) -> dict[str, Any]:
     """读取 T3 正文与来源索引；persona_id 语义见 _current_entity。"""
     if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 5:
-        raise InvalidRequest("T3 来源分页范围无效；每次最多返回 5 个 T2")
+        raise InvalidRequest("T3 来源分页范围无效；每次最多返回 5 个前身版本")
     entity = _current_entity(settings, entity_id, persona_id)
     selected_revision = revision_id or str(entity["current_revision_id"])
     conn = connect(settings.db_path)
@@ -715,9 +649,7 @@ def list_self_awareness_revisions(
     conn = connect(settings.db_path)
     try:
         rows = conn.execute(
-            "SELECT revision.id,revision.revision_no,revision.title,revision.state,revision.created_at,"
-            "(SELECT COUNT(*) FROM daily_self_awareness_t2_sources source "
-            "WHERE source.revision_id=revision.id) AS source_t2_count "
+            "SELECT revision.id,revision.revision_no,revision.title,revision.state,revision.created_at "
             "FROM daily_self_awareness_revisions revision WHERE revision.self_awareness_id=? "
             "AND revision.state IN ('current','superseded') ORDER BY revision.revision_no DESC",
             (entity_id,),
@@ -727,30 +659,6 @@ def list_self_awareness_revisions(
         conn.close()
 
 
-def read_self_awareness_t2(
-    settings: Settings, entity_id: str, memory_id: str, revision_id: str | None = None,
-    *, persona_id: str | None = None,
-) -> dict[str, Any]:
-    """沿 T3 读其来源 T2；persona_id 语义见 _current_entity。"""
-    entity = _current_entity(settings, entity_id, persona_id)
-    selected_revision_id = revision_id or str(entity["current_revision_id"])
-    conn = connect(settings.db_path)
-    try:
-        row = conn.execute(
-            "SELECT 1 FROM daily_self_awareness_t2_sources "
-            "WHERE self_awareness_id=? AND revision_id=? AND memory_id=?",
-            (entity_id, selected_revision_id, memory_id),
-        ).fetchone()
-        if row is None:
-            raise NotFound("该 T2 不属于这条 T3 的当前版本")
-        persona_id = str(entity["persona_id"])
-    finally:
-        conn.close()
-    memory = daily_memories.read_memory(settings, memory_id)
-    if memory["persona_id"] != persona_id:
-        raise NotFound("T2 不属于当前人格")
-    # read_memory 动态返回 T1 当前正文和最新有效心语卡；历史卡版本仍由原卡 API 查询。
-    return {"t3_id": entity_id, "t3_revision_id": selected_revision_id, "t2": memory}
 
 
 def list_self_awareness(
@@ -771,10 +679,8 @@ def list_self_awareness(
         ).fetchone()[0])
         rows = conn.execute(
             "SELECT entity.id,entity.persona_id,entity.title,entity.status,entity.current_revision_id,"
-            "revision.revision_no,revision.created_at AS revision_created_at,"
-            "(SELECT COUNT(*) FROM daily_self_awareness_t2_sources source "
-            "WHERE source.self_awareness_id=entity.id AND source.revision_id=entity.current_revision_id) "
-            "AS source_t2_count FROM daily_self_awareness entity "
+            "revision.revision_no,revision.created_at AS revision_created_at "
+            "FROM daily_self_awareness entity "
             "JOIN daily_self_awareness_revisions revision ON revision.id=entity.current_revision_id "
             f"WHERE entity.persona_id=? AND entity.status IN ({marks}) "
             "AND revision.state='current' ORDER BY entity.updated_at DESC,entity.id LIMIT ? OFFSET ?",
@@ -802,11 +708,11 @@ def recover_pending(settings: Settings) -> list[str]:
     recovered: list[str] = []
     for row in pending:
         try:
-            path = daily_memories._resolve_memory_path(
-                daily_memories._memory_root(settings), str(row["relative_path"])
+            path = daily_memory_store._resolve_memory_path(
+                daily_memory_store._memory_root(settings), str(row["relative_path"])
             )
             content = path.read_bytes()
-        except (OSError, daily_memories.PathSecurityError):
+        except (OSError, daily_memory_store.PathSecurityError):
             continue
         if hashlib.sha256(content).hexdigest() != str(row["sha256"]):
             continue
@@ -822,3 +728,37 @@ def recover_pending(settings: Settings) -> list[str]:
     return recovered
 
 
+
+
+def record_predecessors(conn, persona_id, entity_id, revision_id, predecessors, *, run_id=None):
+    frozen = []
+    for member, member_revision in predecessors:
+        row = conn.execute("SELECT 1 FROM daily_self_awareness_revisions WHERE id=? AND self_awareness_id=? "
+                           "AND persona_id=? AND state IN ('current','superseded')",
+                           (member_revision, member, persona_id)).fetchone()
+        if row is None:
+            raise Conflict('认知前身版本不存在或人格不符')
+        frozen.append({'id': member, 'revision_id': member_revision})
+    _event(conn, entity_id, persona_id, 'daily.self_awareness.predecessors',
+           {'predecessors': frozen, 'run_id': run_id}, revision_id)
+
+
+def revision_sources(conn, persona_id, entity_id, revision_id):
+    cards = [dict(r) for r in conn.execute(
+        "SELECT s.card_id,s.card_revision_id,r.title FROM daily_self_awareness_card_sources s "
+        "JOIN daily_emotion_card_revisions r ON r.id=s.card_revision_id AND r.card_id=s.card_id "
+        "AND r.persona_id=s.persona_id WHERE s.self_awareness_id=? AND s.revision_id=? AND s.persona_id=? "
+        "ORDER BY s.source_no", (entity_id, revision_id, persona_id))]
+    predecessors = []
+    for r in conn.execute("SELECT payload FROM daily_self_awareness_events WHERE self_awareness_id=? "
+                          "AND revision_id=? AND persona_id=? AND type='daily.self_awareness.predecessors' ORDER BY seq",
+                          (entity_id, revision_id, persona_id)):
+        for member in json.loads(r['payload']).get('predecessors', []):
+            verified = conn.execute("SELECT title FROM daily_self_awareness_revisions WHERE id=? AND self_awareness_id=? "
+                                    "AND persona_id=? AND state IN ('current','superseded')",
+                                    (member['revision_id'], member['id'], persona_id)).fetchone()
+            if verified is not None:
+                predecessors.append({**member, 'title': verified['title']})
+    # Owner edits inherit the frozen provenance of the immediately preceding
+    # revision through an explicit receipt, never the predecessor's current head.
+    return cards, predecessors

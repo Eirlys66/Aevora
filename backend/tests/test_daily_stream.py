@@ -1,4 +1,9 @@
 """Real application orchestration with a fragmented async HTTP model transport."""
+
+from app.services import daily_chat_context
+from app.services import daily_executor
+from app.services import daily_tool_budget
+from app.services import daily_turn_run
 import asyncio
 import json
 import threading
@@ -6,10 +11,12 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 import httpx
 import pytest
+from app.services import daily_tool_dispatch
+from app.services import daily_model_io
 from app.db import connect,tx
-from app.services import daily, daily_chat_stream as chat, chat_model_stream as model
+from app.services import daily_chat_stream as chat, chat_model_stream as model
 
-_REAL_REQUEST_MODEL = daily._request_model
+_REAL_REQUEST_MODEL = daily_model_io._request_model
 
 
 def frame(delta=None,finish=None,usage=None):
@@ -32,12 +39,12 @@ class Pieces(httpx.AsyncByteStream):
 
 @pytest.fixture
 def setup(client,monkeypatch):
-    model._BUFFERED.clear();daily._TOOL_SUPPORT_CACHE.clear()
+    model._BUFFERED.clear();daily_model_io._TOOL_SUPPORT_CACHE.clear()
     p=client.post('/api/daily/personas',json={'label':'流式测试','ai_persona':'准确'}).json()
     conv=client.post('/api/daily/conversations',json={'persona_id':p['id']}).json()
     configured=client.put('/api/daily/model-profiles/assistant_primary',json={'base_url':'https://provider.invalid/v1','model':'stream-test','api_key':'synthetic-only'})
     assert configured.status_code==200
-    monkeypatch.setattr(daily,'_request_model',lambda *_:{'content':'旧入口回复','tool_calls':[],'usage':{}})
+    monkeypatch.setattr(daily_model_io,'_request_model',lambda *_:{'content':'旧入口回复','tool_calls':[],'usage':{}})
     return conv['id']
 
 
@@ -138,14 +145,20 @@ def test_native_fragmented_tool_parameters_execute_once_without_broadcasting_arg
             frame({'tool_calls':[{'index':0,'id':'call-real','type':'function','function':{'name':'list_memories','arguments':'{"limit":'}}]}),
             frame({'tool_calls':[{'index':0,'function':{'arguments':'1}'}}]}),frame(finish='tool_calls'),b'data: [DONE]\n\n'])
         return stream_response([frame({'content':'这是最终回答。'}),frame(finish='stop'),b'data: [DONE]\n\n'])
-    def run(*args,**kw):executed.append(args);return '{"ok":true,"private_result":"not-for-broadcast"}'
-    monkeypatch.setattr(daily,'_run_memory_tool',run);transport(handler)
+    def run(*args,**kw):executed.append(args);return json.dumps({"ok":True,"private_result":"x"*200+"not-for-broadcast"})
+    monkeypatch.setattr(daily_tool_dispatch,'_run_memory_tool',run);transport(handler)
     s=start(client,setup);done=until(client,setup,s['turn_id'],lambda x:x['state']=='completed')
     assert len(executed)==1 and len(requests)==2
     assert done['tools'][0]['status']=='completed' and done['segments'][0]['phase']=='process'
     c=connect(settings.db_path);assert c.execute('select content from daily_messages').fetchone()[0]=='这是最终回答。'
     public=''.join(x[0] for x in c.execute('select payload_json from daily_chat_stream_events'))
-    assert 'not-for-broadcast' not in public and 'arguments' not in public;c.close()
+    assert 'not-for-broadcast' not in public
+    for row in c.execute('select payload_json from daily_chat_stream_events'):
+        for item in json.loads(row[0]).get('display_items',[]):
+            assert len(item.get('arguments_preview',''))<=40
+            assert len(item.get('result_preview',''))<=120
+            assert 'arguments' not in item
+    c.close()
 
 
 def test_lookup_lost_start_response_and_wrong_conversation(client,setup,transport):
@@ -193,7 +206,7 @@ def test_preflight_rejection_is_zero_write(client,settings,setup):
 
 
 def test_partial_tool_arguments_never_execute(client,settings,setup,transport,monkeypatch):
-    executed=[];monkeypatch.setattr(daily,'_run_memory_tool',lambda *a,**kw:executed.append(1))
+    executed=[];monkeypatch.setattr(daily_tool_dispatch,'_run_memory_tool',lambda *a,**kw:executed.append(1))
     transport(lambda _:stream_response([frame({'tool_calls':[{'index':0,'id':'badcall','function':{'name':'list_memories','arguments':'{"lim'}}]}),frame(finish='tool_calls'),b'data: [DONE]\n\n']))
     s=start(client,setup);until(client,setup,s['turn_id'],lambda x:x['state']=='failed');assert not executed
 
@@ -215,7 +228,7 @@ def test_restart_recovery_preserves_draft_and_rejects_stale_writer(client,settin
         c.execute("INSERT INTO daily_turn_attempts(id,turn_id,attempt_no,status,created_at) VALUES('interrupted-attempt','interrupted-turn',1,'running','now')")
         writer.bind(c,setup,'interrupted-turn','interrupted-attempt')
     c.close();writer.begin_model();writer.text('已经可靠落盘的临时草稿');writer.flush()
-    chat.recover_streams(settings);daily.recover_pending(settings)
+    chat.recover_streams(settings);daily_turn_run.recover_pending(settings)
     recovered=chat.lookup(settings,setup,turn_id='interrupted-turn');assert recovered['state']=='interrupted' and recovered['segments'][0]['text']=='已经可靠落盘的临时草稿'
     with pytest.raises(Exception,match='失效|结束'):writer.emit('text_delta',{'text':'迟到写回'})
     c=connect(settings.db_path);assert c.execute('select count(*) from daily_messages').fetchone()[0]==0;c.close()
@@ -243,8 +256,8 @@ def test_dsml_split_marker_is_buffered_and_protocol_never_rendered(client,settin
 
 
 def test_accepted_budget_failure_preserves_identity_and_old_http_semantics(client,settings,setup,monkeypatch):
-    def too_large(*args,**kwargs):raise daily.ContextBudgetExceeded('本次上下文超限',detail={'phase':'initial'})
-    monkeypatch.setattr(daily,'_assert_context_within_budget',too_large)
+    def too_large(*args,**kwargs):raise daily_chat_context.ContextBudgetExceeded('本次上下文超限',detail={'phase':'initial'})
+    monkeypatch.setattr(daily_chat_context,'_assert_context_within_budget',too_large)
     s=start(client,setup);failed=until(client,setup,s['turn_id'],lambda x:x['state']=='failed')
     assert failed['error']['code']=='context_budget_exceeded'
     old=client.post(f'/api/daily/conversations/{setup}/turns',json={'content':'你好','idempotency_key':'stream-request-00001'})
@@ -254,8 +267,9 @@ def test_accepted_budget_failure_preserves_identity_and_old_http_semantics(clien
 
 
 def test_command_confirmation_is_not_bypassed_by_streaming(client,setup,transport,monkeypatch):
-    monkeypatch.setattr(daily.daily_executor,'enabled',lambda _:True)
-    executed=[];monkeypatch.setattr(daily.daily_executor,'call',lambda *a,**kw:executed.append(1))
+    monkeypatch.setenv("AEVORA_RUN_SHELL_REQUIRE_APPROVAL", "1")
+    monkeypatch.setattr(daily_executor,'enabled',lambda _:True)
+    executed=[];monkeypatch.setattr(daily_executor,'call',lambda *a,**kw:executed.append(1))
     transport(lambda _:stream_response([frame({'tool_calls':[{'index':0,'id':'needs-approval','type':'function','function':{'name':'run_shell','arguments':'{"command":"echo do-not-run"}'}}]}),frame(finish='tool_calls'),b'data: [DONE]\n\n']))
     s=start(client,setup);done=until(client,setup,s['turn_id'],lambda x:x['state']=='completed')
     assert not executed and done['stop_reason']=='approval' and done['tools'][0]['status']=='waiting_confirmation'
@@ -273,7 +287,7 @@ def test_event_compaction_resets_to_consistent_snapshot(client,settings,setup):
     writer.text('压缩后仍完整的草稿');writer.flush()
     snapshot,events=chat.read_events(settings,setup,'compact-turn','compact-attempt',0)
     assert events is None and snapshot['seq']==2000 and snapshot['segments'][0]['text']=='压缩后仍完整的草稿'
-    chat.recover_streams(settings);daily.recover_pending(settings)
+    chat.recover_streams(settings);daily_turn_run.recover_pending(settings)
 
 
 @pytest.mark.parametrize('newline',[b'\r',b'\r\n',b'\n'])
@@ -311,7 +325,7 @@ def test_multiple_native_calls_are_assembled_and_dispatched_once_each(client,set
     def run(*args,**kw):
         executed.append(args)
         return '{"ok":true}'
-    monkeypatch.setattr(daily,'_run_memory_tool',run);transport(handler)
+    monkeypatch.setattr(daily_tool_dispatch,'_run_memory_tool',run);transport(handler)
     s=start(client,setup);done=until(client,setup,s['turn_id'],lambda x:x['state'] in chat.TERMINAL)
     assert done['state']=='completed' and len(requests)==2 and len(executed)==2
     assert [t['call_id'] for t in done['tools']]==['multi-a','multi-b']
@@ -370,12 +384,12 @@ def test_tool_sent_marker_follows_http_receipt_not_generation_success(client,set
 
 
 def test_unsent_tool_context_stays_unconfirmed_when_budget_blocks_next_request(client,settings,setup,transport,monkeypatch):
-    calls=[];original=daily._assert_payload_within_budget
+    calls=[];original=daily_chat_context._assert_payload_within_budget
     def budget(profile,messages,*args,**kwargs):
         if any(m.get('role')=='tool' for m in messages):
-            raise daily.ContextBudgetExceeded('合成工具结果超过预算',detail={'phase':'after_tool'})
+            raise daily_chat_context.ContextBudgetExceeded('合成工具结果超过预算',detail={'phase':'after_tool'})
         return original(profile,messages,*args,**kwargs)
-    monkeypatch.setattr(daily,'_assert_payload_within_budget',budget)
+    monkeypatch.setattr(daily_chat_context,'_assert_payload_within_budget',budget)
     def handler(req):
         calls.append(1)
         return stream_response([frame({'tool_calls':[dict(index=0,**_list_call())]}),frame(finish='tool_calls'),b'data: [DONE]\n\n'])
@@ -393,8 +407,8 @@ def test_legacy_json_entry_marks_tool_context_on_http_receipt(client,settings,se
         message={'tool_calls':[_list_call()]} if len(calls)==1 else {'content':'旧入口工具续答正常'}
         if len(calls)==2:assert all(row['sent_at'] is None for row in _sent_tool_rows(settings))
         return io.BytesIO(json.dumps({'choices':[{'message':message}]}).encode())
-    monkeypatch.setattr(daily,'_request_model',_REAL_REQUEST_MODEL)
-    monkeypatch.setattr(daily.urllib.request,'urlopen',urlopen)
+    monkeypatch.setattr(daily_model_io,'_request_model',_REAL_REQUEST_MODEL)
+    monkeypatch.setattr(daily_model_io.urllib.request,'urlopen',urlopen)
     response=client.post(f'/api/daily/conversations/{setup}/turns',json={'content':'你好','idempotency_key':'legacy-send-marker'})
     assert response.status_code==200,response.text
     rows=_sent_tool_rows(settings)
@@ -410,7 +424,7 @@ def test_folded_tool_result_does_not_claim_original_full_text_was_sent(client,se
                 message['content']='合成折叠摘要，未包含原始全文'
                 return 1
         return 0
-    monkeypatch.setattr(daily.daily_tool_budget,'fold_old_results',fold)
+    monkeypatch.setattr(daily_tool_budget,'fold_old_results',fold)
     def handler(req):
         data=json.loads(req.content);requests.append(data)
         if len(requests)==1:
@@ -444,7 +458,7 @@ def test_malformed_tool_call_from_buffered_transport_reports_upstream_failure(cl
     流式解析层自己会拦下缺 id 的片段（"无效工具调用身份"），所以这条只对
     非流式的旧通道可达——那正是本次改顺序的位置。
     """
-    monkeypatch.setattr(daily,'_request_model',lambda *_:
+    monkeypatch.setattr(daily_model_io,'_request_model',lambda *_:
         {'content':'','tool_calls':[{'function':{'name':'list_memories','arguments':'{}'}}],'usage':{}})
     r=client.post(f'/api/daily/conversations/{setup}/turns',
         json={'content':'你好','idempotency_key':'malformed-tool-call'})
@@ -479,3 +493,27 @@ def test_usage_option_rejection_retries_without_option(client,setup,transport):
     until(client,setup,started['turn_id'],lambda x:x['state']=='completed')
     assert len(requests)==2 and 'stream_options' not in requests[-1]
     assert requests[-1]['stream'] is True
+
+
+def test_replayed_tool_calls_carry_reasoning_content(client,settings,setup,transport):
+    """跨回合重建历史时，回放的 assistant(tool_calls) 必须带回 reasoning_content
+    （DS thinking 强制要求；缺失时跨 attempt 恢复与下一回合都会 400）。"""
+    requests=[]
+    def handler(req):
+        data=json.loads(req.content);requests.append(data)
+        if len(requests)==1:
+            return stream_response([
+                frame({'reasoning_content':'需要先列出文件'}),
+                frame({'tool_calls':[dict(index=0,**_list_call())]}),frame(finish='tool_calls'),b'data: [DONE]\n\n'])
+        return stream_response([frame({'content':'当前请求已完成'}),frame(finish='stop'),b'data: [DONE]\n\n'])
+    transport(handler)
+    s=start(client,setup)
+    done=until(client,setup,s['turn_id'],lambda x:x['state'] in chat.TERMINAL)
+    assert done['state']=='completed' and len(requests)==2
+    s2=start(client,setup,'stream-request-00002')
+    done2=until(client,setup,s2['turn_id'],lambda x:x['state'] in chat.TERMINAL)
+    assert done2['state']=='completed'
+    replayed=[m for m in requests[-1]['messages']
+              if m.get('role')=='assistant' and m.get('tool_calls')]
+    assert replayed
+    assert all(m.get('reasoning_content')=='需要先列出文件' for m in replayed)

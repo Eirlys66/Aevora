@@ -1,4 +1,4 @@
-"""HTTP 层依赖。"""
+"""FastAPI 路由依赖。"""
 
 from __future__ import annotations
 

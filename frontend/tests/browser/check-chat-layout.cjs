@@ -1,7 +1,7 @@
 // Bounded static preview + synthetic APIs. Never connects to a running Aevora instance.
 const { chromium, expect } = require('playwright/test');
 const http = require('node:http'), fs = require('node:fs'), path = require('node:path'), os = require('node:os'), assert = require('node:assert/strict');
-const DIST = path.resolve(__dirname, '../../dist');
+const DIST = process.env.AEVORA_QA_DIST || path.resolve(__dirname, '../../dist');
 const OUT = process.env.AEVORA_QA_OUT || fs.mkdtempSync(path.join(os.tmpdir(), 'aevora-chat-layout-'));
 fs.mkdirSync(OUT, { recursive: true });
 const now = new Date().toISOString();
@@ -46,8 +46,14 @@ let browser;
       const request = route.request(), url = new URL(request.url()), endpoint = url.pathname.replace('/api', '');
       let body;
       if (endpoint === '/access') body = { token_required: false };
+      else if (endpoint === '/daily/autonomy/settings') body = [{ persona_id: persona.id, label: persona.label,
+        timezone: 'Asia/Shanghai', natural_wake_enabled: true, natural_wake_probability: .2, natural_check_interval_minutes: 15,
+        cooldown_minutes: 120, natural_wake_limit: 5, scheduled_wake_limit: 20, quiet_hours_enabled: true, quiet_start: '23:00', quiet_end: '08:00' }];
+      else if (endpoint === '/daily/background/settings' && request.method() === 'GET') body = { cognition_review_enabled: false, nightly_consolidation_enabled: false };
       else if (endpoint === '/daily/personas') body = { personas: [persona, { ...persona, id: 'other-persona', label: '溯光' }] };
       else if (endpoint === '/daily/home-cards') body = { bindings: { soren: persona.id, astar: 'other-persona' } };
+      else if (endpoint === `/daily/personas/${persona.id}/core` && request.method() === 'GET') body = { id: persona.id, label: persona.label, ai_persona: '', user_persona: '', core_revision: 1, status: 'active', created_at: now, updated_at: now };
+      else if (endpoint === `/daily/personas/${persona.id}/worldbook-blocks` && request.method() === 'GET') body = { blocks: [], total: 0, total_all: 0, active_count: 0, on_demand_count: 0, disabled_count: 0, offset: 0, limit: 20, has_more: false, next_offset: 0 };
       else if (endpoint.endsWith('/emotion-cards/unattached')) body = { cards: [], count: 0 };
       else if (endpoint === `/daily/personas/${persona.id}/conversations`) body = { conversations };
       else if (endpoint === '/daily/conversations' && request.method() === 'POST') {
@@ -87,6 +93,8 @@ let browser;
         body={...nativeLogin,state:nativeState,message:labels[nativeState],...(nativeState==='connected'?{account_id:chatGPTAccount.id}:{})};
       }
       else if (endpoint === '/daily/model-profiles') body = { profiles: modelProfiles, roles: {} };
+      else if (endpoint === '/daily/model-reasoning-options' && request.method() === 'GET') body = { options: ['default'] };
+      else if (endpoint === '/daily/search-api' && request.method() === 'GET') body = { configured: false, base_url: 'https://search.invalid', credential_configured: false, count: 5, default_base_url: 'https://search.invalid', default_count: 5 };
       else if (endpoint === '/daily/chatgpt/accounts') body = { accounts: [chatGPTAccount] };
       else if (endpoint.endsWith('/chatgpt/accounts/synthetic-account/models')) body = { models: [{id:'subscription-model',name:'Synthetic subscription model'}] };
       else if (endpoint === '/daily/chatgpt/check') { modelChecks++; const data=request.postDataJSON(); assert.equal(data.account_id,'synthetic-account'); body={completed:true,message:'订阅请求已完成，连接可用。'}; }
@@ -96,7 +104,14 @@ let browser;
         Object.assign(profile,data,{credential_configured:true});body=profile;
       }
       else if (endpoint.endsWith('/model-profiles/assistant_primary/available-models')) body={models:['original-api-model']};
+      else if (/^\/starcore\/conversations\/[^/]+\/seen$/.test(endpoint) && request.method() === 'POST') {
+        assert(conversations.some(item => item.id === endpoint.split('/')[3]));
+        assert(request.postDataJSON().message_ids.every(id => ['message-0', 'message-2', 'message-4'].includes(id)));
+        body = { ok: true };
+      }
       else if (endpoint.endsWith('/tool-packages')) body = { packages: [] };
+      else if (/^\/daily\/conversations\/[^/]+\/tool-status$/.test(endpoint)) body = { approvals: [], pending_count: 0, server_time: new Date().toISOString() };
+      else if (/^\/daily\/conversations\/[^/]+\/context-notice$/.test(endpoint) && request.method() === 'GET') body = { notice: null };
       else throw new Error(`Unexpected API in layout test: ${request.method()} ${endpoint}`);
       await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
     });
@@ -106,6 +121,14 @@ let browser;
   const open = async (id = 'conv-0') => { await page.goto(`${base}/#/daily/${persona.id}?conversation=${id}`); await expect(page.locator('.chat-memory-summary')).toBeVisible(); await expect(page.locator('.daily-composer textarea')).toBeEnabled(); await page.evaluate(() => document.fonts.ready); };
   const noOverflow = async (target) => { assert(await target.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'page overflows horizontally'); };
   await open();
+  for (const index of [1, 0, 1, 0]) {
+    await page.getByRole('button', { name: '打开会话列表', exact: true }).click();
+    await page.locator('.chat-conversation').nth(index).click();
+    await expect(page.locator('.chat-memory-summary')).toHaveCount(1);
+    await expect(page.locator('.chat-memory-summary')).toContainText(index ? '空闲整理' : '保留整理');
+    await expect(page.locator('.daily-composer textarea')).toBeEnabled();
+  }
+  checks.push('反复切换会话始终只有一个记忆状态栏，不残留旧会话面板');
   await expect(page.locator('.topbar')).toHaveCount(0);
   await expect(page.locator('.chat-memory-summary')).toContainText('保留整理');
   await expect(page.locator('.chat-memory-summary')).toContainText('42%');
@@ -140,7 +163,15 @@ let browser;
   await page.screenshot({ path: path.join(OUT, 'mobile-settings.png') });
   await page.getByRole('switch', { name: '深色模式', exact: true }).click();
   await expect(page.locator('.chat-surface')).toHaveAttribute('data-theme', 'dark');
-  await expect(page.locator('.chat-scenery')).toHaveCSS('background-image', /study-dark.webp/);
+  await expect(page.locator('.chat-scenery')).toHaveCSS('background-image', /train-dark.jpg/);
+  await page.getByRole('button', { name: /自主唤醒与安静时段/ }).click();
+  const wake = page.getByRole('region', { name: persona.label });
+  await expect(wake.getByRole('switch', { name: '自然唤醒' })).toHaveAttribute('aria-checked', 'true');
+  assert.ok(await wake.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  assert.ok(await wake.getByText('开始时间', { exact: true }).evaluate(el => el.offsetHeight < 36));
+  await page.screenshot({ path: path.join(OUT, 'mobile-wake-dark.png') });
+  await page.getByRole('button', { name: '返回设置', exact: true }).click();
+  checks.push('人格唤醒暗色窄屏');
   await page.screenshot({ path: path.join(OUT, 'mobile-settings-dark.png') });
   await page.getByRole('button', { name: /文字与排版/ }).click();
   await page.getByRole('button', { name: '大', exact: true }).click();
@@ -178,7 +209,8 @@ let browser;
   await page.reload(); await expect(input).toBeEnabled(); await expect(input).toHaveValue(''); checks.push('关闭草稿保存后不再恢复普通草稿');
   await page.getByRole('button', { name: '打开会话列表', exact: true }).click(); await page.getByRole('button', { name: '功能中心', exact: true }).click();
   const center = page.getByRole('dialog', { name: '功能中心', exact: true }); await expect(center).toBeVisible();
-  assert.equal(await page.locator('.chat-feature-list > button').count(), 11);
+  assert.deepEqual(await center.locator('.chat-feature-list > button strong').allTextContents(),
+    ['用户近况', '世界书', '相册', '工具包', '模型配置', '域', '记忆提示词', '记忆总览', '主题摘要', '温室花房']);
   await expect(center.getByRole('button', {name:/^记忆总览/})).toBeVisible();
   await expect(center.getByRole('button', {name:/^记忆提示词/})).toBeVisible();
   await page.screenshot({ path: path.join(OUT, 'mobile-functions.png') });
@@ -273,9 +305,19 @@ let browser;
   stream = null; checks.push('过程简洁/详细偏好有效，折叠时异常与临时草稿说明仍可见');
   await page.getByRole('button', { name: '关闭会话，返回日常区', exact: true }).click(); assert.equal(new URL(page.url()).hash, '#/daily'); checks.push('右上角关闭返回日常区');
   await open('conv-0'); await page.getByRole('button', { name: '打开会话列表', exact: true }).click(); await page.getByRole('button', { name: '新建会话', exact: true }).click();
-  await page.getByRole('radio', { name: '手动整理', exact: true }).check(); await page.getByRole('button', { name: '创建', exact: true }).click();
+  const newDialog = page.getByRole('dialog', { name: '新建会话', exact: true });
+  await expect(newDialog.locator('input[type=radio]:checked')).toHaveCount(1);
+  await expect(newDialog.getByRole('radio', { name: '保留整理', exact: true })).toBeChecked();
+  await newDialog.getByRole('radio', { name: '空闲整理', exact: true }).check();
+  await expect(newDialog.locator('input[type=radio]:checked')).toHaveCount(1);
+  await expect(newDialog.locator('input[type=number]')).toHaveCount(2);
+  await newDialog.getByRole('radio', { name: '手动整理', exact: true }).check();
+  await expect(newDialog.getByRole('radio', { name: '手动整理', exact: true })).toBeChecked();
+  await expect(newDialog.locator('input[type=radio]:checked')).toHaveCount(1);
+  await expect(newDialog.locator('input[type=number]')).toHaveCount(0);
+  await page.getByRole('button', { name: '创建', exact: true }).click();
   await expect(page.getByRole('dialog', { name: '新建会话', exact: true })).toHaveCount(0);
-  await expect(page.locator('.chat-memory-summary')).toContainText('手动整理');
+  await expect(page.locator('.chat-memory-summary').last()).toContainText('手动整理');
   assert.equal(conversations[0].distill_mode, 'manual'); checks.push('侧栏新建会话按所选整理方式创建并打开');
   await context.close();
   for (const viewport of [{ width: 320, height: 568 }, { width: 390, height: 844 }, { width: 768, height: 1024 }, { width: 1440, height: 1000 }]) {
@@ -301,6 +343,27 @@ let browser;
   const startsBefore=nativeStarts,downloadsOnPhone=nativeDownloads;
   await p.getByRole('button',{name:'添加 ChatGPT 账号',exact:true}).click();await expect(p.getByRole('region',{name:'ChatGPT 订阅连接'})).toContainText('首次授权请在 Windows 电脑');
   assert.equal(nativeStarts,startsBefore);assert.equal(nativeDownloads,downloadsOnPhone);await phone.context.close();checks.push('手机说明首次授权的Windows范围，不创建无用登录或下载不可运行的程序');
+  const camera = await setup({ width:390,height:844 }, 'light', true);
+  const cam = camera.page;
+  await cam.route('**/api/daily/conversations/*/messages*', route => route.fulfill({ json: { messages:
+    [0,1].map(i => ({id:'message-'+2*i, conversation_id:'conv-0',turn_id:'cam-'+i,role:'assistant',
+      content:i ? '' : '给你看看这片海。',created_at:now,assets:[{asset_id:'camera-'+i,kind:'image',
+        original_filename:'mcp-image.jpg',size_bytes:200,purpose:'generated_output'}]})) }}));
+  await cam.route('**/api/daily/assets/**', route=>route.fulfill({contentType:'image/svg+xml',
+    body:'<svg xmlns="http://www.w3.org/2000/svg" width="400" height="260"><rect width="400" height="260" fill="#72aaaa"/></svg>'}));
+  await cam.goto(base+'/#/daily/'+persona.id+'?conversation=conv-0');
+  const pictures = cam.locator('.daily-message.assistant .daily-message-assets img');
+  await expect(pictures).toHaveCount(2);
+  await expect(cam.getByText('给你看看这片海。',{exact:true})).toBeVisible();
+  await noOverflow(cam);
+  await cam.screenshot({path:path.join(OUT,'camera-390.png')});
+  await pictures.last().click();
+  const viewer=cam.getByRole('dialog',{name:'查看图片'});
+  await expect(viewer.getByRole('link',{name:'下载原图'})).toHaveAttribute('download','mcp-image.jpg');
+  await viewer.getByRole('button').click();
+  await expect(viewer).toHaveCount(0);
+  checks.push('人格纯图片与图文气泡、放大与下载入口');
+  await camera.context.close();
   assert.deepEqual(errors, []); assert.deepEqual(assetErrors, []);
   fs.writeFileSync(path.join(OUT, 'result.json'), JSON.stringify({ checks, errors, assetErrors }, null, 2));
   console.log(JSON.stringify({ out: OUT, checks, errors, assetErrors }, null, 2));

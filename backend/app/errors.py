@@ -29,6 +29,17 @@ class Conflict(AevoraError):
     code = "conflict"
 
 
+class StaleReference(Conflict):
+    """冻结引用已失效（材料被人工/其他任务修订，或基准摘要已被更新）。
+
+    与普通的租约冲突不同：这表示本次持有的产物基于旧版本数据，已不可发布。
+    夜间执行应把对应计划单标为 invalidated（而非跳过等待重试），
+    保留新版记忆待下一轮重新处理。
+    """
+
+    code = "stale_reference"
+
+
 class Forbidden(AevoraError):
     status_code = 403
     code = "forbidden"
@@ -37,6 +48,17 @@ class Forbidden(AevoraError):
 class InvalidRequest(AevoraError):
     status_code = 422
     code = "invalid_request"
+
+
+class AtomicSourcesMissing(InvalidRequest):
+    """原子记忆没有标注来源。
+
+    来源不是可选装饰：没有来源就无法回溯源句、无法判定发言时间，
+    也无法核对正文里的专名。宁可不发布，也不留一条无依据的记忆。
+    继承 InvalidRequest（422）：这是模型产物不合约，不是服务端故障。
+    """
+
+    code = "atomic_sources_missing"
 
 
 class PayloadTooLarge(AevoraError):
@@ -66,25 +88,3 @@ class ServiceUnavailable(AevoraError):
 class UpstreamFailure(AevoraError):
     status_code = 502
     code = "model_provider_failed"
-
-
-class DailyAckRequired(AevoraError):
-    """发消息前需要「每日首次确认」。
-
-    用 409 + 专用 code，而不是 200 里塞个布尔：前端必须显式处理，
-    不能因为忘了解析字段就把消息悄悄发出去。
-    """
-
-    status_code = 409
-    code = "daily_ack_required"
-
-    def __init__(self, *, authorization_id: str, prompt: str, day: str) -> None:
-        super().__init__(
-            prompt,
-            detail={
-                "requires_daily_ack": True,
-                "authorization_id": authorization_id,
-                "prompt": prompt,
-                "day": day,
-            },
-        )

@@ -3,27 +3,197 @@ from __future__ import annotations
 import json
 import codecs
 import io
+import logging
 import httpx
-from . import token_count
+from . import token_count, model_reasoning, model_sampling
+from .daily_model_io import MINIMAX_TOOL_MARKERS, inspect_minimax_tool_markup, is_minimax_profile
 
 MAX_FRAME = 1024 * 1024
 MAX_RESPONSE = 4 * 1024 * 1024
 _BUFFERED: set[tuple[str,str]] = set()
+log=logging.getLogger('aevora.daily')
 DSML = '<｜｜DSML｜｜'
+
+
+class _MiniMaxStreamGuard:
+    """Incremental Markdown-aware guard that intercepts MiniMax tool markup outside code."""
+
+    def __init__(self) -> None:
+        self.pending = ''
+        self.protocol = False
+        self.fence_char = ''
+        self.fence_len = 0
+        self.fence_line = ''
+        self.inline_bt = 0
+        self.at_bol = True
+
+    def _is_potential_fence_prefix(self, s: str) -> bool:
+        stripped = s.lstrip(' \t')
+        if len(s) - len(stripped) > 3:
+            return False
+        if not stripped:
+            return True
+        ch = stripped[0]
+        if ch not in ('`', '~'):
+            return False
+        rest = stripped.lstrip(ch)
+        if not rest:
+            return True
+        run = len(stripped) - len(rest)
+        if run >= 3:
+            return not (ch == '`' and '`' in rest)
+        return False
+
+    def feed(self, part: str) -> str:
+        if self.protocol:
+            return ''
+        self.pending += part
+        out: list[str] = []
+
+        while self.pending and not self.protocol:
+            if self.fence_char:
+                if '\n' in self.pending:
+                    line, self.pending = self.pending.split('\n', 1)
+                    full = self.fence_line + line
+                    self.fence_line = ''
+                    out.append(line + '\n')
+                    s_line = full.lstrip(' \t')
+                    if (
+                        len(full) - len(s_line) <= 3
+                        and s_line.startswith(self.fence_char * self.fence_len)
+                        and not s_line.lstrip(self.fence_char).strip()
+                    ):
+                        self.fence_char = ''
+                        self.fence_len = 0
+                        self.at_bol = True
+                    continue
+                out.append(self.pending)
+                self.fence_line += self.pending
+                self.pending = ''
+                break
+
+            if self.at_bol and self.inline_bt == 0:
+                if '\n' in self.pending:
+                    nl_idx = self.pending.index('\n')
+                    first_line = self.pending[:nl_idx]
+                    s_line = first_line.lstrip(' \t')
+                    if len(first_line) - len(s_line) <= 3 and (s_line.startswith('```') or s_line.startswith('~~~')):
+                        fc = s_line[0]
+                        fl = len(s_line) - len(s_line.lstrip(fc))
+                        info = s_line[fl:]
+                        if not (fc == '`' and '`' in info):
+                            self.fence_char = fc
+                            self.fence_len = fl
+                            self.fence_line = ''
+                            out.append(self.pending[:nl_idx + 1])
+                            self.pending = self.pending[nl_idx + 1:]
+                            continue
+                elif self._is_potential_fence_prefix(self.pending):
+                    break
+
+            p = self.pending
+            lower_p = p.lower()
+            i = 0
+            n = len(p)
+            hold_from = n
+
+            while i < n:
+                ch = p[i]
+                if ch == '\n':
+                    out.append('\n')
+                    self.inline_bt = 0
+                    self.at_bol = True
+                    i += 1
+                    hold_from = i
+                    break
+                if ch == '`':
+                    j = i
+                    while j < n and p[j] == '`':
+                        j += 1
+                    if j == n:
+                        hold_from = i
+                        break
+                    run_len = j - i
+                    out.append(p[i:j])
+                    if self.inline_bt == 0:
+                        self.inline_bt = run_len
+                    elif self.inline_bt == run_len:
+                        self.inline_bt = 0
+                    self.at_bol = False
+                    i = j
+                    continue
+                if self.inline_bt > 0:
+                    out.append(ch)
+                    self.at_bol = False
+                    i += 1
+                    continue
+                matched = False
+                for m in MINIMAX_TOOL_MARKERS:
+                    if lower_p.startswith(m, i):
+                        matched = True
+                        break
+                if matched:
+                    self.protocol = True
+                    self.pending = ''
+                    hold_from = n
+                    break
+                rem_len = n - i
+                is_prefix = False
+                for m in MINIMAX_TOOL_MARKERS:
+                    if rem_len < len(m) and m.startswith(lower_p[i:]):
+                        is_prefix = True
+                        break
+                if is_prefix:
+                    hold_from = i
+                    break
+                out.append(ch)
+                self.at_bol = False
+                i += 1
+
+            if self.protocol:
+                break
+            self.pending = p[hold_from:]
+            if hold_from == 0:
+                break
+
+        return ''.join(out)
+
+    def flush(self) -> str:
+        if self.protocol or not self.pending:
+            self.pending = ''
+            return ''
+        rem = self.pending
+        self.pending = ''
+        return rem
 
 
 class ProtocolError(RuntimeError):
     pass
 
 
-def _result(message, usage, reason, parse_dsml):
+class ReasoningOnly(ProtocolError):
+    def __init__(self, text):
+        super().__init__("模型仅返回思考，没有生成正文")
+        self.text = text
+
+
+def _result(message, usage, reason, parse_dsml, *, minimax=False):
     if reason not in {'stop','tool_calls'}:
         raise ProtocolError('模型输出未完整结束或达到输出上限；草稿保留但不作为正式回答')
     content=message.get('content') or ''
     calls=message.get('tool_calls') or []
     if not isinstance(content,str) or not isinstance(calls,list):raise ProtocolError('无效模型响应')
     if not calls and DSML in content:content,calls=parse_dsml(content)
-    if not calls and not content.strip():raise ProtocolError('模型返回空正文')
+    minimax_stripped = False
+    minimax_unparsed_invoke = False
+    if minimax:
+        content, minimax_stripped, minimax_unparsed_invoke = inspect_minimax_tool_markup(content)
+    if not calls and minimax_unparsed_invoke:
+        raise ProtocolError('模型输出了未解析的工具调用标记')
+    if not calls and not content.strip():
+        if reason == "stop" and not minimax_stripped and model_reasoning.visible_text(message).strip():
+            raise ReasoningOnly(model_reasoning.visible_text(message))
+        raise ProtocolError('模型输出了未解析的工具调用标记' if minimax_stripped else '模型返回空正文')
     seen=set()
     for call in calls:
         if not isinstance(call,dict) or not isinstance(call.get('id'),str) or not call['id'] or call['id'] in seen:raise ProtocolError('无效工具调用身份')
@@ -32,7 +202,9 @@ def _result(message, usage, reason, parse_dsml):
         try:args=json.loads(fn['arguments'])
         except (TypeError,ValueError,KeyError):raise ProtocolError('工具参数未完整接收') from None
         if not isinstance(args,dict):raise ProtocolError('工具参数必须为对象')
-    return {'content':content.strip(),'tool_calls':calls,'usage':usage if isinstance(usage,dict) else {}}
+    return {'content':content.strip(),'tool_calls':calls,'usage':usage if isinstance(usage,dict) else {},
+        '_reasoning_text': model_reasoning.visible_text(message),
+        **({'_reasoning_replay': message['reasoning_content']} if isinstance(message.get('reasoning_content'), str) else {})}
 
 
 async def _lines(response):
@@ -57,11 +229,13 @@ async def _lines(response):
 
 
 async def request(profile, messages, tools, writer, parse_dsml, unsupported, *, on_accepted=None):
-    messages = [{k: v for k, v in row.items() if not k.startswith("_response_")} for row in messages]
+    messages = [{k: v for k, v in row.items() if not k.startswith(("_response_", "_cache_"))} for row in messages]
     base=profile['base_url'].rstrip('/')
     endpoint=base if base.endswith('/chat/completions') else base+'/chat/completions'
-    key=(base,profile['model']);stream=key not in _BUFFERED
+    key=(base,profile['model']);stream=key not in _BUFFERED;minimax=is_minimax_profile(profile)
     payload={'model':profile['model'],'messages':messages,'stream':stream,'max_tokens':int(profile.get('_output_tokens') or 16000)}
+    payload.update(model_reasoning.request_options(profile))
+    payload.update(model_sampling.request_options(profile))
     if stream:payload["stream_options"]={"include_usage":True}
     if tools:payload.update(tools=tools,tool_choice='auto')
     headers={'Content-Type':'application/json'}
@@ -77,6 +251,16 @@ async def request(profile, messages, tools, writer, parse_dsml, unsupported, *, 
                         error_bytes.extend(block[:8192-len(error_bytes)])
                         if len(error_bytes)>=8192:break
                     error=error_bytes.decode(errors='replace').lower()
+                    # 流式路径此前只抛状态码不带错误体，没法区分网关抖动和请求被拒
+                    # （2026-12-08 turn_7cb68d09 取证时盲区）。与 daily_model_io 对齐。
+                    log.warning('模型流式请求被拒 HTTP %s model=%s request_id=%s body=%s',
+                                response.status_code, profile.get('model'),
+                                response.headers.get('x-request-id', ''),
+                                error_bytes.decode(errors='replace')[:2000])
+                    if response.status_code in {400,422} and 'temperature' in payload and 'temperature' in error:
+                        raise model_sampling.TemperatureRejected()
+                    if response.status_code in {400,422} and profile.get('reasoning_effort','default')!='default' and any(field in error for field in ('reasoning_effort','thinking')):
+                        raise ProtocolError('模型接口拒绝当前思考设置，请在模型配置中选择“跟随平台”或接口支持的档位')
                     # Retry only an explicitly rejected usage option or stream mode.
                     if response.status_code in {400,422} and 'stream_options' in error and 'stream_options' in payload:
                         payload.pop('stream_options')
@@ -97,10 +281,11 @@ async def request(profile, messages, tools, writer, parse_dsml, unsupported, *, 
                         if len(raw)>MAX_RESPONSE:raise ProtocolError('模型响应过大')
                     try:
                         data=json.loads(raw);choice=data['choices'][0]
-                        result=_result(choice['message'],data.get('usage'),choice.get('finish_reason'),parse_dsml)
+                        result=_result(choice['message'],data.get('usage'),choice.get('finish_reason'),parse_dsml,minimax=minimax)
                     except (KeyError,IndexError,TypeError,ValueError):raise ProtocolError('模型服务返回无效响应') from None
                     break
-                text='';pending='';calls={};usage={};finish=None;done=False;frame=[];frame_size=0;raw_size=0;protocol=False
+                text='';pending='';calls={};usage={};finish=None;done=False;frame=[];frame_size=0;raw_size=0;protocol=False;mm_guard=_MiniMaxStreamGuard() if minimax else None
+                reasoning = ''
                 async for line in _lines(response):
                     raw_size+=len(line.encode())
                     if raw_size>MAX_RESPONSE:raise ProtocolError('模型响应过大')
@@ -122,22 +307,45 @@ async def request(profile, messages, tools, writer, parse_dsml, unsupported, *, 
                     if not isinstance(choices,list) or len(choices)!=1 or choices[0].get('index',0)!=0:raise ProtocolError('只支持单一聊天候选')
                     choice=choices[0];delta=choice.get('delta') or {}
                     if not isinstance(delta,dict):raise ProtocolError('无效增量')
+                    thought = model_reasoning.visible_text(delta)
+                    if thought:
+                        writer.thinking(thought)
+                        reasoning += thought
                     part=delta.get('content')
                     if part is not None:
                         if not isinstance(part,str) or finish is not None:raise ProtocolError('无效正文增量')
                         text+=part
                         # Hold a marker-length suffix so split DSML markers never
                         # leak into the UI. Only visible content is observed;
-                        # reasoning_content/refusal/audio are never forwarded.
+                        # Reasoning is routed separately; refusal/audio are not forwarded.
                         if not protocol:
                             pending+=part
                             if DSML in pending:
                                 before=pending.split(DSML,1)[0]
-                                if before:writer.text(before)
+                                if mm_guard is not None:
+                                    out_ready=(mm_guard.feed(before) if before else '')+mm_guard.flush()
+                                    if out_ready:writer.text(out_ready)
+                                    mm_guard.protocol=True;mm_guard.pending=''
+                                elif before:
+                                    writer.text(before)
                                 pending='';protocol=True;_BUFFERED.add(key)
                                 writer.emit('compatibility',{'mode':'buffered','reason':'dsml'})
-                            elif len(pending)>=len(DSML):
-                                writer.text(pending[:-(len(DSML)-1)]);pending=pending[-(len(DSML)-1):]
+                            else:
+                                # Only retain an actual possible DSML prefix. Holding
+                                # an arbitrary suffix delays short public text until
+                                # after a later thought, corrupting presentation order.
+                                hold=0
+                                for size in range(1,min(len(pending),len(DSML)-1)+1):
+                                    if pending.endswith(DSML[:size]):hold=size
+                                ready=pending[:-hold] if hold else pending
+                                pending=pending[-hold:] if hold else ''
+                                if ready:
+                                    if mm_guard is not None:
+                                        out_ready=mm_guard.feed(ready)
+                                        if out_ready:writer.text(out_ready)
+                                        if mm_guard.protocol:protocol=True
+                                    else:
+                                        writer.text(ready)
                     for fragment in delta.get('tool_calls') or []:
                         if finish is not None:raise ProtocolError('结束后仍有工具增量')
                         index=fragment.get('index')
@@ -152,8 +360,12 @@ async def request(profile, messages, tools, writer, parse_dsml, unsupported, *, 
                         if finish is not None:raise ProtocolError('重复结束帧')
                         finish=choice['finish_reason']
                 if not done or finish is None:raise ProtocolError('模型流意外断开，未确认完整结束')
-                if pending and not protocol:writer.text(pending)
-                result=_result({'content':text,'tool_calls':[calls[i] for i in sorted(calls)]},usage,finish,parse_dsml)
+                if not protocol:
+                    if mm_guard is not None:
+                        rem=(mm_guard.feed(pending) if pending else '')+mm_guard.flush()
+                        if rem:writer.text(rem)
+                    elif pending:writer.text(pending)
+                result=_result({'content':text,'tool_calls':[calls[i] for i in sorted(calls)],'reasoning_content':reasoning},usage,finish,parse_dsml,minimax=minimax)
                 break
         else:raise ProtocolError('模型流兼容回退失败')
     if result['tool_calls'] and not tools:raise ProtocolError('模型在未启用工具时返回工具调用')

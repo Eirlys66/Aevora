@@ -1,0 +1,35 @@
+[Unit]
+Description=Aevora Codex workspace bridge (test branch only)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/usr/local/lib/aevora-codex
+ExecStart=/usr/bin/python3 -I /usr/local/lib/aevora-codex/entry.py --config /etc/aevora-codex.json
+UMask=0077
+RuntimeDirectory=aevora-codex
+RuntimeDirectoryMode=0700
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=45
+KillMode=control-group
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+# The trusted commit tool needs Git metadata. Agent sees it mounted read-only.
+ReadWritePaths=/opt/Aevora-test /opt/Aevora/.git /opt/Aevora-codex-state
+MemoryMax=1536M
+TasksMax=256
+CPUQuota=100%
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

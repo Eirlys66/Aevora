@@ -5,7 +5,7 @@ from app.errors import Conflict, InvalidRequest, ServiceUnavailable
 from app.services import daily_cognition_review as review
 from app.services import daily_cognition_planner as planner
 from app.services import daily_self_awareness as awareness
-from app.services import daily_memories
+from app.services import daily_memory_store
 from test_cognition_review import _persona, _t3, _state, _profile, _enabled, _fake_model
 
 
@@ -48,20 +48,24 @@ def test_storage_failure_rolls_back_products_and_retry_succeeds(client, settings
         decisions = [{"t3_id": e["id"], "action": "merge", "target_t3_id": entries[i ^ 1]["id"]} for i,e in enumerate(entries)]
         contents = {review._merge_key([e["id"] for e in entries[i:i+2]]): {"title": "合并认识", "body": "我的合并理解"} for i in (0, 2)}
     plan(settings, opened, decisions)
-    real = daily_memories._atomic_write
+    real = daily_memory_store._atomic_write
     calls = []
     def fail_second(*args, **kwargs):
         calls.append(1)
         conn = connect(settings.db_path)
         try:
+            # A second writer can acquire the lock while file work happens.
+            conn.execute('PRAGMA busy_timeout=0')
+            conn.execute('BEGIN IMMEDIATE')
             assert conn.execute("SELECT COUNT(*) FROM daily_core_memories").fetchone()[0] == 0
             assert conn.execute("SELECT COUNT(*) FROM daily_self_awareness").fetchone()[0] == len(entries)
         finally:
+            conn.rollback()
             conn.close()
         if len(calls) == 2:
             raise OSError("injected write failure")
         return real(*args, **kwargs)
-    monkeypatch.setattr(daily_memories, "_atomic_write", fail_second)
+    monkeypatch.setattr(daily_memory_store, "_atomic_write", fail_second)
     with pytest.raises(OSError, match="injected"):
         apply(settings, opened, contents)
     conn = connect(settings.db_path)
@@ -72,7 +76,7 @@ def test_storage_failure_rolls_back_products_and_retry_succeeds(client, settings
     finally:
         conn.close()
     assert all(row["status"] == "active" for row in _state(settings, persona).values())
-    monkeypatch.setattr(daily_memories, "_atomic_write", real)
+    monkeypatch.setattr(daily_memory_store, "_atomic_write", real)
     apply(settings, opened, contents)
     review.close_batch(settings, opened["run_id"], opened["token"])
     assert all(item["result_id"] for item in review.latest_review(settings, persona)["items"])
@@ -102,7 +106,7 @@ def test_revision_change_rejects_stale_plan(client, settings, when):
     decision = [{"t3_id": entries[0]["id"], "action": "sink"}]
     if when == "before_apply":
         plan(settings, opened, decision)
-    awareness.revise_self_awareness(settings, entries[0]["id"], persona, "更新后的认识", "我修正后的理解", [], "recovery-revise-001", entries[0]["revision_id"])
+    awareness.revise_self_awareness(settings, entries[0]["id"], persona, "更新后的认识", "我修正后的理解",  "recovery-revise-001", entries[0]["revision_id"])
     with pytest.raises(Conflict, match="已变化"):
         if when == "before_apply":
             apply(settings, opened)
@@ -168,7 +172,13 @@ def test_revision_between_apply_and_close_cannot_be_demoted(client, settings):
     finally:
         conn.close()
     awareness.revise_self_awareness(settings, entries[0]["id"], persona, "更新后的认识",
-                                   "我新的理解", [], "after-apply-revision", entries[0]["revision_id"])
+                                   "我新的理解",  "after-apply-revision", entries[0]["revision_id"])
     review.close_batch(settings, opened["run_id"], opened["token"])
     row = _state(settings, persona)[entries[0]["id"]]
     assert row["status"] == "active" and row["review_miss_count"] == 1
+
+
+@pytest.fixture(autouse=True)
+def no_retired_schema(client, settings):
+    from cleanup_fixtures import without_legacy_tables
+    without_legacy_tables(settings)

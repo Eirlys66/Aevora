@@ -150,13 +150,42 @@ class Heartbeat(threading.Thread):
     def start(self) -> None:  # noqa: D401 — 覆盖 Thread.start 只为一件事
         # 同步写第一条再起线程：页面不必等一个心跳周期，而且"刚起来"与
         # "起来了但写不出文件"也能分开看。
-        beat(self.settings, loops=self.loops)
+        self._write()
         super().start()
 
     def run(self) -> None:
-        beat(self.settings, loops=self.loops)
+        self._write()
         while not self._halt.wait(self.interval):
-            beat(self.settings, loops=self.loops)
+            self._write()
+
+    def _write(self) -> None:
+        from . import daily_background_settings
+
+        loops = dict(self.loops)
+        if self.settings.db_path.exists():
+            try:
+                if "user_profile" in loops:
+                    from . import daily_user_profile_store
+                    from ..db import connect
+                    profile_conn = connect(self.settings.db_path)
+                    try:
+                        loops["user_profile"] = bool(daily_user_profile_store.read(profile_conn)[0]["enabled"])
+                    finally:
+                        profile_conn.close()
+                activity = daily_background_settings.get(self.settings, include_scheduler=True)
+                if "nightly_consolidation" in loops:
+                    loops["nightly_consolidation"] = activity["nightly_consolidation_enabled"]
+                if "cognition_review" in loops:
+                    loops["cognition_review"] = activity["cognition_review_enabled"]
+                if "autonomous_wake" in loops:
+                    loops["autonomous_wake"] = activity["wake_active"]
+            except Exception:
+                # A failed settings read must not advertise an active scheduler.
+                for key in ("nightly_consolidation", "cognition_review", "autonomous_wake", "user_profile"):
+                    if key in loops:
+                        loops[key] = False
+                log.warning("后台活动设置暂不可读，心跳不报告对应循环已启用")
+        beat(self.settings, loops=loops)
 
     def stop(self) -> None:
         self._halt.set()

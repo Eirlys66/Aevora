@@ -67,7 +67,7 @@ def _load_readable_asset(
         raise Conflict(f"附件当前不可用（status={asset['status']}）")
     # staging 不可读（方案 §9）：未随消息发出的资源，不能因模型猜到 ID 而访问。
     bound = conn.execute(
-        "SELECT 1 FROM daily_message_assets WHERE asset_id=? LIMIT 1", (asset_id,),
+        "SELECT 1 FROM daily_visible_assets WHERE asset_id=? LIMIT 1", (asset_id,),
     ).fetchone()
     if bound is None:
         raise Conflict("附件尚未随消息发送，暂不可读取")

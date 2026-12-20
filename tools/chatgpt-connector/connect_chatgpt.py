@@ -89,7 +89,7 @@ def main():
     parser.add_argument("--new-account", action="store_true", help="新增另一账号或工作区的独立注册")
     parser.add_argument("--account", help="重新授权指定的本地账号 ID")
     parser.add_argument("--ssh", help="导入你的自托管服务器，例如 user@host")
-    parser.add_argument("--remote-repo", default="/opt/aevora", help="服务器项目目录")
+    parser.add_argument("--remote-repo", default="/opt/Aevora", help="服务器项目目录")
     parser.add_argument("--remote-data", help="服务器数据目录（数据库所在目录），SSH 导入时必填")
     parser.add_argument("--retry-handoff", metavar="ACCOUNT_ID", help="重试导入已保存的会话，不重新登录")
     args = parser.parse_args()

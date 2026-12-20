@@ -1,3 +1,5 @@
+import { useTheme } from "../ui/useTheme";
+import { TrainArtwork, TrainEntryIcon } from "./TrainLandingArt";
 import { FormEvent, useEffect, useRef, useState } from "react";
 import * as api from "../api";
 import type { DailyHomeCard } from "../api";
@@ -5,6 +7,7 @@ import { DAILY_CARDS, DailyHomeShell, HomeArrow, HomeLoadState, useDailyHomeData
 
 export default function DailyPersonaHome({ onOpenPersona }: { onOpenPersona: (personaId: string) => void }) {
   const data = useDailyHomeData();
+  const [theme] = useTheme();
   const [selected, setSelected] = useState<DailyHomeCard | null>(null);
   const [construction, setConstruction] = useState(false);
   const [label, setLabel] = useState("");
@@ -51,11 +54,10 @@ export default function DailyPersonaHome({ onOpenPersona }: { onOpenPersona: (pe
     <section className="daily-home-cards" aria-label="人格入口" aria-busy={data.loading}>
       {DAILY_CARDS.map((item, index) => <div className="daily-home-card-wrap daily-home-enter" style={{ animationDelay: `${100 + index * 120}ms` }} key={item.key}>
         <button className={`daily-home-card daily-home-card-${item.key}`} disabled={data.loading || !!data.error} onClick={() => open(item.key)} aria-label={`${item.name} ${item.english}，${data.bindings[item.key] ? "进入对话" : "创建或绑定人格"}`}>
-          <img className="daily-home-portrait" src={`/daily-home/${item.key}-character.webp`} alt="" width="1024" height="1536" draggable={false} />
-          <span className="daily-home-card-haze" aria-hidden="true" />
+          <TrainArtwork name={`${item.key}-carriage`} theme={theme} className="daily-train-scene" priority={index === 0} />
           <span className="daily-home-card-copy">
             <img className="daily-home-emblem" src={`/daily-home/${item.emblem}`} alt="" />
-            <span className="daily-home-card-name"><span lang="en">{item.english}</span><span className="daily-home-name-dot"> · </span>{item.name}</span>
+            <span className="daily-home-card-name"><span>{item.name}</span><span lang="en">{item.english}</span></span>
             <span className="daily-home-card-line" aria-hidden="true" /><span className="daily-home-card-motif">{item.motif}</span>
             <span className="daily-home-card-action">{data.bindings[item.key] ? "进入对话" : "初次相遇"}<HomeArrow /></span>
           </span>
@@ -65,8 +67,8 @@ export default function DailyPersonaHome({ onOpenPersona }: { onOpenPersona: (pe
     <section className="daily-home-functions daily-home-enter" style={{ animationDelay: "340ms" }} aria-labelledby="daily-functions-title">
       <h2 id="daily-functions-title"><span />日常小功能<span /></h2>
       <div className="daily-home-function-grid">
-        <a className="daily-home-function" href="#/daily/album"><svg viewBox="0 0 48 48" aria-hidden="true"><rect x="10" y="8" width="30" height="31" rx="4" /><path d="M5 13v25a6 6 0 0 0 6 6h24M11 32l9-9 7 7 6-5 6 7" /><circle cx="30" cy="18" r="3" /></svg><span>相册</span></a>
-        {[1, 2].map((n) => <button key={n} className="daily-home-function" aria-label={`预留功能 ${n}，施工中`} onClick={() => setConstruction(true)}><svg viewBox="0 0 48 48" aria-hidden="true"><path d="M24 8c2 12 4 14 16 16-12 2-14 4-16 16-2-12-4-14-16-16 12-2 14-4 16-16Z" />{n === 2 && <ellipse cx="24" cy="24" rx="21" ry="9" transform="rotate(-25 24 24)" />}</svg><span>预留</span></button>)}
+        <a className="daily-home-function" href="#/daily/album"><TrainEntryIcon name="album" /><span>相册</span></a>
+        {[1, 2].map((n) => <button key={n} className="daily-home-function" aria-label={`预留功能 ${n}，施工中`} onClick={() => setConstruction(true)}><TrainEntryIcon name="reserved" /><span>预留</span><small className="train-unavailable">施工中</small></button>)}
       </div>
     </section>
     {!data.loading && !data.error && available.length > 0 && <details className="daily-home-existing"><summary>已有的人格</summary><div>{available.map((p) => <button key={p.id} onClick={() => onOpenPersona(p.id)}>{p.label}<HomeArrow /></button>)}</div></details>}

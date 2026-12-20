@@ -1,0 +1,6 @@
+.tool-approval-panel { flex: none; width: min(1040px,calc(100% - 32px)); margin: 4px auto; padding: 6px 14px; max-height: min(40dvh,320px); overflow: auto; border: 1px solid var(--daily-border, #ffffff24); border-radius: 14px; background: var(--chat-paper, #ffffff08); font-size: 13px; }
+.tool-approval-panel summary { cursor: pointer; padding: 2px 0; }
+.tool-approval-card { display: grid; gap: 10px; padding: 14px 0; border-top: 1px solid #ffffff18; overflow-wrap: anywhere; }
+.tool-approval-card pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 40dvh; overflow: auto; padding: 12px; margin: 0; border-radius: 10px; background: #0003; user-select: text; }
+.tool-approval-card small { opacity: .75; }
+.tool-approval-card button { min-height: 44px; }

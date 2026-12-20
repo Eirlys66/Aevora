@@ -23,7 +23,7 @@ ALTER TABLE ADD COLUMN 只接受常量默认值，本批默认值全部是常量
 
 用法（只指向隔离库，别指线上）::
 
-    /opt/aevora/backend/.venv/bin/python scripts/upgrade_v111.py <库路径>
+    /opt/Aevora/backend/.venv/bin/python scripts/upgrade_v111.py <库路径>
 
 升级前请先备份库文件（含 -wal / -shm）。
 """

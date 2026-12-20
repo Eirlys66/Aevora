@@ -111,17 +111,34 @@ const model=http.createServer(async(req,res)=>{
   }
  }
  await page.setViewportSize({width:390,height:844});conv=await newConvo();const before=requests.length;await send('工具Markdown合成验收');
- await expect(page.locator('.daily-stream details')).toHaveCount(1,{timeout:10000});await page.locator('.daily-stream summary').click();
- await expect(page.locator('.daily-stream details h3')).toHaveText('工具前说明');await expect(page.locator('.daily-stream details strong')).toHaveText('正在查询记忆');
- await expect(page.locator('.daily-stream')).toContainText('list_memories');await done();assert.equal(requests.length,before+2);
+ // Public process text and the final answer both render through the same timeline.
+ await expect(page.locator('.daily-stream .chat-public-text h3')).toHaveText('工具前说明',{timeout:15000});
+ await expect(page.locator('.daily-stream .chat-public-text strong')).toHaveText('正在查询记忆');
+ const processToggle=page.locator('.daily-stream').getByRole('button',{name:/思考与工具调用/});
+ await expect(processToggle).toHaveCount(1);await processToggle.click();
+ await expect(page.locator('.daily-stream')).toContainText('list_memories');
+ await expect(page.locator('.daily-stream .chat-public-text h2')).toHaveText('流式 Markdown',{timeout:15000});
+ await done();assert.equal(requests.length,before+2);
  checks.push('工具前过程说明使用相同Markdown，工具后续答正常');
  conv=await newConvo();await send('刷新Markdown合成验收');await expect(page.locator('.daily-stream pre')).toHaveCount(1);const count=requests.length;
  await page.reload();await expect(page.locator('.daily-stream pre')).toHaveCount(1);await done();assert.equal(requests.length,count);
  checks.push('未闭合代码块生成中刷新，恢复同一Markdown草稿且不重跑模型');
  conv=await newConvo();await send('停止Markdown合成验收');await expect(page.locator('.daily-stream pre')).toHaveCount(1);
  await page.getByRole('button',{name:'停止',exact:true}).click();await expect(page.locator('.daily-composer textarea')).toBeEnabled({timeout:7000});
- await expect(page.locator('.daily-stream')).toContainText('临时草稿');await expect(page.locator('.daily-stream pre')).toHaveCount(1);
- checks.push('停止保留未闭合代码块的可读草稿及未正式保存标记');
+ await done();
+ // The live card unmounts once the saved attempt arrives. A stopped turn is
+ // saved as a completed attempt whose body is the interruption notice, so the
+ // hint lives in the message text, not in .chat-incomplete-note.
+ const stopped=page.locator('.daily-message.assistant').last();
+ await expect(stopped).toContainText(/被中断|未完成/,{timeout:10000});
+ await expect(stopped.locator('h2')).toHaveText('流式 Markdown');
+ await expect(stopped.locator('pre code')).toContainText('long_code_segment_');
+ await page.reload();
+ const restored=page.locator('.daily-message.assistant').last();
+ await expect(restored).toContainText(/被中断|未完成/,{timeout:10000});
+ await expect(restored.locator('h2')).toHaveText('流式 Markdown');
+ await expect(restored.locator('pre code')).toContainText('long_code_segment_');
+ checks.push('停止后草稿内容保留，未完成提示在保存视图与刷新后均可见');
  assert.equal(errors.length,0);assert.equal(external.length,0);
  fs.writeFileSync(path.join(OUT,'result.json'),JSON.stringify({passed:true,checks,model_mock_requests:requests.length,page_errors:errors,external_requests:external,root},null,2));
  console.log('QA 输出目录:',OUT);

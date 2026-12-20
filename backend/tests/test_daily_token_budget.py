@@ -1,6 +1,15 @@
 """阶段二：新配置、真实 payload 估算、模式边界、折叠及长工具链。"""
 from __future__ import annotations
 
+from app.services import daily_chat_context
+from app.services import daily_external_tools
+from app.services import daily_tool_loop
+from app.services import daily_turn_context
+
+from app.services import daily_conversations, daily_tool_dispatch
+from app.services import daily_model_io
+from app.services import daily_tool_definitions
+
 import asyncio
 import copy
 import json
@@ -10,7 +19,7 @@ import pytest
 
 from app.errors import InvalidRequest
 from app.model_profiles import validate_token_limits
-from app.services import daily, daily_distillation as dd, daily_tool_budget as tb, daily_toolset, token_count as tc
+from app.services import daily_conversations, daily_distillation as dd, daily_tool_budget as tb, daily_toolset, token_count as tc
 
 
 def test_estimator_and_media_payload(monkeypatch, tmp_path):
@@ -66,13 +75,13 @@ def test_token_configuration(client, settings):
 @pytest.mark.parametrize('mode', ['retain', 'idle', 'manual'])
 def test_mode_specific_wall(mode, monkeypatch):
     profile = {'max_input_tokens': 200000, 'hard_input_tokens': 900000, '_distill_mode': mode}
-    monkeypatch.setattr(daily, '_payload_tokens', lambda *a: 160000)
+    monkeypatch.setattr(daily_chat_context, '_payload_tokens', lambda *a: 160000)
     if mode == 'retain':
-        with pytest.raises(dd.DistillationRequired): daily._assert_payload_within_budget(profile, [], None, phase='test')
+        with pytest.raises(dd.DistillationRequired): daily_chat_context._assert_payload_within_budget(profile, [], None, phase='test')
     else:
-        daily._assert_payload_within_budget(profile, [], None, phase='test')
-        monkeypatch.setattr(daily, '_payload_tokens', lambda *a: 820000)
-        with pytest.raises(daily.ContextBudgetExceeded): daily._assert_payload_within_budget(profile, [], None, phase='test')
+        daily_chat_context._assert_payload_within_budget(profile, [], None, phase='test')
+        monkeypatch.setattr(daily_chat_context, '_payload_tokens', lambda *a: 820000)
+        with pytest.raises(daily_chat_context.ContextBudgetExceeded): daily_chat_context._assert_payload_within_budget(profile, [], None, phase='test')
 
 
 def test_fold_is_only_outgoing_copy_and_keeps_five():
@@ -83,7 +92,7 @@ def test_fold_is_only_outgoing_copy_and_keeps_five():
     database_snapshot = copy.deepcopy(transcript)
     outgoing = copy.deepcopy(transcript)
     assert tb.fold_old_results(outgoing, [], start=0, limit=1000) == 7
-    daily.daily_turn_context.assert_calls_paired(outgoing)
+    daily_turn_context.assert_calls_paired(outgoing)
     assert len([m for m in outgoing if m['role']=='tool' and '已折叠' not in m['content']]) == 5
     assert transcript == database_snapshot
 
@@ -123,14 +132,14 @@ def test_220_tool_calls_mode_simulation(mode, monkeypatch):
             calls.append({'id':str(index), 'type':'function', 'function':{'name':'search_tool_packages', 'arguments':json.dumps({'query':str(index)})}})
         state['calls'] += len(calls)
         return {'content':'', 'tool_calls':calls}
-    monkeypatch.setattr(daily, '_request_model', model)
-    monkeypatch.setattr(daily, '_run_external_tool', lambda *a, **k: daily._truncate_external_result({'number':state['calls'], 'body':'字'*25000}))
-    monkeypatch.setattr(daily, '_record_tool_event', lambda *a, **k: events.append(a))
+    monkeypatch.setattr(daily_model_io, '_request_model', model)
+    monkeypatch.setattr(daily_external_tools, '_run_external_tool', lambda *a, **k: daily_external_tools._truncate_external_result({'number':state['calls'], 'body':'字'*25000}))
+    monkeypatch.setattr(daily_conversations, '_record_tool_event', lambda *a, **k: events.append(a))
     settings = SimpleNamespace(daily_media_image_estimated_tokens=1024, daily_media_max_request_bytes=40*1024*1024)
     persona = {'ai_persona':'准确', 'user_persona':'', 'prompt_enabled':False, 'system_prompt':''}
     toolset = daily_toolset.build_toolset(settings, 'p', packages=[])
     async def run():
-        return await daily._reply_with_memory_tools(settings, profile, persona,
+        return await daily_tool_loop._reply_with_memory_tools(settings, profile, persona,
             [{'role':'user','content':'请连续查询不同的项目直到完成'}], 'c','p','t', initial_toolset=toolset)
     if mode == 'retain':
         with pytest.raises(dd.DistillationRequired): asyncio.run(run())
@@ -174,11 +183,11 @@ def test_idle_segment_rollover_and_stop_survives_new_segment(turn_ctx, settings,
     def execute(*args, **kwargs):
         state['executed'] += 1
         return json.dumps({'result':state['executed']})
-    monkeypatch.setattr(daily, '_request_model', model)
-    monkeypatch.setattr(daily, '_run_external_tool', execute)
+    monkeypatch.setattr(daily_model_io, '_request_model', model)
+    monkeypatch.setattr(daily_external_tools, '_run_external_tool', execute)
     toolset = daily_toolset.build_toolset(settings, persona_id, packages=[])
     persona = {'ai_persona':'准确','user_persona':'','prompt_enabled':False,'system_prompt':''}
-    result = asyncio.run(daily._reply_with_memory_tools(settings, profile, persona,
+    result = asyncio.run(daily_tool_loop._reply_with_memory_tools(settings, profile, persona,
         [{'role':'user','content':'查询不同项目'}], 'conv_seg', persona_id, 'turn_seg',
         initial_toolset=toolset, conn=conn, attempt_id='att_seg'))
     assert result == '完成' and state['executed'] == 8
@@ -190,11 +199,11 @@ def test_idle_segment_rollover_and_stop_survives_new_segment(turn_ctx, settings,
     conn.commit()
     updated = segments.charge(conn, next_segment, owner_token='next')
     assert updated['pause_reason'] == 'interrupted'
-    daily._emit_context_notice(conn, 'conv_seg', 'turn_seg', 'idle', 150000, 200000)
-    daily._emit_context_notice(conn, 'conv_seg', 'turn_seg', 'idle', 160000, 200000)
+    daily_chat_context._emit_context_notice(conn, 'conv_seg', 'turn_seg', 'idle', 150000, 200000)
+    daily_chat_context._emit_context_notice(conn, 'conv_seg', 'turn_seg', 'idle', 160000, 200000)
     assert conn.execute("SELECT COUNT(*) FROM daily_events WHERE type='daily.context.notice'").fetchone()[0] == 1
-    daily._event(conn, 'conv_seg', 'turn_seg', 'daily.distillation.succeeded', {'batch_id':'test'})
-    daily._emit_context_notice(conn, 'conv_seg', 'turn_seg', 'idle', 150000, 200000)
+    daily_conversations._event(conn, 'conv_seg', 'turn_seg', 'daily.distillation.succeeded', {'batch_id':'test'})
+    daily_chat_context._emit_context_notice(conn, 'conv_seg', 'turn_seg', 'idle', 150000, 200000)
     assert conn.execute("SELECT COUNT(*) FROM daily_events WHERE type='daily.context.notice'").fetchone()[0] == 2
 
 
@@ -218,11 +227,11 @@ def test_retry_fold_includes_current_turn_and_preserves_other_turns():
     profile = {'max_input_tokens':200000, 'hard_input_tokens':900000, '_distill_mode':'manual',
                '_replay_tool_ids':{str(i) for i in range(5,85)}}
     persona = {'ai_persona':'准确','user_persona':'','prompt_enabled':False,'system_prompt':''}
-    assert tc.with_margin(daily._first_request_tokens(persona, history)) > 900000
-    assert daily._fold_replayed_turn(profile, persona, history, '', '', daily._MEMORY_TOOLS, None) == 75
+    assert tc.with_margin(daily_chat_context._first_request_tokens(persona, history)) > 900000
+    assert daily_chat_context._fold_replayed_turn(profile, persona, history, '', '', daily_tool_definitions.MEMORY_TOOLS, None) == 75
     assert all(len(m['content'])==20000 for m in history[:10] if m['role']=='tool')
     assert all('已折叠' not in m['content'] for m in snapshot if m['role']=='tool')
-    daily._assert_context_within_budget(profile, persona, history, '')
+    daily_chat_context._assert_context_within_budget(profile, persona, history, '')
 
 
 @pytest.mark.parametrize('mode', ['idle','manual'])
@@ -241,13 +250,13 @@ def test_memory_call_ordinals_survive_automatic_counter_rollover(mode, monkeypat
     def memory(settings, persona, conversation, turn, ordinal, *args, **kwargs):
         ordinals.append(ordinal)
         return json.dumps({'new_information':ordinal})
-    monkeypatch.setattr(daily, '_request_model', model)
-    monkeypatch.setattr(daily, '_run_memory_tool', memory)
-    monkeypatch.setattr(daily, '_record_tool_event', lambda *a, **k: None)
+    monkeypatch.setattr(daily_model_io, '_request_model', model)
+    monkeypatch.setattr(daily_tool_dispatch, '_run_memory_tool', memory)
+    monkeypatch.setattr(daily_conversations, '_record_tool_event', lambda *a, **k: None)
     persona={'ai_persona':'准确','user_persona':'','prompt_enabled':False,'system_prompt':''}
     settings=SimpleNamespace(daily_media_max_request_bytes=40*1024*1024)
     toolset=daily_toolset.build_toolset(settings,'p',packages=[])
-    result=asyncio.run(daily._reply_with_memory_tools(settings,profile,persona,
+    result=asyncio.run(daily_tool_loop._reply_with_memory_tools(settings,profile,persona,
         [{'role':'user','content':'查不同的记忆'}],'c','p','t',initial_toolset=toolset))
     assert result == '完成'
     assert ordinals == list(range(220))
@@ -264,13 +273,13 @@ def test_folded_outgoing_results_leave_database_originals_intact(turn_ctx, setti
         state['requested'] += 1
         return {'content':'','tool_calls':[{'id':str(index),'type':'function',
             'function':{'name':'search_tool_packages','arguments':json.dumps({'query':str(index)})}}]}
-    monkeypatch.setattr(daily, '_request_model', model)
-    monkeypatch.setattr(daily, '_run_external_tool', lambda *a, **k: json.dumps({'index':state['requested'],'body':'字'*19000},ensure_ascii=False))
+    monkeypatch.setattr(daily_model_io, '_request_model', model)
+    monkeypatch.setattr(daily_external_tools, '_run_external_tool', lambda *a, **k: json.dumps({'index':state['requested'],'body':'字'*19000},ensure_ascii=False))
     profile={'base_url':'https://persist-fold.invalid','model':'persist',
              'max_input_tokens':110000,'hard_input_tokens':94000,'_distill_mode':'idle'}
     persona={'ai_persona':'准确','user_persona':'','prompt_enabled':False,'system_prompt':''}
     toolset=daily_toolset.build_toolset(settings,persona_id,packages=[])
-    result=asyncio.run(daily._reply_with_memory_tools(settings,profile,persona,
+    result=asyncio.run(daily_tool_loop._reply_with_memory_tools(settings,profile,persona,
         [{'role':'user','content':'查不同的项目'}],'conv_seg',persona_id,'turn_seg',
         initial_toolset=toolset,conn=conn,attempt_id='att_seg'))
     assert result == '完成' and state['saw_fold']

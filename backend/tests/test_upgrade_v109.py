@@ -2,7 +2,7 @@
 
 这一版给综合阶段加两样东西：`status` 收得下 `synthesizing`（正在花大模型的钱），
 以及 `synthesis_attempts`（综合失败单独数）。做法与 v107→v108 完全同构，所以
-用例也照着那一套写：先造一份有内容的历史，**降级**成 v108（DDL 冻结在本文件里），
+用例也照着那一套写：先加载冻结 DDL 与合成关联样本，**降级**成 v108（DDL 冻结在本文件里），
 再跑迁移，验数据保全 / 结构约束 / 失败回滚 / 重复执行幂等。
 
 单独再验一件事：**覆盖检查表的外键在重建之后仍然有效**——它指向的就是被重建的
@@ -17,10 +17,10 @@ import sqlite3
 import sys
 from pathlib import Path
 
+from legacy_memory_fixtures import load_legacy_topic_history as _build_history
+
 import pytest
 
-from app.db import connect
-from app.services import daily_topic_digests
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT / "scripts") not in sys.path:
@@ -28,17 +28,6 @@ if str(ROOT / "scripts") not in sys.path:
 
 import upgrade_v109  # noqa: E402
 
-from test_topic_digests import (  # noqa: F401 — 复用造数据工具
-    FIVE_PARAGRAPHS,
-    _configure,
-    _create_reply,
-    _judge_all,
-    _later,
-    _memory,
-    _persona,
-    _register,
-    _topic,
-)
 
 # ── v108 的 runs 表：冻结快照，只作为迁移的**输入**，不跟着新结构走 ──
 V108_RUNS = """
@@ -124,50 +113,6 @@ def _downgrade_to_v108(db_path: Path) -> None:
         conn.close()
 
 
-def _build_history(client, settings) -> dict:
-    """一条完整的历史：摘要、来源、已发布任务（带产物）、一条引用它的覆盖检查。"""
-    persona = _persona(client)
-    _configure(client, "material_judge")
-    _configure(client, "topic_digest")
-    memory = _memory(client, settings, persona["id"], FIVE_PARAGRAPHS, "mig9")
-    material = _register(settings, persona["id"], memory)
-    _judge_all(settings, persona["id"], "周末买菜")
-    out = daily_topic_digests.run_synthesis(
-        settings, persona_id=persona["id"],
-        request_model=lambda profile, messages: _create_reply(
-            [{"material_id": material["id"], "paragraphs": [1, 2, 3]}],
-            body="第一版摘要正文：买菜、做饭、收拾厨房。",
-        ),
-        now=_later(0),
-    )
-    assert out["status"] == "published", out
-    topic = _topic(settings, persona["id"], "周末买菜")
-
-    conn = connect(settings.db_path)
-    try:
-        revision_id = str(conn.execute(
-            "SELECT current_revision_id FROM daily_topic_digests WHERE topic_id=?",
-            (str(topic["id"]),),
-        ).fetchone()[0])
-        run_id = str(conn.execute(
-            "SELECT id FROM daily_topic_synthesis_runs WHERE topic_id=?",
-            (str(topic["id"]),),
-        ).fetchone()[0])
-        conn.execute("BEGIN IMMEDIATE")
-        conn.execute(
-            "INSERT INTO daily_topic_coverage_checks "
-            "(id,persona_id,topic_id,run_id,base_revision_id,base_sha256,model_role,"
-            "model_name,prompt_version,input_digest,item_count,covered_count,created_at) "
-            "VALUES ('cov_mig9',?,?,?,?,?,'material_judge','stub','topic-coverage-v1',?,"
-            "1,1,?)",
-            (persona["id"], str(topic["id"]), run_id, revision_id, "0" * 64,
-             "1" * 64, _later(0)),
-        )
-        conn.execute("COMMIT")
-    finally:
-        conn.close()
-    return {"persona": persona, "topic": topic, "run_id": run_id,
-            "revision_id": revision_id}
 
 
 def _v108_copy(client, settings, tmp_path: Path) -> Path:

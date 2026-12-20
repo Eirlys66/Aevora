@@ -16,8 +16,18 @@ import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+from cleanup_fixtures import without_legacy_tables
+
+@pytest.fixture(autouse=True)
+def current_schema(client, settings):
+    without_legacy_tables(settings)
+
+
+from app.services import daily_tool_dispatch
+from app.services import daily_model_io
 from app.db import connect, tx
-from app.services import daily_memories
+from recall_fixtures import make_digest, revise_digest
 from app.services import daily_recall_context as drc
 from app.services import daily_recall_index as dri
 from app.services import daily_recall_rank as drk
@@ -53,7 +63,7 @@ def _seed_one_turn(client, settings, monkeypatch, *, key="bugfix-seed-0001"):
     def fake(profile, messages, tools=None):
         return {"content": "收到。", "tool_calls": []}
 
-    monkeypatch.setattr(daily_svc_module(), "_request_model", fake)
+    monkeypatch.setattr(daily_model_io, "_request_model", fake)
     for role in ("assistant_primary", "memory_processing"):
         _configure(client, role)
     persona = _persona(client)
@@ -73,21 +83,12 @@ def _seed_one_turn(client, settings, monkeypatch, *, key="bugfix-seed-0001"):
     return persona["id"], conv["id"], turn_id, user_id, asst_id
 
 
-def daily_svc_module():
-    from app.services import daily
-    return daily
-
-
 T1_BODY = "# 搬家第一批\n\n签约文华苑，定金交了三成。\n\n物业说下月一号可以收房。"
 
 
-def _create_batch_t1(settings, persona_id, user_id, asst_id, *,
+def _create_recall_digest(settings, persona_id, user_id, asst_id, *,
                      key="bugfix-t1-00000001", body=T1_BODY):
-    return daily_memories.create_memory(
-        settings, persona_id, "搬家执行与待办", body,
-        [{"kind": "user", "id": user_id}, {"kind": "assistant", "id": asst_id}],
-        key, memory_kind="batch",
-    )
+    return make_digest(settings, persona_id, "搬家执行与待办", body)
 
 
 def _jobs(settings):
@@ -111,9 +112,9 @@ def _state_rows(settings, persona_id: str):
 
 
 def _unit(memory, *, para=2, content="签约文华苑，定金交了三成。"):
-    src = {"source_kind": "batch", "entity_id": memory["id"],
+    src = {"source_kind": "topic_digest", "entity_id": memory["id"],
            "revision_id": memory["revision_id"], "title": "搬家执行与待办"}
-    return {"key": ("batch", memory["id"], memory["revision_id"], para),
+    return {"key": ("topic_digest", memory["id"], memory["revision_id"], para),
             "source": src, "paragraph_no": para, "content": content,
             "score": 0.9, "selection": None}
 
@@ -129,7 +130,7 @@ def _config_profile(model: str):
 def test_finalize_same_entity_two_paragraphs(client, settings, monkeypatch):
     persona_id, conv_id, turn_id, user_id, asst_id = _seed_one_turn(
         client, settings, monkeypatch, key="bugfix-seed-fin1")
-    memory = _create_batch_t1(settings, persona_id, user_id, asst_id)
+    memory = _create_recall_digest(settings, persona_id, user_id, asst_id)
     units = [_unit(memory, para=2), _unit(memory, para=3, content="物业说下月一号可以收房。")]
     reserved, blocked = drc.reserve_units(settings, persona_id, turn_id, units)
     assert len(reserved) == 2 and not blocked
@@ -148,7 +149,7 @@ def test_finalize_same_entity_two_paragraphs(client, settings, monkeypatch):
 def test_finalize_late_after_rereserve_keeps_new_lease(client, settings, monkeypatch):
     persona_id, conv_id, turn_id, user_id, asst_id = _seed_one_turn(
         client, settings, monkeypatch, key="bugfix-seed-fin2")
-    memory = _create_batch_t1(settings, persona_id, user_id, asst_id)
+    memory = _create_recall_digest(settings, persona_id, user_id, asst_id)
     unit = _unit(memory, para=2)
     drc.reserve_units(settings, persona_id, turn_id, [unit])
     # 旧轮预留过期后，另一轮才接管（未过期会被 blocked，不构成接管）
@@ -180,13 +181,13 @@ def test_finalize_late_after_rereserve_keeps_new_lease(client, settings, monkeyp
 def test_body_unreadable_backs_off_then_fails(client, settings, monkeypatch):
     persona_id, conv_id, turn_id, user_id, asst_id = _seed_one_turn(
         client, settings, monkeypatch, key="bugfix-seed-body1")
-    _create_batch_t1(settings, persona_id, user_id, asst_id)
+    _create_recall_digest(settings, persona_id, user_id, asst_id)
     # 删掉落盘正文 → 快照仍在但正文读不出
     conn = connect(settings.db_path)
     try:
         relpath = conn.execute(
-            "SELECT r.relative_path FROM daily_memory_revisions r "
-            "JOIN daily_memories m ON m.current_revision_id=r.id").fetchone()[0]
+            "SELECT r.relative_path FROM daily_topic_digest_revisions r "
+            "JOIN daily_topic_digests m ON m.current_revision_id=r.id").fetchone()[0]
     finally:
         conn.close()
     body_path = Path(settings.db_path.parent) / "memories" / relpath
@@ -274,10 +275,8 @@ def test_digest_passage_topic_id_is_real_topic(client, settings, monkeypatch, tm
     try:
         with tx(conn):
             conn.execute(
-                "INSERT INTO daily_topics (id,persona_id,name,normalized_name,status,origin,"
-                "current_round_no,round_started_at,round_expires_at,created_at,updated_at) "
-                "VALUES (?,?,?,?, 'active','model',1,?,?,?,?)",
-                (topic_id, persona_id, "搬家主题", "搬家主题", now, now, now, now))
+                "INSERT INTO daily_topics (id,persona_id,name,normalized_name,status,origin,created_at,updated_at) VALUES (?,?,?,?,'active','model',?,?)",
+                (topic_id,persona_id,"搬家主题","搬家主题",now,now,))
             conn.execute(
                 "INSERT INTO daily_topic_digests (id,persona_id,topic_id,current_revision_id,"
                 "status,created_at,updated_at) VALUES (?,?,?,?, 'ok',?,?)",
@@ -319,7 +318,7 @@ def test_model_switch_supersedes_and_requeues(client, settings, monkeypatch):
         client, settings, monkeypatch, key="bugfix-seed-swap1")
     monkeypatch.setattr(mp, "get_chat_profile",
                         lambda s, role: _config_profile("embed-old") if role == "embedding" else None)
-    _create_batch_t1(settings, persona_id, user_id, asst_id)
+    _create_recall_digest(settings, persona_id, user_id, asst_id)
     jobs = _jobs(settings)
     assert len(jobs) == 1 and jobs[0]["embedding_model"] == "embed-old"
     # 配置已换成新模型
@@ -346,7 +345,7 @@ def test_requeue_stale_models_rebuilds_missing_vectors(client, settings, monkeyp
                         lambda s, role: _config_profile("test-embed") if role == "embedding" else None)
     monkeypatch.setattr(dri, "_request_embeddings",
                         lambda profile, texts: [[0.1, 0.2] for _ in texts])
-    _create_batch_t1(settings, persona_id, user_id, asst_id)
+    _create_recall_digest(settings, persona_id, user_id, asst_id)
     assert dri.run_index_round(settings)["succeeded"] == 1
     # 清空向量，模拟「换模型后旧向量整体失效」
     conn = connect(settings.db_path)
@@ -379,8 +378,8 @@ def test_conservative_fallback_gates():
     RRF 分只说明"在这一路里排第一"：单路第一永远拿满分，拿它当门槛等于
     把最不相关的那条也放进来（外部复核 2026-11-06 第 3 项）。
     """
-    fused = [_fused("batch", "m1", 1, rrf=0.0164, keyword_score=0.3),
-             _fused("batch", "m1", 2, rrf=0.0160, keyword_score=0.1)]
+    fused = [_fused("topic_digest", "m1", 1, rrf=0.0164, keyword_score=0.3),
+             _fused("topic_digest", "m1", 2, rrf=0.0160, keyword_score=0.1)]
     retrieval = {"mode": "keyword_only", "keyword": [1], "vector": []}
     # 词面分不够：哪怕 RRF 排第一也拒
     assert drk.conservative_fallback(
@@ -407,9 +406,9 @@ def test_degraded_rank_keeps_same_text_at_different_paragraphs(client, settings)
     retrieval = {
         "mode": "keyword_only",
         "keyword": [
-            _hit("batch", "m1", 2, content="签约文华苑，定金交了三成。"),
-            _hit("batch", "m1", 3, content="签约文华苑，  定金交了三成。"),
-            _hit("batch", "m1", 4, content="完全不同的一段正文。"),
+            _hit("topic_digest", "m1", 2, content="签约文华苑，定金交了三成。"),
+            _hit("topic_digest", "m1", 3, content="签约文华苑，  定金交了三成。"),
+            _hit("topic_digest", "m1", 4, content="完全不同的一段正文。"),
         ],
         "vector": [],
     }
@@ -434,8 +433,8 @@ def test_rerank_call_failure_falls_back_to_memory_processing(client, settings):
             raise ConnectionError("reranker 端点不存在")
         return {"content": json.dumps({"scores": [{"ref": 1, "score": 0.8}]}), "tool_calls": []}
 
-    pool = [{"key": ("batch", "m1", "rev1", 2),
-             "source": {"source_kind": "batch", "entity_id": "m1",
+    pool = [{"key": ("topic_digest", "m1", "rev1", 2),
+             "source": {"source_kind": "topic_digest", "entity_id": "m1",
                         "revision_id": "rev1", "title": "标题"},
              "paragraph_no": 2, "content": "正文", "rrf_score": 0.016,
              "paths": {"keyword"}, "redundant_refs": set()}]
@@ -447,7 +446,7 @@ def test_rerank_call_failure_falls_back_to_memory_processing(client, settings):
 def test_retrieve_survives_vector_layer_crash(client, settings, monkeypatch):
     persona_id, conv_id, turn_id, user_id, asst_id = _seed_one_turn(
         client, settings, monkeypatch, key="bugfix-seed-vec1")
-    _create_batch_t1(settings, persona_id, user_id, asst_id)
+    _create_recall_digest(settings, persona_id, user_id, asst_id)
 
     def boom(*args, **kwargs):
         raise sqlite3.OperationalError("disk I/O error")
@@ -462,24 +461,19 @@ def test_retrieve_survives_vector_layer_crash(client, settings, monkeypatch):
 # ─────────────────────────────────────────────────────────────
 
 def test_read_memory_historical_revision_title(client, settings, monkeypatch):
-    from app.services import daily as daily_module
 
     persona_id, conv_id, turn_id, user_id, asst_id = _seed_one_turn(
         client, settings, monkeypatch, key="bugfix-seed-title1")
-    memory = _create_batch_t1(settings, persona_id, user_id, asst_id)
-    revised = daily_memories.revise_memory(
-        settings, memory["id"], persona_id, "新标题与新说法",
-        "# 搬家第一批\n\n签约文华苑，定金改到五成。\n\n物业说下月一号可以收房。",
-        [{"kind": "user", "id": user_id}], "bugfix-revise-0001", memory["revision_id"],
-    )
-    old = daily_module._execute_memory_tool(
-        settings, persona_id, turn_id, 1, "read_memory",
-        {"memory_id": memory["id"], "revision_id": memory["revision_id"]},
+    memory = _create_recall_digest(settings, persona_id, user_id, asst_id)
+    revised = revise_digest(settings, memory["id"], persona_id, "新标题与新说法", "# 搬家第一批\n\n签约文华苑，定金改到五成。\n\n物业说下月一号可以收房。", memory["revision_id"])
+    old = daily_tool_dispatch._execute_memory_tool(
+        settings, persona_id, turn_id, 1, "read_topic_digest",
+        {"topic_id": memory["topic_id"], "revision_id": memory["revision_id"]},
         set(), {"used": 0})
     assert old["title"] == "搬家执行与待办", "历史版正文要配当时的标题"
-    current = daily_module._execute_memory_tool(
-        settings, persona_id, turn_id, 2, "read_memory",
-        {"memory_id": memory["id"]},
+    current = daily_tool_dispatch._execute_memory_tool(
+        settings, persona_id, turn_id, 2, "read_topic_digest",
+        {"topic_id": memory["topic_id"]},
         set(), {"used": 0})
     assert current["title"] == "新标题与新说法"
     assert current["revision_id"] == revised["revision_id"]

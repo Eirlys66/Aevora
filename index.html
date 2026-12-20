@@ -1,79 +1,19 @@
-<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Aevora · 设计与架构文档</title>
-<style>
-  :root { --fg:#1a1a1a; --dim:#6b6b6b; --line:#e3e3e3; --bg:#fbfbfa; --accent:#8a6d3b; --soft:#f3f1ec; }
-  * { box-sizing: border-box; }
-  body { margin:0; padding:48px 20px 80px; background:var(--bg); color:var(--fg);
-         font:16px/1.75 -apple-system, "Segoe UI", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif; }
-  main { max-width:720px; margin:0 auto; }
-  h1 { font-size:30px; margin:0 0 6px; letter-spacing:.5px; }
-  .lede { color:var(--dim); margin:0 0 26px; font-size:15px; }
-  .lede b { color:var(--fg); font-weight:600; }
-  h2 { font-size:15px; letter-spacing:1px; color:var(--dim); font-weight:600;
-       margin:38px 0 12px; padding-bottom:8px; border-bottom:1px solid var(--line); }
-  p { margin:10px 0; }
-  a { color:var(--accent); text-decoration:none; }
-  a:hover { text-decoration:underline; }
-  ul { list-style:none; padding:0; margin:0; }
-  li { padding:9px 0; border-bottom:1px dashed var(--line); font-size:15px; }
-  li:last-child { border-bottom:none; }
-  li span { color:var(--dim); font-size:13.5px; display:block; }
-  .big { display:inline-block; margin:2px 8px 0 0; padding:10px 18px; border:1px solid var(--accent);
-         border-radius:3px; font-size:14.5px; }
-  .shot { display:block; margin:4px 0 10px; border:1px solid var(--line); border-radius:3px; overflow:hidden; }
-  .shot img { display:block; width:100%; height:auto; }
-  .cap { color:#40403c; font-size:14px; margin:0 0 4px; }
-  .cap span { color:var(--dim); font-size:13.5px; }
-  .note { background:var(--soft); border-left:3px solid var(--accent); padding:10px 14px;
-          font-size:14px; color:#40403c; margin:14px 0; }
-  footer { margin-top:44px; padding-top:16px; border-top:1px solid var(--line);
-           color:var(--dim); font-size:13px; }
-</style>
-</head>
-<body>
-<main>
-
-  <h1>Aevora</h1>
-  <p class="lede">一套跑在单机上的个人 AI 系统：<b>日常区</b>管对话与长期记忆，<b>工作区</b>管项目与受控执行，两者共用一份底座。<br>
-  自用项目，公开只为分享和留个备份。</p>
-
-  <a class="big" href="docs/architecture.html">系统架构 →</a>
-  <a class="big" href="https://github.com/Eirlys66/Aevora">GitHub 仓库 →</a>
-
-  <h2>总体架构</h2>
-  <a class="shot" href="docs/architecture.html"><img src="docs/assets/aevora-overview.png" alt="Aevora 总体架构信息图"></a>
-  <p class="cap">压成一句话：模型只能提议、不能自己动手；记忆有来源和版本；索引是派生数据，丢了能重建。<span>点图进十节详解。</span></p>
-
-  <h2>文档</h2>
-  <ul>
-    <li><a href="docs/architecture.html">系统架构</a><span>进程与存储 · 工作区 · 写入链 · 认知线 · 上下文装配 · 召回 v2 · 三层工具 · 七循环 · 关键数字。文档内容对应 schema v121。</span></li>
-    <li><a href="docs/provenance.html">PROVENANCE</a><span>上游参考、许可证与同源度审计</span></li>
-    <li><a href="https://github.com/Eirlys66/Aevora/blob/main/NOTICE.md">NOTICE</a><span>上游许可证与接触情况 · 在 GitHub 上阅读</span></li>
-    <li><a href="https://github.com/Eirlys66/Aevora/blob/main/README.md">README</a><span>项目介绍、模块组成、参考项目与致谢 · 在 GitHub 上阅读</span></li>
-  </ul>
-
-  <div class="note">
-    架构文档按 schema v121 重写过；源码已继续演进到 v124（聊天流式、记忆中心、星核通知、ChatGPT 订阅连接），这部分尚未写进架构文档。旧的「01 平台说明」「02 数据模型」两页是按 v16 写的，已经过时并从站点撤下，现状以代码为准。PROVENANCE 记的是上游许可证与接触情况，不随版本失效，继续留着。
-  </div>
-
-  <h2>先说清楚</h2>
-  <ul>
-    <li><b>自用分享，不承诺维护。</b><span>不保证回 issue、不处理 PR、不给支持、没有路线图。</span></li>
-    <li><b>按现状提供（AS IS）。</b><span>不附带任何明示或暗示的担保。</span></li>
-    <li><b>没写完。</b><span>文档写的是设计意图，不是能力清单。能做什么以代码为准。</span></li>
-    <li><b>单机自用工具。</b><span>设计前提是「一台只有你自己的机器」，不适合直接搬到公网。</span></li>
-    <li><b>仓库里没有你的数据，也没有别人的。</b><span>只放设计与文档，不含真实对话、记忆内容或凭证。</span></li>
-  </ul>
-
-  <footer>
-    自用分享 · 不承诺维护 · AS IS · MIT<br>
-    源码按 schema v124 快照放在 backend / frontend / scripts / tools 下。
-  </footer>
-
-</main>
-</body>
-</html>
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Aevora · 个人 AI 与长期记忆</title>
+<link rel="stylesheet" href="docs/site.css"></head>
+<body><header><a href="./">Aevora</a><nav><a href="docs/architecture.html">系统架构</a><a href="docs/provenance.html">来源</a><a href="https://github.com/Eirlys66/Aevora">GitHub ↗</a></nav></header>
+<main><div class="hero"><div><small>个人自托管 · 单一所有者</small>
+<h1>Aevora</h1><p class="lead">让对话有记忆，让想法有地方慢慢做完。</p>
+<p>在日常区和不同人格交谈，回看一段记忆从哪里来。想做一个网页时，可以把需求交给人格工作室，等预览、返工和验收完成，再到作品馆打开它。</p>
+<a class="button" href="https://github.com/Eirlys66/Aevora#本地试运行">本地试运行 ↗</a></div>
+<img src="frontend/public/train-light/welcome-hero-1440.webp" alt="Aevora 列车主题欢迎页插画"></div>
+<h2>从一段对话开始</h2>
+<div class="grid"><article><small>01 / 日常区</small><h3>把记忆看清楚</h3><p>聊天、附件和工具审批在同一条会话里。可以查看主题摘要、修订记忆，或从旧文件导入有出处的主题。</p><a href="docs/architecture.html#memory">记忆如何写入与召回 →</a></article>
+<article><small>02 / 我的修理区</small><h3>和 Codex 一起修代码</h3><p>按项目和任务组织对话，选择模型与思考等级，查看命令和文件变化。离开页面后可以回来继续，也可以主动中断。</p><a href="docs/architecture.html#repair">修理区如何续聊 →</a></article>
+<article><small>03 / 人格工作室</small><h3>让作品有自己的进度</h3><p>每件作品有独立目录和委托记录。你可以按人格设置自主创作开关、每日额度和执行模型，决定何时暂停。</p><a href="docs/architecture.html#studio">委托、预览与验收 →</a></article></div>
+<h2>第一次打开时</h2>
+<p>鸯青（Soren）和溯光（Astar）是界面入口。你可以绑定自己创建的人格。公开源码只附界面素材和合成测试样本，个人设定、聊天记录、记忆和凭据留在自己的设备上。</p>
+<p>基本界面可在本机启动。聊天需要配置模型，后台整理需要 Worker，代码执行和预览还需要独立服务。外部模型和工具可能收到你选择发送的内容。请先在本机试用，勿将开发服务直接暴露到公网。</p>
+<footer>个人项目 · 按现状提供，不承诺维护或支持<br><a href="https://github.com/Eirlys66/Aevora/blob/main/LICENSE">MIT</a> · <a href="https://github.com/Eirlys66/Aevora/blob/main/NOTICE.md">第三方声明</a> · <a href="docs/provenance.html">历史来源审计</a></footer></main></body></html>

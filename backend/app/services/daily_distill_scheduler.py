@@ -25,7 +25,7 @@ from ..clock import utcnow_iso
 from ..config import Settings
 from ..db import connect
 from ..errors import AevoraError
-from . import daily_distillation
+from . import daily_distillation, daily_model_io
 
 log = logging.getLogger(__name__)
 
@@ -94,7 +94,7 @@ def run_idle_round(
         try:
             outcome = daily_distillation.run_distillation(
                 settings, conversation_id,
-                request_model=_request_model(),
+                request_model=daily_model_io._request_model,
                 intent="auto",
                 now=now,
             )
@@ -123,13 +123,6 @@ def run_idle_round(
         "eligible": scan["eligible"],
         "results": results,
     }
-
-
-def _request_model():
-    """与聊天入口同一个模型请求函数（延迟导入，避免服务层循环引用）。"""
-    from .daily import _request_model as request_model
-
-    return request_model
 
 
 class IdleDistillLoop:

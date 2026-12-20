@@ -1,29 +1,43 @@
 #!/usr/bin/env bash
-# aevora-exec —— 日常区执行器唯一特权入口（root 拥有，调用方为 aevora）
+# aevora-exec —— 日常区执行器唯一特权入口（root 拥有，调用方为 ubuntu）
 #
 # 设计约束（参见 docs/reference/工具与执行器.md）：
 #   1. 身份写死：--uid/--gid 固定 aevora-runner，调用方无法指定；
 #   2. systemd 属性固定；credential/probe 仅由受限 broker 提供；
-#   3. 根固定 /srv/aevora-env，broker 先核两级目录与所有者；
+#   3. 根固定 $EXEC_ROOT（默认 /srv/aevora-env），broker 先核两级目录与所有者；
 #   4. 超时兜底：timeout 杀掉客户端后仍强制 systemctl stop，回收整个进程树；
 #   5. stdin 关闭：命令不能从调用方读数据，避免把交互式等待变成挂死。
+#
+# 挂载视图（沙箱内）：
+#   - /opt 先以 tmpfs 遮蔽，再按 $RO_CONF 白名单只读回挂指定源码/文档目录与文件；
+#     白名单条目在遮蔽前先 bind 到私有锚点，否则遮蔽后源路径已不可见；
+#   - 附件按 --attachments 清单只读挂到 /mnt/aevora-attachments/<asset_id>/<name>；
+#   - /home、/root、/run 遮蔽（/run 里有宿主控制 socket），/srv/aevora-env 只回挂
+#     当前人格的工作区；
+#   - 写入只在工作区内。只读回挂一律 remount,bind,ro，载荷无法撤销。
 #
 # 仅由 root-owned socket broker 调用；发布时移除旧 sudoers。
 
 set -euo pipefail
 
 RUNNER_USER="aevora-runner"
-EXEC_ROOT="/srv/aevora-env"
+EXEC_ROOT="${AEVORA_EXEC_ROOT:-/srv/aevora-env}"
+RO_CONF="${AEVORA_RO_CONF:-/etc/aevora/exec-ro-mounts.conf}"
 TASK_ID=""
 ENV_DIR=""
 CWD=""
 TIMEOUT="300"
 COMMAND=""
 CREDENTIAL=""
+CREDENTIAL_NAME="stdio"
+ATTACHMENTS=""
 PROBE_PORT="0"
+RO_SUBPATHS=""
 
 usage() {
-  echo "usage: aevora-exec --task-id ID --env DIR [--cwd DIR] [--timeout SEC] -- COMMAND" >&2
+  echo "usage: aevora-exec --task-id ID --env DIR [--cwd DIR] [--timeout SEC]" >&2
+  echo "                  [--ro-conf FILE] [--attachments FILE]" >&2
+  echo "                  [--credential PATH] [--credential-name NAME] -- COMMAND" >&2
   exit 64
 }
 
@@ -33,8 +47,12 @@ while [[ $# -gt 0 ]]; do
     --env)     ENV_DIR="${2-}"; shift 2 ;;
     --cwd)     CWD="${2-}"; shift 2 ;;
     --timeout) TIMEOUT="${2-}"; shift 2 ;;
+    --ro-conf) RO_CONF="${2-}"; shift 2 ;;
+    --attachments) ATTACHMENTS="${2-}"; shift 2 ;;
     --credential) CREDENTIAL="${2-}"; shift 2 ;;
+    --credential-name) CREDENTIAL_NAME="${2-}"; shift 2 ;;
     --probe-port) PROBE_PORT="${2-}"; shift 2 ;;
+    --ro-subpath) RO_SUBPATHS="${RO_SUBPATHS:+$RO_SUBPATHS }${2-}"; shift 2 ;;
     --)        shift; COMMAND="${1-}"; break ;;
     *)         echo "aevora-exec: 不接受参数 $1" >&2; exit 64 ;;
   esac
@@ -46,10 +64,32 @@ done
 [[ "$TASK_ID" =~ ^[A-Za-z0-9_-]{1,64}$ ]] || { echo "aevora-exec: task-id 非法" >&2; exit 64; }
 [[ "$TIMEOUT" =~ ^[0-9]{1,5}$ ]] || { echo "aevora-exec: timeout 非法" >&2; exit 64; }
 (( TIMEOUT >= 1 && TIMEOUT <= 1800 )) || { echo "aevora-exec: timeout 超出 1..1800" >&2; exit 64; }
+[[ "$CREDENTIAL_NAME" =~ ^[A-Za-z][A-Za-z0-9_-]{0,31}$ ]] || { echo "aevora-exec: credential 名非法" >&2; exit 64; }
 
 [[ "$PROBE_PORT" =~ ^[0-9]{1,5}$ ]] && (( PROBE_PORT <= 65535 )) || { echo "probe port invalid" >&2; exit 64; }
 
 id "$RUNNER_USER" >/dev/null 2>&1 || { echo "aevora-exec: 用户 $RUNNER_USER 不存在" >&2; exit 69; }
+
+# 白名单与附件清单只读、由 root 拥有；缺白名单直接拒绝，不退回「全遮蔽」以外的行为。
+RO_CONF_REAL="$(realpath -m -- "$RO_CONF")"
+# stdio（第三方 MCP）由 broker 显式传 /dev/null：空清单 = 只看得到 tool-* 目录。
+if [[ "$RO_CONF_REAL" == /dev/null ]]; then
+  RO_MODE="empty"
+else
+  [[ -f "$RO_CONF_REAL" ]] || { echo "aevora-exec: 只读白名单不存在：$RO_CONF_REAL" >&2; exit 66; }
+  # 白名单决定哪些源码可读，必须 root 拥有且不能组/他人可写；否则任何能改它
+  # 的人都能给自己加一条。安装脚本只在缺失时安装，这里再核一次现场文件。
+  [[ "$(stat -c '%u' "$RO_CONF_REAL")" == 0 ]] \
+    || { echo "aevora-exec: 只读白名单不属于 root：$RO_CONF_REAL" >&2; exit 66; }
+  RO_MODE="$(stat -c '%a' "$RO_CONF_REAL")"
+  (( (8#$RO_MODE & 022) == 0 )) \
+    || { echo "aevora-exec: 只读白名单可被组或他人改写：$RO_CONF_REAL" >&2; exit 66; }
+fi
+ATTACH_REAL=""
+if [[ -n "$ATTACHMENTS" ]]; then
+  ATTACH_REAL="$(realpath -m -- "$ATTACHMENTS")"
+  [[ -f "$ATTACH_REAL" ]] || { echo "aevora-exec: 附件清单不存在" >&2; exit 66; }
+fi
 
 ENV_REAL="$(realpath -m -- "$ENV_DIR")"
 case "$ENV_REAL/" in
@@ -86,15 +126,77 @@ START_EPOCH=$(date +%s)
 credential_args=()
 if [[ -n "$CREDENTIAL" ]]; then
   [[ "$CREDENTIAL" =~ ^/proc/$PPID/fd/[0-9]+$ ]] || { echo "credential path invalid" >&2; exit 64; }
-  credential_args=(-p "LoadCredential=stdio:$CREDENTIAL")
+  credential_args=(-p "LoadCredential=${CREDENTIAL_NAME}:$CREDENTIAL")
 fi
-# Host resolv.conf often points at 127.0.0.53; the localhost firewall must not
-# silently break public DNS. Bind the host's upstream resolver configuration
-# only into this unit, never allow the host API address through the firewall.
-dns_args=()
-if [[ -f /run/systemd/resolve/resolv.conf ]]; then
-  dns_args=(-p "BindReadOnlyPaths=/run/systemd/resolve/resolv.conf:/etc/resolv.conf")
+
+# 宿主自己的地址也要拦。沙箱允许公网（装依赖要能出去），但本机任何一块网卡
+# 上的端口都不该能从里面访问——127.0.0.1 被 IPAddressDeny=localhost 挡住，
+# 内网地址和 tailnet 地址挡住之前仍能连上只监听在那些地址上的服务。
+#
+# 先静态拒绝私网与链路本地段（这几段永远不该从沙箱访问），再逐条拒绝本机
+# 实际持有的全局地址。枚举失败不能当成"没有地址"——那样只剩回环防护，
+# 等于悄悄放开；宁可不启动。
+deny_args=(
+  -p IPAddressDeny=10.0.0.0/8
+  -p IPAddressDeny=172.16.0.0/12
+  -p IPAddressDeny=192.168.0.0/16
+  -p IPAddressDeny=169.254.0.0/16
+  -p IPAddressDeny=fe80::/10
+  -p IPAddressDeny=fc00::/7
+)
+IP_BIN=""
+for candidate in /usr/sbin/ip /sbin/ip /usr/bin/ip /bin/ip; do
+  if [[ -x "$candidate" ]]; then IP_BIN="$candidate"; break; fi
+done
+[[ -n "$IP_BIN" ]] \
+  || { echo "aevora-exec: 找不到 ip 命令，无法枚举本机地址；拒绝启动" >&2; exit 69; }
+# 两次枚举必须分别看退出码：管道会把 ip 的失败吞成 awk/cut 的成功（即使开了
+# pipefail，最右失败才算，而 awk 正常结束就是 0）；两条命令塞进同一个 $() 时
+# 又只有最后一条的退出码说了算——IPv4 失败、IPv6 成功就会一路放行，漏掉本机
+# 公网 IPv4。命令失败与"某协议确实没有地址"是两件事，前者必须停。
+v4_addrs=""
+v6_addrs=""
+if ! v4_addrs="$("$IP_BIN" -4 -o addr show scope global 2>/dev/null \
+                 | awk 'NF {print $4}' | cut -d/ -f1)"; then
+  echo "aevora-exec: IPv4 地址枚举失败；拒绝启动" >&2
+  exit 69
 fi
+if ! v6_addrs="$("$IP_BIN" -6 -o addr show scope global 2>/dev/null \
+                 | awk 'NF {print $4}' | cut -d/ -f1)"; then
+  echo "aevora-exec: IPv6 地址枚举失败；拒绝启动" >&2
+  exit 69
+fi
+host_addrs="$(printf '%s\n%s\n' "$v4_addrs" "$v6_addrs")"
+[[ -n "${host_addrs//[[:space:]]/}" ]] \
+  || { echo "aevora-exec: 本机地址枚举为空，无法证明已隔离；拒绝启动" >&2; exit 69; }
+while IFS= read -r host_addr; do
+  [[ -n "$host_addr" ]] || continue
+  deny_args+=(-p "IPAddressDeny=$host_addr")
+done <<< "$host_addrs"
+
+# /etc/resolv.conf 常是指向 /run 的软链，而下面要把 /run 整个盖掉——盖完软链
+# 就断了，公网 DNS 直接全灭。这里只算出"拿哪份内容"和"软链第一跳在哪"，由内层
+# 在遮蔽前抓副本、遮蔽后把副本放回第一跳的位置。
+# 内容优先取 systemd-resolved 的**上游**文件：stub 文件里是 127.0.0.53，而回环
+# 被防火墙挡着，照抄 stub 等于把 DNS 指向一个连不通的地址。
+dns_source=""
+dns_target=""
+dns_link=$(readlink /etc/resolv.conf 2>/dev/null || true)
+if [[ -n "$dns_link" ]]; then
+  if [[ -f /run/systemd/resolve/resolv.conf ]]; then
+    dns_source=/run/systemd/resolve/resolv.conf
+  else
+    dns_source=$(readlink -f /etc/resolv.conf 2>/dev/null || true)
+    [[ -f "$dns_source" ]] || dns_source=""
+  fi
+  dns_base=$(cd /etc && cd "$(dirname "$dns_link")" 2>/dev/null && pwd -P || true)
+  if [[ -n "$dns_source" && -n "$dns_base" ]]; then
+    dns_target="$dns_base/$(basename "$dns_link")"
+  else
+    dns_source=""
+  fi
+fi
+
 status=0
 timeout --signal=TERM --kill-after=10 "$((TIMEOUT + 20))" \
 systemd-run --collect --wait --pipe --quiet \
@@ -108,37 +210,187 @@ systemd-run --collect --wait --pipe --quiet \
   -p CPUQuota=50% \
   -p KillMode=control-group \
   -p PrivateTmp=yes \
+  -p PrivateDevices=yes \
+  -p ProtectKernelTunables=yes \
+  -p ProtectKernelModules=yes \
+  -p ProtectControlGroups=yes \
+  -p RestrictSUIDSGID=yes \
+  -p RestrictRealtime=yes \
+  -p LockPersonality=yes \
   -p UMask=0007 \
   -p IPAddressDeny=localhost \
+  -p IPAddressDeny=169.254.169.254/32 \
+  "${deny_args[@]}" \
   "${credential_args[@]}" \
-  "${dns_args[@]}" \
   --unit="$UNIT" \
   --description="aevora exec $TASK_ID" \
   --setenv=HOME="$ENV_REAL" \
+  --setenv=AEVORA_WORKSPACE="$ENV_REAL" \
+  --setenv=AEVORA_EXEC_ROOT="$EXEC_ROOT" \
+  --setenv=AEVORA_RO_CONF="$RO_CONF_REAL" \
+  --setenv=AEVORA_ATTACH_MAP="$ATTACH_REAL" \
+  --setenv=AEVORA_DNS_SOURCE="$dns_source" \
+  --setenv=AEVORA_DNS_TARGET="$dns_target" \
   --setenv=AEVORA_EXEC_CMD="$COMMAND" \
   --setenv=AEVORA_EXEC_CWD="$CWD_REAL" \
   --setenv=AEVORA_EXEC_PROBE_PORT="$PROBE_PORT" \
+  --setenv=AEVORA_RO_SUBPATHS="$RO_SUBPATHS" \
   unshare --user --map-root-user --mount --pid --fork --mount-proc \
     /bin/bash -euc '
       mount --make-rprivate /
+
+      # 注意：systemd-run 会在进入 bash 之前展开 ExecStart 里的 $VAR。
+      # 所以这段只能用简单的 $var，不能出现 ${...} 或数组语法——它们会
+      # 在 systemd 侧就被求值成空字符串，脚本再跑就已经少了一半信息。
+
+      # --- 1) 遮蔽前先取源：/opt 一旦盖上就再也看不到原内容 --------------
+      # 先接住 systemd 放进来的 credential 目录：下面要遮蔽 /run，
+      # 遮蔽之后 CREDENTIALS_DIRECTORY 指向的路径就不存在了。
+      cred_dir=$(printenv CREDENTIALS_DIRECTORY || true)
+      cred_anchor=""
+      if [ -n "$cred_dir" ]; then
+        cred_anchor=$(mktemp -d /tmp/aevora-cred.XXXXXXXX)
+        mount --bind "$cred_dir" "$cred_anchor"
+      fi
+
+      # /etc/resolv.conf 的软链指向 /run，下面盖住之后软链就断了：遮蔽前先
+      # 把真实内容收进私有锚点，遮蔽后在软链第一跳的位置把内容放回去。
+      dns_anchor=""
+      if [ -f "$AEVORA_DNS_SOURCE" ] && [ -n "$AEVORA_DNS_TARGET" ]; then
+        dns_anchor=$(mktemp /tmp/aevora-dns.XXXXXXXX)
+        cp "$AEVORA_DNS_SOURCE" "$dns_anchor"
+      fi
+
+      ro_anchor=$(mktemp -d /tmp/aevora-ro.XXXXXXXX)
+      ro_list="$ro_anchor/list"
+      : > "$ro_list"
+      # 中转锚点登记表：真实路径挂好之后要逐个 umount，否则同一个源还能经
+      # 锚点写入，"只读"只对最终路径成立。
+      ro_mounts="$ro_anchor/mounts"
+      : > "$ro_mounts"
+      idx=0
+      while IFS= read -r line || [ -n "$line" ]; do
+        if [ -z "$line" ]; then continue; fi
+        case "$line" in
+          [#]*) continue ;;
+        esac
+        [ -e "$line" ] || continue
+        dest="$ro_anchor/ro-$idx"
+        if [ -d "$line" ]; then
+          mkdir -p "$dest"
+        else
+          mkdir -p "$(dirname "$dest")"
+          : > "$dest"
+        fi
+        mount --bind "$line" "$dest"
+        printf "%s\n" "$line" >> "$ro_list"
+        printf "%s\n" "$dest" >> "$ro_mounts"
+        idx=$((idx + 1))
+      done < <(tr -d "\r" < "$AEVORA_RO_CONF")
+
+      # 附件清单由 broker 生成（root 0600），每行 "源<TAB>沙箱内目标路径"。
+      attach_anchor="$ro_anchor/attachments"
+      if [ -f "$AEVORA_ATTACH_MAP" ] && [ -s "$AEVORA_ATTACH_MAP" ]; then
+        : > "$ro_anchor/attach-pairs"
+        an=0
+        while IFS=$(printf "\t") read -r src dst; do
+          [ -n "$src" ] || continue
+          [ -n "$dst" ] || continue
+          [ -e "$src" ] || continue
+          adest="$attach_anchor/a-$an"
+          mkdir -p "$(dirname "$adest")"
+          : > "$adest"
+          mount --bind "$src" "$adest"
+          printf "%s\t%s\n" "$adest" "$dst" >> "$ro_anchor/attach-pairs"
+          printf "%s\n" "$adest" >> "$ro_mounts"
+          an=$((an + 1))
+        done < "$AEVORA_ATTACH_MAP"
+      fi
+
+      # --- 2) 遮蔽：默认什么都看不见 --------------------------------------
       mount -t tmpfs -o nosuid,nodev,noexec none /opt
       mount -t tmpfs -o nosuid,nodev,noexec none /home
       mount -t tmpfs -o nosuid,nodev,noexec none /root
-      # Bind this session aside, hide all siblings, then restore only this one.
+      mount -t tmpfs -o nosuid,nodev,noexec,mode=0755 none /mnt
+      # /run 里有宿主控制 socket（aevora-exec.sock、dbus 等），整段遮蔽。
+      mount -t tmpfs -o nosuid,nodev,noexec,mode=0755 none /run
+
+      # /run 刚被盖掉，/etc/resolv.conf 的软链已经没有落点。把遮蔽前收好的
+      # 内容写回第一跳的位置；不然沙箱里完全没有 DNS，公网域名一个都解析不了。
+      if [ -n "$dns_anchor" ]; then
+        dns_dir=$(dirname "$AEVORA_DNS_TARGET")
+        mkdir -p "$dns_dir"
+        cp "$dns_anchor" "$AEVORA_DNS_TARGET"
+        chmod 0644 "$AEVORA_DNS_TARGET"
+      fi
+
+      # --- 3) 只读回挂白名单（条目并列，不含祖先目录） ---------------------
+      ri=0
+      while IFS= read -r src; do
+        [ -n "$src" ] || continue
+        if [ -d "$ro_anchor/ro-$ri" ]; then
+          mkdir -p "$src"
+        else
+          mkdir -p "$(dirname "$src")"
+          : > "$src"
+        fi
+        mount --bind "$ro_anchor/ro-$ri" "$src"
+        mount -o remount,bind,ro "$src"
+        ri=$((ri + 1))
+      done < "$ro_list"
+
+      # --- 4) 附件只读视图 -------------------------------------------------
+      if [ -f "$ro_anchor/attach-pairs" ]; then
+        while IFS=$(printf "\t") read -r adest dst; do
+          [ -n "$dst" ] || continue
+          mkdir -p "$(dirname "$dst")"
+          : > "$dst"
+          mount --bind "$adest" "$dst"
+          mount -o remount,bind,ro "$dst"
+        done < "$ro_anchor/attach-pairs"
+      fi
+
+      # --- 4b) 拆掉中转锚点 ------------------------------------------------
+      # 每条白名单/附件先 bind 到锚点、再从锚点 bind 到真实路径。真实路径是
+      # 独立挂载，锚点这一份没有存在理由；留着就等于给同一个源留了一个可写
+      # 入口。umount 失败直接中止（set -e），不带着旁路往下跑。
+      while IFS= read -r anchor_mount; do
+        [ -n "$anchor_mount" ] || continue
+        umount "$anchor_mount"
+      done < "$ro_mounts"
+      rm -rf "$ro_anchor"
+
+      # --- 5) 只回挂当前人格的工作区 ---------------------------------------
       anchor=$(mktemp -d /tmp/aevora-session.XXXXXXXX)
       mount --bind "$HOME" "$anchor"
-      mount -t tmpfs -o nosuid,nodev,mode=0755 none /srv/aevora-env
+      mount -t tmpfs -o nosuid,nodev,mode=0755 none "$AEVORA_EXEC_ROOT"
       mkdir -p "$HOME"
       mount --bind "$anchor" "$HOME"
       umount "$anchor"
       rmdir "$anchor"
+      _ro_subs=$(printenv AEVORA_RO_SUBPATHS 2>/dev/null || true)
+      if [ -n "$_ro_subs" ]; then
+        for _sub in $_ro_subs; do
+          case "$_sub" in /*|*..*|*/*) continue ;; esac
+          if [ -d "$HOME/$_sub" ]; then
+            mount --bind "$HOME/$_sub" "$HOME/$_sub"
+            mount -o remount,bind,ro "$HOME/$_sub"
+          fi
+        done
+      fi
+
+      # 遮蔽 /run 之后 credential 只剩锚点这一份副本。
+      if [ -n "$cred_anchor" ]; then
+        export CREDENTIALS_DIRECTORY="$cred_anchor"
+      fi
+
       cd "$HOME" || exit 1
       cd "$AEVORA_EXEC_CWD" || exit 1
-      if [[ "$AEVORA_EXEC_PROBE_PORT" != 0 ]]; then
+      if [ "$AEVORA_EXEC_PROBE_PORT" != 0 ]; then
         /usr/bin/python3 -c "import socket,sys,errno; s=socket.socket(); s.settimeout(0.1); code=s.connect_ex((\"127.0.0.1\",int(sys.argv[1]))); sys.exit(0 if code in (errno.EPERM,errno.EACCES,errno.EAGAIN,errno.ETIMEDOUT) else 78)" "$AEVORA_EXEC_PROBE_PORT"
       fi
       # Namespace setup needs admin capabilities; the untrusted payload does
-      # not. Drop them before exec so it cannot undo the /proc/session masks.
+      # not. Drop them before exec so it cannot undo the /opt or /run masks.
       exec setpriv --bounding-set=-all --inh-caps=-all --ambient-caps=-all \
         --no-new-privs /bin/bash -c "$AEVORA_EXEC_CMD"
     ' </dev/null || status=$?

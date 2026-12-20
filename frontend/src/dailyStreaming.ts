@@ -1,3 +1,4 @@
+import { createStreamPublisher } from "./ui/chatStreamPublisher";
 import * as api from "./api";
 export const terminal = (state: api.ChatStreamState) => ["completed", "failed", "interrupted"].includes(state.state);
 /** 连续失败多少次后停止自动恢复。按 0.5/1/2/4/5s 退避算，约 27 秒。 */
@@ -7,6 +8,18 @@ export function applyEvent(state: api.ChatStreamState, event: api.ChatStreamEven
   if (event.seq <= state.seq) return state;
   if (event.seq !== state.seq + 1) throw new Error("流事件存在缺口");
   const next = { ...state, seq: event.seq, segments: state.segments.map((s) => ({ ...s })), tools: [...state.tools] };
+  const changed = event.payload.display_items as api.ChatDisplayItem[] | undefined;
+  if (changed?.length) {
+    const prior = state.presentation ?? {items:[],has_more:false,next_after:0};
+    const items = new Map(prior.items.map(i=>[i.id,i]));
+    let contiguous = prior.items[prior.items.length-1]?.ordinal ?? 0;
+    let gap = prior.has_more;
+    for(const item of changed) {
+      if(items.has(item.id) || item.ordinal<=contiguous+1) { items.set(item.id,item);contiguous=Math.max(contiguous,item.ordinal); }
+      else gap=true;
+    }
+    next.presentation={items:[...items.values()].sort((a,b)=>a.ordinal-b.ordinal),has_more:gap,next_after:contiguous};
+  }
   if (event.type === "model_start") {
     next.state = "generating";
     next.segments = [...next.segments, { model_request_id: event.model_request_id!, text: "", phase: "generating" }].slice(-12);
@@ -48,29 +61,33 @@ export async function follow(state: api.ChatStreamState, signal: AbortSignal,
         "连接连续中断多次，已停止自动恢复；请刷新页面确认这条回复是否已完成", { attempts: failures });
     }
   };
-  while (!signal.aborted) {
-    update(current, false);
-    if (terminal(current)) return current;
-    try {
-      await api.streamDailyTurn(current, signal,
-        (event) => { current = applyEvent(current, event); update(current, false); },
-        (snapshot) => { current = snapshot; update(current, false); });
-      current = await api.getDailyTurnStatus(current.conversation_id, current.turn_id);
-      failures = 0;
-      if (terminal(current)) { update(current, false); return current; }
-    } catch (error) {
+  const publisher = createStreamPublisher(signal, update);
+  const publish = publisher.publish;
+  try {
+    while (!signal.aborted) {
+      publish(current, false);
+      if (terminal(current)) return current;
+      try {
+        await api.streamDailyTurn(current, signal,
+          (event) => { current = applyEvent(current, event); publish(current, false, event.type === "text_delta"); },
+          (snapshot) => { current = snapshot; publish(current, false); });
+        current = await api.getDailyTurnStatus(current.conversation_id, current.turn_id);
+        failures = 0;
+        if (terminal(current)) { publish(current, false); return current; }
+      } catch (error) {
+        if (signal.aborted) break;
+        countFailure(error);
+      }
+      publish(current, true);
+      await new Promise<void>((resolve) => {
+        const finish = () => { window.clearTimeout(timer); signal.removeEventListener("abort", finish); resolve(); };
+        const timer = window.setTimeout(finish, delay); signal.addEventListener("abort", finish, { once: true });
+      });
       if (signal.aborted) break;
-      countFailure(error);
+      try { current = await api.getDailyTurnStatus(current.conversation_id, current.turn_id); failures = 0; }
+      catch (error) { if (signal.aborted) break; countFailure(error); }
+      delay = Math.min(delay * 2, 5000);
     }
-    update(current, true);
-    await new Promise<void>((resolve) => {
-      const finish = () => { window.clearTimeout(timer); signal.removeEventListener("abort", finish); resolve(); };
-      const timer = window.setTimeout(finish, delay); signal.addEventListener("abort", finish, { once: true });
-    });
-    if (signal.aborted) break;
-    try { current = await api.getDailyTurnStatus(current.conversation_id, current.turn_id); failures = 0; }
-    catch (error) { if (signal.aborted) break; countFailure(error); }
-    delay = Math.min(delay * 2, 5000);
-  }
-  throw new DOMException("订阅已结束", "AbortError");
+    throw new DOMException("订阅已结束", "AbortError");
+  } finally { publisher.dispose(); }
 }

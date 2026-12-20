@@ -73,11 +73,10 @@ def _tool(conn: sqlite3.Connection, tool_id: str, package_id: str,
     return tool_id
 
 
-def test_schema_version_is_122(db):
-    """v119：retain_count 上限 500（阶段三前置修正 v2），两表重建。"""
+def test_schema_version_matches_current_runtime(db):
+    """新建库与当前程序要求一致；具体旧版迁移由各迁移专项验证。"""
     row = db.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
-    assert row[0] == "122"
-    assert SCHEMA_VERSION == "122"
+    assert row[0] == SCHEMA_VERSION
 
 
 def test_nine_tool_tables_exist(db):
@@ -97,8 +96,9 @@ def test_package_table_carries_restricted_catalog(db):
     assert "secret_ref" in columns
 
 
-def test_material_role_accepts_tool_metadata_and_still_rejects_unknown(settings):
+def test_material_role_accepts_tool_metadata_and_still_rejects_unknown(isolated_settings):
     """只验 CHECK 约束，关外键避免为一条记录构造整条回合链路。"""
+    settings = isolated_settings
     conn = sqlite3.connect(str(settings.db_path))
     conn.execute("PRAGMA foreign_keys = OFF")
     try:

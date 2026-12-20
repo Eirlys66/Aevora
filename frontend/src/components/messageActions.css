@@ -1,0 +1,45 @@
+.daily-message-meta .message-more {
+  background: transparent; color: var(--ui-quiet); border: 0; padding: 0 6px;
+  line-height: 1; letter-spacing: 1px; min-width: 32px; cursor: pointer;
+  position: relative; font: 600 12px system-ui; border-radius: 7px;
+}
+.message-more::before { content:""; position:absolute; inset:-8px 0; }
+.message-more:hover,.message-more:focus-visible { color: var(--text); background: var(--panel-2); }
+@media (hover:hover) and (pointer:fine) {
+  .daily-message:not(:hover):not(:focus-within) .message-more { opacity: 0; }
+}
+.message-menu {
+  position:fixed; margin:auto; padding:0; width:min(310px,92vw); max-height:85dvh;
+  background:var(--ui-panel,var(--panel-2)); color:var(--text); border:1px solid var(--border);
+  border-radius:20px; box-shadow:0 14px 55px #0003; font:inherit;
+}
+.message-menu::backdrop {background:rgb(16 22 30 / 34%);}
+.message-menu>div {display:grid; padding:9px; gap:3px;}
+.message-menu :is(p,small,strong){padding:6px 12px; margin:0; line-height:1.65;}
+.message-menu small {color:var(--ui-quiet);}
+.message-menu button,.message-quote,.message-draft-bar button,.message-retry,.edit-composer>button {
+  font:inherit; cursor:pointer; color:inherit; border:0; background:transparent;
+  border-radius:12px; padding:7px 12px;
+}
+.message-menu button {min-height:44px; text-align:start;}
+.message-menu button:hover,.message-menu button:focus-visible,.message-retry:hover {background:color-mix(in srgb,currentColor 8%,transparent);}
+.message-menu button:disabled,.message-retry:disabled {opacity:.62; cursor:default;}
+.message-menu .message-danger {color:light-dark(#aa3c38,#ffaca6);}
+.message-menu button:last-child {border-top:1px solid var(--border);border-radius:0;text-align:center;}
+.message-quote,.message-draft-bar {
+  display:block; max-width:100%; border-radius:4px 10px 10px 4px; border-left:3px solid currentColor;
+  color:var(--ui-quiet); background:color-mix(in srgb,currentColor 6%,transparent);
+  margin:4px 0 9px; padding:8px 10px; font-size:13px; line-height:1.6; text-align:left;
+  white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+}
+.message-draft-bar {display:flex;align-items:center;justify-content:space-between;gap:8px;}
+.message-draft-bar span {min-width:0;overflow:hidden;text-overflow:ellipsis;}
+.message-draft-bar button {flex:none;padding:3px 6px;color:var(--text);}
+.daily-message .unfinished-note {margin:6px 0 0;color:var(--ui-quiet);font-size:13px;}
+.message-retry {font-size:13px; border:1px solid var(--border); margin-top:8px;}
+.daily-composer[hidden]{display:none!important;}
+.edit-composer>button{font-size:13px;max-width:100%;overflow-wrap:anywhere;}
+@media (pointer:coarse),(max-width:600px) {
+  .message-menu {margin:auto auto max(10px,env(safe-area-inset-bottom));width:calc(100% - 20px);}
+  .message-menu button {text-align:center;min-height:48px;}
+}

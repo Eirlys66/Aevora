@@ -5,16 +5,16 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-User=aevora
-Group=aevora
-WorkingDirectory=/opt/aevora/backend
-EnvironmentFile=/opt/aevora/data/aevora-api.env
-Environment=AEVORA_ROOT=/opt/aevora
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/opt/Aevora/backend
+EnvironmentFile=/opt/Aevora/data/aevora-api.env
+Environment=AEVORA_ROOT=/opt/Aevora
 Environment=AEVORA_API_HOST=127.0.0.1
 Environment=AEVORA_API_PORT=8081
 Environment=PYTHONDONTWRITEBYTECODE=1
 UMask=0077
-ExecStart=/opt/aevora/backend/.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8081 --log-level info
+ExecStart=/opt/Aevora/backend/.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8081 --log-level info
 Restart=on-failure
 RestartSec=3
 TimeoutStopSec=30
@@ -29,7 +29,7 @@ PrivateTmp=true
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
-ReadWritePaths=/opt/aevora/data /opt/aevora/projects /opt/aevora/artifacts
+ReadWritePaths=/opt/Aevora/data /opt/Aevora/projects /opt/Aevora/artifacts
 ReadWritePaths=-/srv/aevora-env
 SupplementaryGroups=aevora-runner
 

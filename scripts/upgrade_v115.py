@@ -14,7 +14,7 @@
 
 用法（只指向隔离库，别指线上）::
 
-    /opt/aevora/backend/.venv/bin/python scripts/upgrade_v115.py <库路径>
+    /opt/Aevora/backend/.venv/bin/python scripts/upgrade_v115.py <库路径>
 
 升级前请先备份库文件（含 -wal / -shm）。
 """

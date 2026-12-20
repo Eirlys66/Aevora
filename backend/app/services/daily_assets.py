@@ -279,30 +279,20 @@ def list_album(
         clauses.append("a.conversation_id=?")
         params.append(conversation_id)
     if origin is not None:
-        clauses.append("a.origin=?")
-        params.append(origin)
+        clauses.append("m.assistant_message_id IS NOT NULL" if origin == "model_generated" else "m.source_message_id IS NOT NULL")
     where = " AND ".join(clauses)
 
     conn = connect(settings.db_path)
     try:
-        total = conn.execute(
-            f"SELECT COUNT(*) FROM daily_assets a WHERE {where} "
-            "AND EXISTS (SELECT 1 FROM daily_message_assets m WHERE m.asset_id=a.id)",
-            params,
-        ).fetchone()[0]
-        # 来源定位（方案 §10「回到来源消息」）：取该资源最早一次绑定，
-        # 带出回合与消息 id；同资源只绑一条消息（同会话同内容幂等）。
+        # 一次发送一条相册记录。同一文件可跨消息复用，但原文和发送人按当次绑定读取。
+        joined = "FROM daily_visible_assets m JOIN daily_assets a ON a.id=m.asset_id "
+        total = conn.execute(f"SELECT COUNT(*) {joined} WHERE {where}", params).fetchone()[0]
         rows = conn.execute(
-            f"SELECT a.*, "
-            " (SELECT m.turn_id FROM daily_message_assets m WHERE m.asset_id=a.id "
-            "  ORDER BY m.created_at, m.id LIMIT 1) AS turn_id, "
-            " (SELECT m.source_message_id FROM daily_message_assets m WHERE m.asset_id=a.id "
-            "  ORDER BY m.created_at, m.id LIMIT 1) AS source_message_id, "
-            " (SELECT m.assistant_message_id FROM daily_message_assets m WHERE m.asset_id=a.id "
-            "  ORDER BY m.created_at, m.id LIMIT 1) AS assistant_message_id "
-            f"FROM daily_assets a WHERE {where} "
-            "AND EXISTS (SELECT 1 FROM daily_message_assets m WHERE m.asset_id=a.id) "
-            "ORDER BY a.created_at DESC, a.id DESC LIMIT ? OFFSET ?",
+            "SELECT a.*, m.id AS binding_id, m.created_at AS sent_at, m.turn_id, "
+            "m.source_message_id, m.assistant_message_id, COALESCE(r.content,s.content,'') AS caption "
+            f"{joined} LEFT JOIN daily_visible_replies r ON r.id=m.assistant_message_id "
+            "LEFT JOIN daily_visible_inputs s ON s.id=m.source_message_id "
+            f"WHERE {where} ORDER BY m.created_at DESC,m.turn_id DESC,m.ordinal,m.id LIMIT ? OFFSET ?",
             (*params, page_size, (page - 1) * page_size),
         ).fetchall()
     finally:
@@ -356,7 +346,7 @@ def assets_for_turn(conn: sqlite3.Connection, turn_id: str) -> list[dict[str, An
     rows = conn.execute(
         "SELECT m.*, a.kind, a.origin, a.mime_type, a.sha256, a.storage_relpath, "
         "a.status, a.original_filename, a.size_bytes, a.extraction_status, a.extracted_relpath "
-        "FROM daily_message_assets m JOIN daily_assets a ON a.id=m.asset_id "
+        "FROM daily_visible_assets m JOIN daily_assets a ON a.id=m.asset_id "
         "WHERE m.turn_id=? ORDER BY m.ordinal",
         (turn_id,),
     ).fetchall()
@@ -375,7 +365,7 @@ def assets_for_turns(
     rows = conn.execute(
         "SELECT m.*, a.kind, a.origin, a.mime_type, a.sha256, a.storage_relpath, "
         "a.status, a.original_filename, a.size_bytes, a.extraction_status, a.extracted_relpath "
-        f"FROM daily_message_assets m JOIN daily_assets a ON a.id=m.asset_id "
+        f"FROM daily_visible_assets m JOIN daily_assets a ON a.id=m.asset_id "
         f"WHERE m.turn_id IN ({placeholders}) ORDER BY m.turn_id, m.ordinal",
         ids,
     ).fetchall()
@@ -444,7 +434,7 @@ def image_block(
 
 def register_generated_asset(
     settings: Settings, persona_id: str, conversation_id: str, *,
-    data: bytes, mime_type: str | None = None,
+    data: bytes, mime_type: str | None = None, tool_image: bool = False,
 ) -> dict[str, Any]:
     """模型生成图片统一登记入口（方案 §10）。
 
@@ -497,7 +487,7 @@ def register_generated_asset(
                 "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,NULL,NULL,?)",
                 (
                     asset_id, persona_id, conversation_id, "image", "model_generated",
-                    None, mime, len(data), digest, relpath,
+                    "mcp-image.jpg" if tool_image else None, mime, len(data), digest, relpath,
                     None, None, "ready", "pending", utcnow_iso(),
                 ),
             )
@@ -577,7 +567,7 @@ def resolve_thumbnail(
 def extract_image_description(
     settings: Settings, asset: dict[str, Any], request_model,
 ) -> str:
-    """视觉描述提取管线（用户拍板：描述文本进 T1，蒸馏模型不看图）。
+    """视觉描述提取管线（用户拍板：描述文本进入原子整理，蒸馏模型不看图）。
 
     幂等：``ready`` 直接返回既有描述；``pending`` 才调模型。模型用主聊天
     档案（``assistant_primary``）——用户在配置主聊天模型时会选可识图的
@@ -597,7 +587,8 @@ def extract_image_description(
     try:
         url = load_image_data_uri(settings, asset)
         from ..model_profiles import get_chat_profile  # 局部导入避免环
-        profile = get_chat_profile(settings, "assistant_primary")
+        from .model_reasoning import for_background
+        profile = for_background(get_chat_profile(settings, "assistant_primary"))
         messages = [{
             "role": "user",
             "content": [

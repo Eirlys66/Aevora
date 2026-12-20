@@ -2,14 +2,15 @@
 import importlib.util
 from pathlib import Path
 import sqlite3
-import subprocess
 import pytest
+
+from historical_schema_fixtures import read_historical_schema
 ROOT=Path(__file__).resolve().parents[2]
 spec=importlib.util.spec_from_file_location('upgrade122',ROOT/'scripts/upgrade_v122.py');migration=importlib.util.module_from_spec(spec);spec.loader.exec_module(migration)
 
 @pytest.fixture
 def old(tmp_path):
-    schema=subprocess.check_output(['git','-C',str(ROOT),'show','b123bb358aef40ce5abbca0e77ff41c669c4da9e:backend/app/schema.sql'],text=True)
+    schema = read_historical_schema(121)
     p=tmp_path/'v121.db';c=sqlite3.connect(p);c.executescript(schema)
     c.execute("INSERT INTO meta VALUES('schema_version','121','now')")
     c.execute("INSERT INTO daily_personas(id,label,ai_persona,created_at,updated_at) VALUES('persona','保留我','{}','now','now')")

@@ -1,190 +1,49 @@
 # Aevora
 
-### 让过去有归处，让未来有可能
+[项目介绍](https://eirlys66.github.io/Aevora/) · [系统架构](https://eirlys66.github.io/Aevora/docs/architecture.html) · [历史来源审计](docs/PROVENANCE.md) · [MIT](LICENSE)
 
-**Aevora — An Evolving AI System for Memory & Companionship**
+Aevora 是面向单一所有者的自托管 AI 应用。你可以和不同人格聊天，查看和修订记忆，在修理区与 Codex 讨论代码，或让人格在独立工作室里制作、验收和展示作品。
 
-[![Aevora 总体架构图](docs/assets/aevora-overview.png)](docs/assets/aevora-overview.png)
+- 日常区支持多会话、附件、主题摘要、记忆召回和工具审批。
+- 修理区保留项目、任务和独立的 Codex 对话。
+- 人格工作室支持按人格控制创作开关、委托额度和执行模型。作品馆用于查看已展示的版本。
 
-<p align="center">
-  <a href="https://eirlys66.github.io/Aevora/docs/architecture.html">系统架构文档</a>
-  ·
-  <a href="https://github.com/Eirlys66/Aevora">GitHub 源码仓库</a>
-</p>
+界面中的鸯青（Soren）和溯光（Astar）是入口名称。首次使用需要自行创建或绑定人格。公开快照不附带个人设定、世界书内容、聊天记录、个人记忆或模型凭据。
 
----
+## 本地试运行
 
-## 关于 Aevora
+以下示例用于全新的 Linux 开发环境，使用 Python 3.12、Node.js 22、npm 和 Bash。从仓库根目录执行。不要在已有服务的环境变量或数据目录下试运行。
 
-Aevora 是一个围绕 AI 陪伴、长期记忆与持续认知整理构建的个人 AI 系统。
+```bash
+bash scripts/setup.sh
+(cd frontend && npm ci && npm run build)
 
-它希望探索一种不同于传统聊天应用的交互方式：让 AI 不仅能够回应当下的对话，也能够在长期相处中积累经历、整理记忆、建立关联，并在持续的互动中形成更加连贯的认知。
+export AEVORA_ROOT="$PWD"
+export AEVORA_EXEC_ROOT="$PWD/data/local-exec"
+export AEVORA_API_TOKEN="$(backend/.venv/bin/python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+bash scripts/init-db.sh
+printf '本机登录令牌 %s\n' "$AEVORA_API_TOKEN"
+bash scripts/run-api.sh
+```
 
-Aevora 并不试图将所有能力堆叠在一个聊天窗口里，而是将日常陪伴、长期记忆、认知管理与工具能力组织成一个具有明确边界、可以逐步扩展的系统。
+打开 [本机页面](http://127.0.0.1:8081)。使用刚才输出的令牌登录。不要将令牌写进源码、截图或问题报告。
 
-它的核心理念是：
+运行上述命令可以查看界面和初始化本地存储。聊天需要配置模型服务。后台整理和调度依赖独立 Worker。Codex 桥接、受限执行器与独立预览服务需要额外配置。仓库中的服务模板假设特定的 Linux 账户、路径和权限，先按自己的环境审阅。请勿直接对外开放开发服务。
 
-> 让过去有归处，让未来有可能。
+## 开发与测试
 
-## 核心组成
+前端位于 `frontend/src`，后端路由和业务服务位于 `backend/app`，后台任务位于 `backend/worker`。SQLite 数据结构见 `backend/app/schema.sql`。已有数据库升级前请先备份并确认版本。
 
-Aevora 目前围绕两个主要领域组织系统能力，并由共享底层架构提供支持。
+在上面的开发环境中可先验证以下功能。
 
-### 1. 日常区 · Daily
+```bash
+(cd frontend && node --test tests/*.test.mjs)
+(cd backend && .venv/bin/python -m pytest -q tests/test_daily_home.py tests/test_legacy_ticket_cleanup.py)
+(cd backend && .venv/bin/python -m pytest -q --historical-only tests/test_upgrade_v120.py)
+```
 
-日常区是 Aevora 的核心交互空间，负责 AI 的日常对话、长期记忆与认知管理。
+历史迁移测试使用固定版本的 SQL 结构。测试中的人物、消息和记忆样本用于验证读写与隔离。部分联测需要本地浏览器、Git 或 Codex CLI。
 
-**记忆链 · Memory Pipeline**
+## 第三方说明
 
-通过分层整理，让对话内容逐步形成可追溯的长期记忆：
-
-- **T0 · 原文**：保留真实对话内容，作为记忆形成的原始依据。
-- **T1 · 批次记忆**：将一批完整对话整理为一份第一人称记忆。
-- **材料池**：对 T1 材料进行拆段、归属判定与管理。
-- **主题摘要**：将相关材料综合为版本化主题记忆，并保留来源关联。
-
-**认知链 · Cognition Pipeline**
-
-独立于主题记忆的另一条演化路径：
-
-- **心语卡**：记录表达与反思。
-- **用户整理**：由用户选择反思材料，形成认知候选。
-- **T3 · 认知**：沉淀相对稳定的认识。
-- **月度整理**：对认知进行合并、关联、升格与沉淀。
-- **T4 · 核心**：保存核心自我认知与长期重要信息。
-
-两条链路各自承担不同职责，共同构成 Aevora 的长期记忆体系。
-
-**上下文装配 · Context Assembly**
-
-每轮对话根据实际需求组织上下文，包括：
-
-- 人格设定与世界书
-- 常驻核心记忆
-- 批次记忆注入
-- 用户显式指定的主题记忆
-- 自动记忆召回
-- 外部工具说明与审计信息
-
-上下文按照实际输入预算进行装配，并保留本轮注入内容的来源与版本信息。
-
-### 2. 工作区 · Workspace
-
-工作区负责项目、任务与工具执行相关能力。
-
-其核心原则是：
-
-**模型可以提出方案，但不能绕过用户授权自行执行。**
-
-工作流程包括：
-
-1. 项目与任务管理
-2. 讨论与草稿
-3. 结构化提案
-4. 用户确认与授权
-5. Worker 领取并执行作业
-6. 产物记录与结果核实
-
-每次执行都需要绑定具体的授权与参数。执行结果、异常状态和待核实产物均有独立记录。
-
-### 3. 共享底座 · Shared Foundation
-
-日常区与工作区共享基础设施，但各自承担不同的业务职责。
-
-当前采用轻量单机架构：
-
-- **Frontend**：React、TypeScript、Vite
-- **API**：FastAPI，负责请求处理、上下文组装与工具循环
-- **Worker**：负责后台任务、作业领取与定时处理
-- **Database**：SQLite（WAL），保存权威业务状态
-- **File Storage**：保存记忆正文、摘要及版本文件
-
-系统采用两个进程、一份数据库的设计，不依赖独立消息队列、独立向量数据库或微服务 RPC。
-
-这一设计优先考虑数据一致性、部署简洁性与可维护性，同时为未来的能力扩展保留空间。
-
-## 关键设计理念
-
-Aevora 的设计重点不仅是实现功能，也包括明确系统内部的数据边界与行为约束。
-
-**1. 权威数据与派生数据分离**
-
-记忆实体与摘要版本属于权威数据；段落、向量与索引属于派生数据。派生数据可以重建，但不能反向修改权威记忆。
-
-**2. 记忆具有来源与版本**
-
-记忆整理、主题综合与上下文注入均保留必要的来源、版本和哈希信息，避免无法追溯的内容变化。
-
-**3. 上下文预算可计算**
-
-根据实际请求内容核算输入预算，而不是依赖固定的估算余量。
-
-**4. 权限与执行相互分离**
-
-模型提出意图不等于获得执行权限。需要授权的操作必须经过明确的确认与核实流程。
-
-**5. 模块逐步成长**
-
-优先使用能够满足当前需求的基础设施，不为了预期中的规模过早引入额外复杂度。
-
-系统可以根据实际负载逐步增加消息队列、独立向量存储或分布式服务，而不将这些作为初始运行的前提。
-
-## 技术架构
-
-| 层级 | 技术 / 设计 |
-|---|---|
-| 前端 | React / TypeScript / Vite |
-| 后端 API | Python / FastAPI |
-| 后台处理 | 独立 Worker 进程 |
-| 关系与状态存储 | SQLite（WAL） |
-| 文件存储 | 独立文件存储与版本管理 |
-| 记忆召回 | 关键词检索、向量检索、RRF 融合、精排与复核 |
-| 工具体系 | 记忆工具、外部工具包、受控执行器 |
-
-## 开发状态
-
-Aevora 仍处于持续开发阶段。
-
-当前开发重点是完善日常区的核心交互体验，并让记忆整理、上下文装配、记忆召回与工具调用形成稳定、可持续运行的流程。
-
-部分功能仍在持续接入与验证中。架构文档描述的是当前源码结构，不代表所有能力都已经在每个部署环境中启用。
-
-项目将优先保证核心链路的可靠性，再逐步扩展其他能力。
-
-## 项目文档
-
-| 文档 | 内容 |
-|---|---|
-| [系统架构文档](https://eirlys66.github.io/Aevora/docs/architecture.html) | 当前系统架构、数据流与关键设计 |
-| [GitHub 源码仓库](https://github.com/Eirlys66/Aevora) | 项目源码与开发记录 |
-| 总体架构图 | 本页面顶部的架构总览图 |
-
-## 参考项目与感谢
-
-Aevora 的设计与实现参考了下列公开项目。感谢作者们把这些东西开放出来。
-
-| 项目名 | 作者 | 链接 |
-|---|---|---|
-| 心潮念（Xinchao · Nian） | tianyupaipai-cmd（派派 / 顾川） | https://github.com/tianyupaipai-cmd/xinchao-nian |
-| Ombre Brain（原版） | P0luz（P0lar1zzZ） | https://github.com/P0luz/Ombre-Brain |
-| Serein | Yinglianchun（ChiYouyu） | https://github.com/Yinglianchun/Serein |
-| AionsHome | death34018-hue | https://github.com/death34018-hue/AionsHome |
-| WrenWen | ssxl0126（wrenwen） | https://github.com/ssxl0126/WrenWen |
-| Galatea Garden（小花园） | WenXiaoWendy | https://github.com/WenXiaoWendy |
-| 年轮系统 | 恶作剧之心（小红书） | https://xhslink.cn/o/AwXc3Qcno8V |
-
-> **Galatea Garden（我们叫它小花园）**：特别感谢 WenXiaoWendy 老师提供这个平台，也感谢园子里的各位小伙伴——人数太多，没法一一列举。
->
-> **年轮系统**：作者是小红书的「恶作剧之心」，表内链接为对应笔记；手机端打开更顺，桌面浏览器会先要求登录。
->
-> 各项目的许可证并不相同（MIT、AGPL-3.0，以及部分作者附加的非商业约束），具体说明见 [NOTICE.md](NOTICE.md) 与 [docs/PROVENANCE.md](docs/PROVENANCE.md)。上面这份名单是**参考与致谢**，不代表本仓库包含其中任何一份源代码。
-
----
-
-<p align="center">
-
-**Aevora**
-
-*让过去有归处，让未来有可能。*
-
-</p>
+[第三方代码声明](licenses/AionsHome-MIT.txt) 和字体随附的许可文件适用于各自的材料。请保留这些说明。

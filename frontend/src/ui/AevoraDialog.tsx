@@ -12,7 +12,8 @@ export default function AevoraDialog({ title, eyebrow, description, children, on
   useLayoutEffect(() => {
     const dialog = dialogRef.current!;
     dialog.showModal();
-    return () => dialog.close();
+    window.dispatchEvent(new Event('aevora-modal-changed'));
+    return () => {dialog.close();window.dispatchEvent(new Event('aevora-modal-changed'));};
   }, []);
   const isOutside = (x: number, y: number) => {
     const rect = dialogRef.current!.getBoundingClientRect();

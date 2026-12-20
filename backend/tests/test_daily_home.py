@@ -5,20 +5,25 @@ import pytest
 
 from app.db import connect, tx
 from app.schemas import DailyPersonaCreate
-from app.services import daily, daily_home
+from app.services import daily_personas, daily_home
 
 
 def test_create_card_is_retry_safe_and_survives_rename(client, settings):
     assert client.get('/api/daily/home-cards').json()['bindings'] == {'soren': None, 'astar': None}
-    first = client.post('/api/daily/personas', json={'label': '鸯青', 'home_card': 'soren', 'ai_persona': '安静'}).json()
+    first = client.post('/api/daily/personas', json={'label': '测试甲', 'home_card': 'soren', 'ai_persona': '样本身份'}).json()
     again = client.post('/api/daily/personas', json={'label': '重试', 'home_card': 'soren'}).json()
     assert first['id'] == again['id']
-    assert again['label'] == '鸯青'
+    assert again['label'] == '测试甲'
     assert len(client.get('/api/daily/personas').json()['personas']) == 1
-    client.patch('/api/daily/personas/' + first['id'], json={'label': '新名字'})
+    renamed = client.patch('/api/daily/personas/' + first['id'], json={
+        'label': '新名字', 'expected_revision': first['core_revision'],
+    })
+    assert renamed.status_code == 200, renamed.text
+    assert renamed.json()['label'] == '新名字'
+    assert renamed.json()['core_revision'] == first['core_revision'] + 1
     assert daily_home.list_bindings(settings)['soren'] == first['id']
     assert 'daily_home_card' not in str(first)
-    assert first['ai_persona'] == '安静'
+    assert first['ai_persona'] == '样本身份'
 
 
 def test_existing_bindings_are_unique_and_cannot_be_overwritten(client):
@@ -59,18 +64,18 @@ def test_creation_and_claim_roll_back_together(client, settings, monkeypatch):
         raise RuntimeError('simulated claim failure')
     monkeypatch.setattr(daily_home, 'claim', fail)
     with pytest.raises(RuntimeError):
-        daily.create_persona(settings, DailyPersonaCreate(label='甲', home_card='soren').model_dump())
-    assert daily.list_personas(settings) == []
+        daily_personas.create_persona(settings, DailyPersonaCreate(label='甲', home_card='soren').model_dump())
+    assert daily_personas.list_personas(settings) == []
     assert daily_home.list_bindings(settings)['soren'] is None
 
 
 def test_concurrent_create_claims_one_persona(client, settings):
     def create(_):
-        return daily.create_persona(settings, DailyPersonaCreate(label='鸯青', home_card='soren').model_dump())['id']
+        return daily_personas.create_persona(settings, DailyPersonaCreate(label='测试甲', home_card='soren').model_dump())['id']
     with ThreadPoolExecutor(max_workers=4) as pool:
         ids = list(pool.map(create, range(4)))
     assert len(set(ids)) == 1
-    assert len(daily.list_personas(settings)) == 1
+    assert len(daily_personas.list_personas(settings)) == 1
     assert daily_home.list_bindings(settings)['soren'] == ids[0]
 
 

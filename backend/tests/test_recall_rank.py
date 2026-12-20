@@ -17,9 +17,17 @@ from pathlib import Path
 
 import pytest
 
+import pytest
+from cleanup_fixtures import without_legacy_tables
+
+@pytest.fixture(autouse=True)
+def current_schema(client, settings):
+    without_legacy_tables(settings)
+
+
+from app.services import daily_model_io
 from app.db import connect, tx
-from app.services import daily as daily_svc
-from app.services import daily_memories
+from recall_fixtures import make_digest, revise_digest
 from app.services import daily_recall_index as dri
 from app.services import daily_recall_rank as drr
 from app.services import daily_recall_retrieval as dret
@@ -65,7 +73,7 @@ def _seed_one_turn(client, settings, monkeypatch, *, key="seed-turn-0001"):
     def fake(profile, messages, tools=None):
         return {"content": "收到。", "tool_calls": []}
 
-    monkeypatch.setattr(daily_svc, "_request_model", fake)
+    monkeypatch.setattr(daily_model_io, "_request_model", fake)
     for role in ("assistant_primary", "memory_processing"):
         _configure(client, role)
     persona = _persona(client)
@@ -88,13 +96,9 @@ T1_BODY = "# 搬家第一批\n\n签约文华苑，定金交了三成。\n\n物�
 DIGEST_BODY = "# 团子健康档案\n\n三针疫苗已全部接种，兽医说体重达标。\n\n下周约绝育手术。"
 
 
-def _create_batch_t1(settings, persona_id, user_id, asst_id, *,
+def _create_recall_digest(settings, persona_id, user_id, asst_id, *,
                      key="t1-key-00000001", body=T1_BODY):
-    return daily_memories.create_memory(
-        settings, persona_id, "搬家执行与待办", body,
-        [{"kind": "user", "id": user_id}, {"kind": "assistant", "id": asst_id}],
-        key, memory_kind="batch",
-    )
+    return make_digest(settings, persona_id, "搬家执行与待办", body)
 
 
 def _create_active_digest(settings, persona_id, *, body=DIGEST_BODY):
@@ -109,12 +113,8 @@ def _create_active_digest(settings, persona_id, *, body=DIGEST_BODY):
     try:
         with tx(conn):
             conn.execute(
-                "INSERT INTO daily_topics (id,persona_id,name,normalized_name,status,"
-                "origin,current_round_no,round_started_at,round_expires_at,created_at,"
-                "updated_at) VALUES (?,?,?,?,?,'model',1,?,?,?,?)",
-                (topic_id, persona_id, f"主题{token}", f"主题{token}", "active",
-                 "2026-11-01T00:00:00+00:00", "2026-11-15T00:00:00+00:00",
-                 "2026-11-01T00:00:00+00:00", "2026-11-01T00:00:00+00:00"),
+                "INSERT INTO daily_topics (id,persona_id,name,normalized_name,status,origin,created_at,updated_at) VALUES (?,?,?,?,?,'model',?,?)",
+                (topic_id,persona_id,f"主题{token}",f"主题{token}","active","2026-11-01T00:00:00+00:00","2026-11-01T00:00:00+00:00",),
             )
             conn.execute(
                 "INSERT INTO daily_topic_digests (id,persona_id,topic_id,"
@@ -177,11 +177,11 @@ def _cand(kind, entity, para, *, rev="rev1", content="正文", score=0.0,
 
 
 def test_rrf_merge_formula_and_common_first():
-    batch = _src("batch", "m1")
+    batch = _src("topic_digest", "m1")
     kw = [{"source": batch, "paragraph_no": 1, "content": "共同命中段落"},
           {"source": batch, "paragraph_no": 2, "content": "只在关键词路的段落"}]
     vec = [{"source": batch, "paragraph_no": 1, "content": "共同命中段落"}]
-    fused = drr.rrf_merge(kw, vec)
+    fused = drr.rrf_merge_paths({"keyword": kw, "vector": vec})
     # 共同命中：1/(60+1) + 1/(60+1)；单路：1/(60+2)
     assert fused[0]["paragraph_no"] == 1
     assert abs(fused[0]["rrf_score"] - (1/61 + 1/61)) < 1e-12
@@ -194,7 +194,7 @@ def test_rrf_merge_formula_and_common_first():
 
 
 def test_rrf_merge_empty():
-    assert drr.rrf_merge([], []) == []
+    assert drr.rrf_merge_paths({"keyword": [], "vector": []}) == []
 
 
 # ─────────────────────────────────────────────────────────────
@@ -204,7 +204,7 @@ def test_rrf_merge_empty():
 
 def test_rerank_success_with_redundant(client, settings):
     _configure(client, "reranker")
-    pool = [_cand("batch", "m1", 1), _cand("batch", "m1", 2), _cand("topic_digest", "d1", 1)]
+    pool = [_cand("topic_digest", "m1", 1), _cand("topic_digest", "m1", 2), _cand("topic_digest", "d1", 1)]
     scored, mode, _threshold = asyncio.run(drr.rerank(
         _rerank_model({1: 0.9, 2: 0.4}, {1: [2]}), settings, "当前消息", pool))
     assert mode == "reranker"
@@ -216,7 +216,7 @@ def test_rerank_success_with_redundant(client, settings):
 def test_rerank_fallback_to_memory_processing(client, settings):
     _pop_profile(settings, "reranker")
     _configure(client, "memory_processing")
-    pool = [_cand("batch", "m1", 1)]
+    pool = [_cand("topic_digest", "m1", 1)]
     scored, mode, _threshold = asyncio.run(drr.rerank(_rerank_model({1: 0.8}), settings, "消息", pool))
     assert mode == "memory_processing_fallback"
     assert scored[0]["score"] == 0.8
@@ -227,20 +227,20 @@ def test_rerank_invalid_output_degrades(client, settings):
 
     def broken(profile, messages, tools=None):
         return {"content": "这不是 JSON", "tool_calls": []}
-    scored, mode, _threshold = asyncio.run(drr.rerank(broken, settings, "消息", [_cand("batch", "m1", 1)]))
+    scored, mode, _threshold = asyncio.run(drr.rerank(broken, settings, "消息", [_cand("topic_digest", "m1", 1)]))
     assert scored is None and mode == "rerank_failed"
 
 
 def test_rerank_unavailable(client, settings):
     _pop_profile(settings, "reranker", "memory_processing")
     scored, mode, _threshold = asyncio.run(
-        drr.rerank(_rerank_model({1: 0.8}), settings, "消息", [_cand("batch", "m1", 1)]))
+        drr.rerank(_rerank_model({1: 0.8}), settings, "消息", [_cand("topic_digest", "m1", 1)]))
     assert scored is None and mode == "rerank_unavailable"
 
 
 def test_rerank_clamps_and_ignores_invalid_refs(client, settings):
     _configure(client, "reranker")
-    pool = [_cand("batch", "m1", 1), _cand("batch", "m1", 2)]
+    pool = [_cand("topic_digest", "m1", 1), _cand("topic_digest", "m1", 2)]
 
     def fake(profile, messages, tools=None):
         payload = {"scores": [
@@ -262,8 +262,8 @@ def test_rerank_clamps_and_ignores_invalid_refs(client, settings):
 
 def test_dedupe_keeps_same_text_at_different_positions():
     """同一份批次 T1 里两段同文可能是两件事：不能按正文 hash 删。"""
-    a = _cand("batch", "m1", 1, content="最后我还是取消了。", score=0.9)
-    b = _cand("batch", "m1", 3, content="最后我还是取消了。", score=0.5)
+    a = _cand("topic_digest", "m1", 1, content="最后我还是取消了。", score=0.9)
+    b = _cand("topic_digest", "m1", 3, content="最后我还是取消了。", score=0.5)
     kept, dropped = drr.dedupe([a, b])
     assert [k["key"] for k in kept] == [a["key"], b["key"]]
     assert dropped == []
@@ -271,8 +271,8 @@ def test_dedupe_keeps_same_text_at_different_positions():
 
 def test_dedupe_drops_same_position_only():
     """确定性去重只认"同一版本、同一段落位置"被重复命中。"""
-    a = _cand("batch", "m1", 1, content="同一段正文。", score=0.9)
-    b = _cand("batch", "m1", 1, content="同一段  正文。", score=0.5)
+    a = _cand("topic_digest", "m1", 1, content="同一段正文。", score=0.9)
+    b = _cand("topic_digest", "m1", 1, content="同一段  正文。", score=0.5)
     kept, dropped = drr.dedupe([a, b])
     assert [k["key"] for k in kept] == [a["key"]]
     assert dropped[0]["reason"] == "duplicate_position"
@@ -281,7 +281,7 @@ def test_dedupe_drops_same_position_only():
 
 def test_dedupe_keeps_same_text_from_another_source():
     """正文相同但来源不同：可能是两件事，裸 hash 不能删掉其中一条。"""
-    a = _cand("batch", "m1", 1, content="最后我还是取消了。", score=0.9, title="杭州出差")
+    a = _cand("topic_digest", "m1", 1, content="最后我还是取消了。", score=0.9, title="杭州出差")
     b = _cand("topic_digest", "d1", 3, content="最后我还是取消了。", score=0.8, title="成都旅行")
     kept, dropped = drr.dedupe([a, b])
     assert [k["key"] for k in kept] == [a["key"], b["key"]]
@@ -289,9 +289,9 @@ def test_dedupe_keeps_same_text_from_another_source():
 
 
 def test_dedupe_redundant_group_keeps_highest():
-    high = _cand("batch", "m1", 1, content="完整版：定金三成，含收据编号。", score=0.9,
-                 redundant={("batch", "m1", "rev1", 2)})
-    low = _cand("batch", "m1", 2, content="定金三成。", score=0.6)
+    high = _cand("topic_digest", "m1", 1, content="完整版：定金三成，含收据编号。", score=0.9,
+                 redundant={("topic_digest", "m1", "rev1", 2)})
+    low = _cand("topic_digest", "m1", 2, content="定金三成。", score=0.6)
     kept, dropped = drr.dedupe([high, low])
     assert [k["key"] for k in kept] == [high["key"]]
     assert dropped[0]["reason"] == "redundant"
@@ -299,8 +299,8 @@ def test_dedupe_redundant_group_keeps_highest():
 
 def test_dedupe_marks_from_lower_do_not_drop_higher():
     # 反向标记：低分项标了高分项；高分项先被保留，低分项因 redundant 丢弃
-    high = _cand("batch", "m1", 1, content="完整版正文。", score=0.9)
-    low = _cand("batch", "m1", 2, content="简略版正文。", score=0.6, redundant={high["key"]})
+    high = _cand("topic_digest", "m1", 1, content="完整版正文。", score=0.9)
+    low = _cand("topic_digest", "m1", 2, content="简略版正文。", score=0.6, redundant={high["key"]})
     kept, dropped = drr.dedupe([high, low])
     assert [k["key"] for k in kept] == [high["key"]]
     assert dropped[0]["reason"] == "redundant"
@@ -308,7 +308,7 @@ def test_dedupe_marks_from_lower_do_not_drop_higher():
 
 def test_dedupe_does_not_merge_partial_containment():
     """一方带额外纠正/细节不算重复（§六.5）：无显式标记就都保留。"""
-    detail = _cand("batch", "m1", 1,
+    detail = _cand("topic_digest", "m1", 1,
                    content="后来确认：定金交了三成，比口头说的两成多。", score=0.8)
     brief = _cand("topic_digest", "d1", 1, content="定金交了三成。", score=0.7)
     kept, dropped = drr.dedupe([detail, brief])
@@ -317,21 +317,21 @@ def test_dedupe_does_not_merge_partial_containment():
 
 def test_select_threshold_and_units():
     kept = [
-        _cand("batch", "m1", 1, score=0.9),
-        _cand("batch", "m1", 2, score=0.66),
-        _cand("batch", "m1", 3, score=0.65),
-        _cand("batch", "m1", 4, score=0.64),
+        _cand("topic_digest", "m1", 1, score=0.9),
+        _cand("topic_digest", "m1", 2, score=0.66),
+        _cand("topic_digest", "m1", 3, score=0.65),
+        _cand("topic_digest", "m1", 4, score=0.64),
     ]
     selected = drr.select(kept)
     assert [c["paragraph_no"] for c in selected] == [1, 2, 3], "0.65 恰好在阈值上，三个达标单元均可注入"
 
 
 def test_conservative_fallback_two_paths_common_first():
-    batch = _src("batch", "m1")
+    batch = _src("topic_digest", "m1")
     fused = [
-        {"key": ("batch", "m1", "rev1", 1), "source": batch, "paragraph_no": 1,
+        {"key": ("topic_digest", "m1", "rev1", 1), "source": batch, "paragraph_no": 1,
          "content": "共同命中", "rrf_score": 0.03, "paths": {"keyword", "vector"}},
-        {"key": ("batch", "m1", "rev1", 2), "source": batch, "paragraph_no": 2,
+        {"key": ("topic_digest", "m1", "rev1", 2), "source": batch, "paragraph_no": 2,
          "content": "只关键词路", "rrf_score": 0.016, "paths": {"keyword"}},
     ]
     retrieval = {"mode": "keyword+vector", "keyword": [1], "vector": [1]}
@@ -341,9 +341,9 @@ def test_conservative_fallback_two_paths_common_first():
 
 
 def test_conservative_fallback_no_common_hits_empty():
-    batch = _src("batch", "m1")
+    batch = _src("topic_digest", "m1")
     fused = [
-        {"key": ("batch", "m1", "rev1", 1), "source": batch, "paragraph_no": 1,
+        {"key": ("topic_digest", "m1", "rev1", 1), "source": batch, "paragraph_no": 1,
          "content": "只关键词路", "rrf_score": 0.02, "paths": {"keyword"}},
     ]
     retrieval = {"mode": "keyword+vector", "keyword": [1], "vector": [1]}
@@ -351,12 +351,12 @@ def test_conservative_fallback_no_common_hits_empty():
 
 
 def test_conservative_fallback_single_path_tops_one():
-    batch = _src("batch", "m1")
+    batch = _src("topic_digest", "m1")
     fused = [
-        {"key": ("batch", "m1", "rev1", 1), "source": batch, "paragraph_no": 1,
+        {"key": ("topic_digest", "m1", "rev1", 1), "source": batch, "paragraph_no": 1,
          "content": "第一名", "rrf_score": 0.02, "paths": {"keyword"},
          "keyword_score": 0.8},
-        {"key": ("batch", "m1", "rev1", 2), "source": batch, "paragraph_no": 2,
+        {"key": ("topic_digest", "m1", "rev1", 2), "source": batch, "paragraph_no": 2,
          "content": "第二名", "rrf_score": 0.01, "paths": {"keyword"},
          "keyword_score": 0.2},
     ]
@@ -374,7 +374,7 @@ def test_conservative_fallback_single_path_tops_one():
 def _seed_dual_source(client, settings, monkeypatch):
     persona_id, user_id, asst_id = _seed_one_turn(client, settings, monkeypatch)
     _configure(client, "embedding")
-    _create_batch_t1(settings, persona_id, user_id, asst_id)
+    _create_recall_digest(settings, persona_id, user_id, asst_id)
     _create_active_digest(settings, persona_id)
     _build_index_vectors(monkeypatch)
     assert dri.run_index_round(settings)["succeeded"] >= 1
@@ -436,28 +436,28 @@ def test_rerank_pool_protects_single_path_top():
     rrf ≥ 2/80 > 1/61），关键词 1-3 名是单路命中。不加保护时融合序前
     20 恰好全是双路候选，单路第一在进精排前就被挤掉。
     """
-    shared = [_hit("batch", f"m{i}", 1, content=f"共同候选{i}") for i in range(20)]
-    kw = [_hit("batch", "kw1", 1, content="关键词第一的单路命中"),
-          _hit("batch", "kw2", 1, content="关键词第二的单路命中"),
-          _hit("batch", "kw3", 1, content="关键词第三的单路命中")] + shared
+    shared = [_hit("topic_digest", f"m{i}", 1, content=f"共同候选{i}") for i in range(20)]
+    kw = [_hit("topic_digest", "kw1", 1, content="关键词第一的单路命中"),
+          _hit("topic_digest", "kw2", 1, content="关键词第二的单路命中"),
+          _hit("topic_digest", "kw3", 1, content="关键词第三的单路命中")] + shared
     vec = list(shared)
-    fused = drr.rrf_merge(kw, vec)
+    fused = drr.rrf_merge_paths({"keyword": kw, "vector": vec})
     assert len(fused) == 23
     assert all(c["paths"] == {"keyword", "vector"} for c in fused[:20])
     pool, pre_dropped = drr._rerank_pool(fused, {"keyword": kw, "vector": vec})
     keys = {c["key"] for c in pool}
     assert len(pool) == 20, "池总量仍受上限约束"
     for entity in ("kw1", "kw2", "kw3"):
-        assert ("batch", entity, "rev1", 1) in keys, f"{entity} 必须有保底席位"
+        assert ("topic_digest", entity, "rev1", 1) in keys, f"{entity} 必须有保底席位"
     assert pre_dropped == []
 
 
 def test_rerank_pool_keeps_same_text_at_different_paragraphs():
     """精排前也不按正文去重：同一张批次 T1 里两段同文可能是两件事。"""
-    kw = [_hit("batch", "m1", 1, content="最后我还是取消了。"),
-          _hit("batch", "m1", 2, content="最后我还是取消了。"),
-          _hit("batch", "m2", 1, content="另一段正文。")]
-    fused = drr.rrf_merge(kw, [])
+    kw = [_hit("topic_digest", "m1", 1, content="最后我还是取消了。"),
+          _hit("topic_digest", "m1", 2, content="最后我还是取消了。"),
+          _hit("topic_digest", "m2", 1, content="另一段正文。")]
+    fused = drr.rrf_merge_paths({"keyword": kw, "vector": []})
     pool, pre_dropped = drr._rerank_pool(fused, {"keyword": kw, "vector": []})
     assert pre_dropped == []
     assert [(c["source"]["entity_id"], c["paragraph_no"]) for c in pool] == [
@@ -466,8 +466,8 @@ def test_rerank_pool_keeps_same_text_at_different_paragraphs():
 
 def test_rerank_pool_drops_duplicate_position_defensively():
     """同位置重复才是真副本（合并多版本命中时才可能出现），保留先到项。"""
-    kw = [_hit("batch", "m1", 1, content="甲"), _hit("batch", "m2", 1, content="乙")]
-    fused = drr.rrf_merge(kw, [])
+    kw = [_hit("topic_digest", "m1", 1, content="甲"), _hit("topic_digest", "m2", 1, content="乙")]
+    fused = drr.rrf_merge_paths({"keyword": kw, "vector": []})
     pool, pre_dropped = drr._rerank_pool(fused + [dict(fused[0])],
                                          {"keyword": kw, "vector": []})
     assert len(pool) == 2
@@ -475,8 +475,8 @@ def test_rerank_pool_drops_duplicate_position_defensively():
 
 
 def test_rerank_pool_no_dedup_on_distinct_content():
-    kw = [_hit("batch", "m1", 1, content="甲"), _hit("batch", "m2", 1, content="乙")]
-    fused = drr.rrf_merge(kw, [])
+    kw = [_hit("topic_digest", "m1", 1, content="甲"), _hit("topic_digest", "m2", 1, content="乙")]
+    fused = drr.rrf_merge_paths({"keyword": kw, "vector": []})
     pool, pre_dropped = drr._rerank_pool(fused, {"keyword": kw, "vector": []})
     assert len(pool) == 2 and pre_dropped == []
 
@@ -486,9 +486,9 @@ def test_rank_end_to_end_keeps_same_text_and_applies_profile_threshold(
     """端到端：同文不同段都进精排；档案阈值覆盖选择。"""
     _pop_profile(settings, "reranker", "memory_processing")
     _configure_threshold(client, "reranker", 0.9)
-    kw = [_hit("batch", "m1", 1, content="最后我还是取消了。"),
-          _hit("batch", "m1", 2, content="最后我还是取消了。"),
-          _hit("batch", "m2", 1, content="独立正文。")]
+    kw = [_hit("topic_digest", "m1", 1, content="最后我还是取消了。"),
+          _hit("topic_digest", "m1", 2, content="最后我还是取消了。"),
+          _hit("topic_digest", "m2", 1, content="独立正文。")]
     retrieval = {"keyword": kw, "vector": [], "mode": "keyword_only"}
     result = asyncio.run(drr.rank(
         _rerank_model({1: 0.8, 2: 0.7, 3: 0.6}), settings, message="消息",
@@ -503,13 +503,13 @@ def test_rank_end_to_end_keeps_same_text_and_applies_profile_threshold(
 def test_rank_explicit_threshold_overrides_profile(client, settings):
     _pop_profile(settings, "reranker", "memory_processing")
     _configure_threshold(client, "reranker", 0.9)
-    kw = [_hit("batch", "m1", 1, content="甲")]
+    kw = [_hit("topic_digest", "m1", 1, content="甲")]
     retrieval = {"keyword": kw, "vector": [], "mode": "keyword_only"}
     result = asyncio.run(drr.rank(
         _rerank_model({1: 0.8}), settings, message="消息", retrieval=retrieval,
         threshold=0.5))
     assert result["rerank_threshold"] == 0.5
-    assert [c["key"] for c in result["selected"]] == [("batch", "m1", "rev1", 1)]
+    assert [c["key"] for c in result["selected"]] == [("topic_digest", "m1", "rev1", 1)]
 
 
 def test_resolve_threshold_defaults_without_profiles(client, settings):

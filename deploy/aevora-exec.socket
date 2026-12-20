@@ -4,7 +4,7 @@ Description=Aevora restricted execution socket
 [Socket]
 ListenStream=/run/aevora-exec.sock
 SocketUser=root
-SocketGroup=aevora
+SocketGroup=ubuntu
 SocketMode=0660
 Accept=yes
 MaxConnections=32

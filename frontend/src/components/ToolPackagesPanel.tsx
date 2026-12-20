@@ -86,7 +86,7 @@ export default function ToolPackagesPanel({ personaId, onError }: Props) {
   }
 
   return <div className="daily-form daily-tool-packages">
-    <p className="daily-muted">只添加你信任的 HTTPS MCP 服务。新增工具先逐项授权给当前人格；固定注入关闭时，聊天模型仍能查看目录并按需打开已授权工具。服务凭据只保存在服务器。</p>
+    <p className="daily-muted">只添加你信任的 HTTPS MCP 服务。授权并启用后，包内已授权工具会整包提供给聊天模型，无需再区分常用程度。工具过多或说明过长时仍受上下文容量限制。服务凭据只保存在服务器。</p>
     {loading ? <p className="daily-muted">正在刷新工具目录…</p> : packages.map((item) => {
       const pref = preferences[item.id] ?? { enabled: false, fixed_injection: false, allowed_tools: [] };
       return <section className="daily-profile-card" key={item.id}>
@@ -95,7 +95,6 @@ export default function ToolPackagesPanel({ personaId, onError }: Props) {
         {item.instructions && <p className="daily-muted">使用说明：{item.instructions}</p>}
         {item.last_error && <p className="daily-model-error" role="status">目录刷新失败，显示上次缓存：{item.last_error}</p>}
         <label className="daily-check"><input type="checkbox" checked={pref.enabled} onChange={(e) => update(item.id, { enabled: e.target.checked, fixed_injection: e.target.checked ? pref.fixed_injection : false })} />允许当前人格调用此工具包</label>
-        <label className="daily-check"><input type="checkbox" checked={pref.fixed_injection} disabled={!pref.enabled} onChange={(e) => update(item.id, { fixed_injection: e.target.checked })} />每轮固定注入工具说明</label>
         <h4>可调用工具（逐项授权）</h4>
         {item.tools.map((tool) => <label className="daily-tool-option" key={tool.name}>
           <input type="checkbox" checked={pref.allowed_tools.includes(tool.name)} onChange={(e) => update(item.id, {
@@ -105,7 +104,8 @@ export default function ToolPackagesPanel({ personaId, onError }: Props) {
         </label>)}
         <div className="daily-profile-actions"><button className="daily-primary" disabled={saving} onClick={() => void save(item)}>保存此人格设置</button><button className="daily-secondary" disabled={saving} onClick={() => void refreshCatalog(item)}>刷新目录</button><button className="daily-secondary" disabled={saving} onClick={() => void remove(item)}>移除工具包</button></div>
         <small className="daily-muted">最近刷新：{item.last_refreshed_at ?? "尚无"} · 凭据{item.credential_configured ? "已配置" : "未配置"}{item.status && item.status !== "ready" ? ` · 状态：${item.status}` : ""}</small>
-        {!!item.restricted_tools?.length && <small className="daily-muted">未纳入目录：{item.restricted_tools.map((entry) => `${entry.name || "未具名"}（${entry.reason}）`).join("；")}</small>}
+        {!!item.restricted_tools?.length && <small className="daily-warn-text" role="status">工具可用性 warning：{item.restricted_tools.map((entry) => `${entry.name || "未具名"}（${entry.reason}）`).join("；")}</small>}
+        {!!item.validation_warnings?.length && <small className="daily-warn-text" role="status">兼容模式 warning（工具仍可用）：{item.validation_warnings.map((entry) => `${entry.name || "未具名"}（${entry.reason}）`).join("；")}</small>}
       </section>;
     })}
     {!loading && !packages.length && <p className="daily-muted">尚未添加工具包。未提供可用工具的服务不会被保存。</p>}

@@ -38,29 +38,57 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
 
 
 def _decode_response(response, request_id: int | None) -> dict[str, Any] | None:
+    content_type = response.headers.get_content_type().lower()
+    if content_type == "text/event-stream":
+        total = 0
+        line = bytearray()
+        data_lines: list[str] = []
+        after_cr = False
+        while True:
+            # read1 consumes available bytes without waiting for EOF or a full buffer.
+            chunk = response.read1(min(8192, MAX_RESPONSE_BYTES - total + 1))
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > MAX_RESPONSE_BYTES:
+                raise UpstreamFailure("MCP 服务响应超过 1 MB 上限")
+            for byte in chunk:
+                if after_cr and byte == 10:
+                    after_cr = False
+                    continue
+                after_cr = byte == 13
+                if byte not in (10, 13):
+                    line.append(byte)
+                    continue
+                text = line.decode("utf-8", errors="replace")
+                line.clear()
+                if text:
+                    if text.startswith("data:"):
+                        data = text[5:]
+                        data_lines.append(data[1:] if data.startswith(" ") else data)
+                    continue
+                if not data_lines:
+                    continue
+                data = "\n".join(data_lines)
+                data_lines.clear()
+                try:
+                    value = json.loads(data)
+                except json.JSONDecodeError:
+                    continue
+                if (isinstance(value, dict)
+                        and (request_id is None or value.get("id") == request_id)
+                        and ("result" in value or "error" in value)):
+                    return value
+        raise UpstreamFailure("MCP 事件流未返回对应请求的结果")
     body = response.read(MAX_RESPONSE_BYTES + 1)
     if len(body) > MAX_RESPONSE_BYTES:
         raise UpstreamFailure("MCP 服务响应超过 1 MB 上限")
-    content_type = response.headers.get_content_type().lower()
     if content_type == "application/json":
         try:
             value = json.loads(body.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):
             raise UpstreamFailure("MCP 服务返回了无效 JSON") from None
         return value if isinstance(value, dict) else None
-    if content_type == "text/event-stream":
-        text = body.decode("utf-8", errors="replace")
-        for event in text.replace("\r\n", "\n").split("\n\n"):
-            data_lines = [line[5:].lstrip() for line in event.split("\n") if line.startswith("data:")]
-            if not data_lines:
-                continue
-            try:
-                value = json.loads("\n".join(data_lines))
-            except json.JSONDecodeError:
-                continue
-            if isinstance(value, dict) and (request_id is None or value.get("id") == request_id):
-                return value
-        raise UpstreamFailure("MCP 事件流未返回对应请求的结果")
     if not body and response.status in {202, 204}:
         return None
     raise UpstreamFailure("MCP 服务返回了不支持的响应类型")
@@ -92,6 +120,7 @@ class McpHttpSession:
         if parsed.query:
             target += "?" + parsed.query
         connection = _PinnedHTTPSConnection(parsed.hostname or "", address, self.timeout_seconds)
+        response = None
         try:
             connection.request(
                 "POST", target,
@@ -112,6 +141,8 @@ class McpHttpSession:
         except (http.client.HTTPException, TimeoutError, OSError) as exc:
             raise UpstreamFailure("无法连接 MCP 服务或请求超时") from exc
         finally:
+            if response is not None:
+                response.close()
             connection.close()
 
     def _rpc(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:

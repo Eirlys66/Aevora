@@ -45,8 +45,11 @@ def test_renaming_a_default_domain_never_resurrects_the_old_name(client, setting
 
     persona = client.post("/api/daily/personas", json={"label": "甲", "ai_persona": "准确"}).json()
     seeded = {item["name"]: item["id"] for item in daily_domains.list_domains(settings, persona["id"])}
-    assert {"外出", "游戏", "工作", "日常", "其他"} == set(seeded), "初始五类"
-    work_id = seeded["工作"]
+    assert {
+        "工作与项目", "生活与健康", "兴趣与玩乐", "人际与社交",
+        "心境与自我", "彼此关系", "私密",
+    } == set(seeded), "初始七类内置域"
+    work_id = seeded["工作与项目"]
 
     renamed = client.patch(
         f"/api/daily/personas/{persona['id']}/domains/{work_id}",
@@ -54,13 +57,14 @@ def test_renaming_a_default_domain_never_resurrects_the_old_name(client, setting
     )
     assert renamed.status_code == 200, renamed.text
     assert renamed.json()["id"] == work_id, "改名不换 ID"
+    assert renamed.json()["system_key"] == "work", "改名不换 system_key"
 
     # 反复读面板：数量与 ID 都不能变。
     for _ in range(3):
         listed = {item["name"]: item["id"] for item in daily_domains.list_domains(
             settings, persona["id"])}
-        assert len(listed) == 5, f"域数量必须还是 5，实际 {len(listed)}：{sorted(listed)}"
-        assert "工作" not in listed, "改名之后旧名字不许被重新补回来"
+        assert len(listed) == 7, f"域数量必须还是 7，实际 {len(listed)}：{sorted(listed)}"
+        assert "工作与项目" not in listed, "改名之后旧名字不许被重新补回来"
         assert listed["事业"] == work_id
 
     # 初始化账本只记一次，不能靠"再补一遍"维持。
@@ -75,27 +79,25 @@ def test_renaming_a_default_domain_never_resurrects_the_old_name(client, setting
     finally:
         conn.close()
     assert marks == 1, "每个人格只应有一条初始化记录"
-    assert rows == 5
+    assert rows == 7
 
 
 def test_fallback_identity_follows_the_row_not_the_name(client, settings):
-    """兜底身份靠稳定标记：改名之后还是同一个兜底域，且只能有一个。"""
+    """v126 取消旧「其他」兜底域：初始七域均无 is_fallback，改名保持 system_key。"""
     from app.services import daily_domains
 
     persona = client.post("/api/daily/personas", json={"label": "乙", "ai_persona": "准确"}).json()
-    seeded = {item["name"]: item["id"] for item in daily_domains.list_domains(settings, persona["id"])}
-    fallback_id = seeded["其他"]
+    listed = daily_domains.list_domains(settings, persona["id"])
+    assert all(not item["is_fallback"] for item in listed), "不应存在兜底域"
+    assert all(item["name"] != "其他" for item in listed), "不应存在旧「其他」域"
+    life = next(item for item in listed if item["system_key"] == "life")
 
     renamed = client.patch(
-        f"/api/daily/personas/{persona['id']}/domains/{fallback_id}", json={"name": "杂项"},
+        f"/api/daily/personas/{persona['id']}/domains/{life['id']}", json={"name": "起居日常"},
     )
     assert renamed.status_code == 200, renamed.text
-    assert renamed.json()["is_fallback"] is True, "改名不改变兜底身份"
-
-    listed = {item["name"]: item for item in daily_domains.list_domains(settings, persona["id"])}
-    assert listed["杂项"]["is_fallback"] is True
-    assert listed["杂项"]["id"] == fallback_id
-    assert sum(1 for item in listed.values() if item["is_fallback"]) == 1, "只能有一个兜底域"
+    assert renamed.json()["system_key"] == "life"
+    assert renamed.json()["is_fallback"] is False
 
 
 def test_legacy_persona_without_seed_row_is_initialised_once(client, settings):
@@ -111,7 +113,7 @@ def test_legacy_persona_without_seed_row_is_initialised_once(client, settings):
         conn.close()
 
     first = {item["name"]: item["id"] for item in daily_domains.list_domains(settings, persona["id"])}
-    assert len(first) == 5, "没有记录时才补一次"
+    assert len(first) == 7, "没有记录时才补一次"
     second = {item["name"]: item["id"] for item in daily_domains.list_domains(settings, persona["id"])}
     assert second == first, "补过之后不再重建"
 

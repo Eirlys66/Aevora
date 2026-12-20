@@ -1,15 +1,24 @@
-"""内置执行器：保留八工具与既有确认策略，限制实际访问边界。
+"""内置执行器：九工具的访问边界与人格持久工作区。
 
-七个文件工具经锚定目录描述符访问；Linux openat2 允许环境内部链接，
-拒绝越界／魔术链接，旧内核逐级 O_NOFOLLOW 回退。递归搜索跳过链接。
-API 继续启用 NoNewPrivileges，普通文件操作不启动 transient unit。
+八个执行类工具全部经受限 Unix socket 交给固定 aevora-runner：独立进程与挂载
+视图、资源限额、宿主回环防火墙及上游 DNS。API 进程不再以自己身份直接读写宿主
+文件，`NoNewPrivileges` 保持不变。第九个 `inspect_host_status` 是只读主机查询：
+由 root broker 直接回答负载／磁盘／进程名／白名单服务状态与脱敏日志，既不进沙箱
+也不参与挂载，模型始终看不到原始 `/proc` 全表、D-Bus 与 journal 组。
 
-run_shell 经受限 Unix socket 交给固定 aevora-runner：独立进程与挂载视图、
-资源限额、宿主回环防火墙及上游 DNS。挂载失败或网络保护不生效就不启动；
-准备后先丢弃管理能力，载荷不能撤销隔离。stdio 复用执行入口和私密凭据通道。
+沙箱内的挂载视图由 wrapper 建立：`/opt` 先被 tmpfs 遮蔽，再按 root 拥有的
+只读白名单回挂指定源码与文档目录（`/etc/aevora/exec-ro-mounts.conf`）；
+`/home`、`/root`、`/run` 遮蔽，`/srv/aevora-env` 只回挂当前人格工作区；
+本会话已发出的附件按资源 ID 挂到 `/mnt/aevora-attachments/<asset_id>/<文件名>`
+只读。写入只发生在工作区，源码与附件永远只读。
 
-根／人格目录由 API 所有、2750；会话目录2770。不同会话依靠每次运行的
-可见目录隔离，不能把相同执行用户下的0700误当成互相隔离。
+八工具都在人格级工作区 `<执行根>/<persona_id>/workspace` 里工作：同一人格换
+会话仍是同一份文件与 `.venv`，删聊天窗口不删工作区；旧版本按会话建的目录原样
+保留、不自动合并。stdio 另走 `<persona>/tool-<pkg>`（`ensure_mcp_environment`），
+与工作区互不可见，也看不到任何只读源码。
+
+根／人格目录由 API 所有、2750；工作区 2770、旧会话目录 2770。目录权限只决定
+本机读写边界，不同会话之间不再有目录隔离——同人格共用工作区是有意的。
 """
 
 from __future__ import annotations
@@ -17,9 +26,6 @@ from __future__ import annotations
 from ..clock import iso_utc
 
 import json
-import stat
-import fnmatch
-import io
 import logging
 import os
 import re
@@ -43,6 +49,9 @@ BUILTIN_PACKAGE_NAME = "内置执行器"
 RUNNER_USER = os.environ.get("AEVORA_EXEC_USER", "aevora-runner")
 ENV_ROOT = Path(os.environ.get("AEVORA_EXEC_ROOT", "/srv/aevora-env"))
 
+#: 人格级持久工作区目录名。改它等于让所有人格的既有文件失联，不要改。
+WORKSPACE_NAME = "workspace"
+
 #: 单次结果注入上限与文档一致（20000 字符），截断仍由 daily 侧的结构化函数处理。
 MAX_OUTPUT_CHARS = 20_000
 MAX_READ_CHARS = 40_000
@@ -53,14 +62,21 @@ MAX_GREP_RESULTS = 200
 MAX_GREP_FILE_BYTES = 2_000_000
 DEFAULT_TIMEOUT = 300
 MAX_TIMEOUT = 1800
+#: 文件操作单次上限。它们只做一次定位与一次读写，不需要 shell 那么长。
+FS_TIMEOUT = 120
+#: 只读主机查询：broker 直接读宿主固定切片，通常几十毫秒内返回。
+HOST_TIMEOUT = 30
 MAX_COMMAND_CHARS = 20_000
 
-#: 8 个工具的名字。`run_shell` 之外的 7 个在环境目录内免审（docs/36 §3.3）。
+#: 执行器工具名。`run_shell` 之外的 7 个在环境目录内免审（docs/36 §3.3）；
+#: `inspect_host_status` 是只读主机查询，同样免审，但归入按需工具组。run_shell 是否需确认由 daily_tool_loop.shell_requires_approval 判定。
 EXEC_TOOL_NAMES = (
     "run_shell", "read_file", "write_file", "edit_file",
-    "list_dir", "glob", "grep", "view_image",
+    "list_dir", "glob", "grep", "view_image", "inspect_host_status",
 )
 SHELL_TOOL = "run_shell"
+INSPECT_TOOL = "inspect_host_status"
+INSPECT_QUERIES = ("overview", "storage", "processes", "services", "logs")
 
 _TEXT_SUFFIXES = frozenset({
     ".txt", ".md", ".markdown", ".py", ".js", ".ts", ".tsx", ".jsx", ".json",
@@ -162,17 +178,37 @@ _SCHEMAS: dict[str, dict[str, Any]] = {
         "required": ["path"],
         "additionalProperties": False,
     },
+    "inspect_host_status": {
+        "type": "object",
+        "properties": {
+            "query": {"type": "string", "enum": list(INSPECT_QUERIES),
+                      "description": "overview=负载与内存；storage=磁盘；"
+                                     "processes=进程名与占用；services=白名单服务状态；"
+                                     "logs=白名单服务日志（脱敏）。"},
+            "unit": {"type": "string", "maxLength": 128,
+                     "description": "services/logs 指定服务名，必须在只读白名单内。"},
+            "lines": {"type": "integer", "minimum": 1, "maximum": 50,
+                      "description": "logs 返回行数，默认 20。"},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 30,
+                      "description": "processes 返回条数，默认 15。"},
+        },
+        "required": ["query"],
+        "additionalProperties": False,
+    },
 }
 
 _DESCRIPTIONS = {
-    "run_shell": "在执行环境里跑 shell 命令。每次调用需要用户确认。输出会截断到 20000 字符。",
+    "run_shell": "在执行环境里跑 shell 命令。在隔离工作区内执行，默认免确认；若开启 run_shell 审批配置，则每次需要用户单次确认。输出会截断到 20000 字符。",
     "read_file": "读取执行环境内的文本文件，返回带行号的内容。",
     "write_file": "覆盖写入执行环境内的文件。相对路径以环境根目录为基准。",
     "edit_file": "把文件里唯一出现的一段文本替换掉，返回替换前后的差异摘要。",
     "list_dir": "列出执行环境内某个目录的条目。",
     "glob": "按通配模式在执行环境内查找文件（支持 ** 递归）。",
     "grep": "在执行环境内按正则搜索文本文件内容。",
-    "view_image": "查看执行环境内的图片文件，返回尺寸与格式。",
+    "view_image": "查看执行环境内的图片文件：视觉模型受控接收图片内容，非视觉模型返回尺寸与格式并明示未做视觉检查。",
+    "inspect_host_status": (
+        "只读查询这台机器：负载与内存、磁盘占用、进程名与占用、白名单服务的状态"
+        "与脱敏日志。看不到命令行参数与环境变量，也不能启停任何服务。"),
 }
 
 
@@ -199,22 +235,36 @@ def schema_of(name: str) -> dict[str, Any]:
 # 环境目录
 # ---------------------------------------------------------------------------
 
-def environment_path(persona_id: str, conversation_id: str) -> Path:
-    """确定性地推导环境目录，不查库：同一人格同一会话永远是同一个路径。
+def _identifier(value: Any, label: str) -> str:
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", value):
+        raise InvalidRequest(f"执行环境标识不合法：{label}")
+    return value
+
+
+def workspace_path(persona_id: str) -> Path:
+    """人格工作区路径。纯函数、不查库：换会话仍是同一目录。
 
     不落表是刻意的——路径本身是纯函数，落表只会多一处可能与磁盘不一致的状态。
     """
-    for value, label in ((persona_id, "persona_id"), (conversation_id, "conversation_id")):
-        if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", value):
-            raise InvalidRequest(f"执行环境标识不合法：{label}")
-    return ENV_ROOT / persona_id / conversation_id
+    return ENV_ROOT / _identifier(persona_id, "persona_id") / WORKSPACE_NAME
 
 
-def ensure_environment(persona_id: str, conversation_id: str) -> Path:
-    """创建环境目录（2770 + setgid），返回真实路径。"""
-    path = environment_path(persona_id, conversation_id)
+def mcp_environment_path(persona_id: str, package_id: str) -> Path:
+    """第三方 stdio 包的独立目录，与工作区互不可见。
+
+    包标识沿用既有做法按白名单字符清洗而不是拒绝：库里的 `tp_…`／`pkg_…`
+    已经合规，清洗只为让外部导入的历史标识也能落到单段目录名上。
+    """
+    if not isinstance(package_id, str) or not package_id:
+        raise InvalidRequest("执行环境标识不合法：package_id")
+    scope = "tool-" + re.sub(r"[^A-Za-z0-9_-]+", "-", package_id)[:48]
+    return ENV_ROOT / _identifier(persona_id, "persona_id") / scope
+
+
+def _ensure_directory(path: Path, mode: int) -> Path:
+    """按固定权限创建目录：根与人格目录 2750 属 runner 组，末级目录用给定权限。"""
+    import grp
     try:
-        import grp
         for directory in (ENV_ROOT, path.parent):
             fd = open_directory(directory, create=True)
             try:
@@ -230,12 +280,22 @@ def ensure_environment(persona_id: str, conversation_id: str) -> Path:
                 os.close(fd)
         fd = open_directory(path, create=True)
         try:
-            os.fchmod(fd, 0o2770)
+            os.fchmod(fd, mode)
         finally:
             os.close(fd)
     except OSError as exc:
         raise InvalidRequest("执行环境目录不可用或包含不安全的链接") from exc
     return path
+
+
+def ensure_persona_workspace(persona_id: str) -> Path:
+    """创建并返回人格工作区（2770 + setgid）。删聊天窗口不会删它。"""
+    return _ensure_directory(workspace_path(persona_id), 0o2770)
+
+
+def ensure_mcp_environment(persona_id: str, package_id: str) -> Path:
+    """创建并返回 stdio 包目录；权限语义与工作区一致，但路径互不包含。"""
+    return _ensure_directory(mcp_environment_path(persona_id, package_id), 0o2770)
 
 
 def _resolve(env: Path, raw: Any, *, must_exist: bool = False) -> Path:
@@ -379,6 +439,8 @@ def tool_row(settings: Settings, name: str) -> dict[str, Any] | None:
 def run_command(
     settings: Settings, env: Path, command: str, *,
     cwd: str | None = None, timeout: int = DEFAULT_TIMEOUT,
+    attachments: list[dict[str, Any]] | None = None,
+    ro_subpaths: list[str] | None = None,
 ) -> dict[str, Any]:
     """通过认证 Unix socket 提交受限执行；API 不提权、不继承凭据环境。"""
     if not isinstance(command, str) or not command.strip():
@@ -387,8 +449,13 @@ def run_command(
         raise InvalidRequest(f"命令超过 {MAX_COMMAND_CHARS} 字符上限")
     timeout = max(1, min(int(timeout or DEFAULT_TIMEOUT), MAX_TIMEOUT))
     resolved = _resolve(env, cwd) if cwd else env
-    result = _broker_request({"action": "shell", "env": str(env), "cwd": str(resolved),
-                              "command": command, "timeout": timeout}, timeout=timeout)
+    payload: dict[str, Any] = {"action": "shell", "env": str(env), "cwd": str(resolved),
+                               "command": command, "timeout": timeout}
+    if attachments:
+        payload["attachments"] = attachments
+    if ro_subpaths:
+        payload["ro_subpaths"] = list(ro_subpaths)
+    result = _broker_request(payload, timeout=timeout)
     if result.get("timed_out"):
         result["error"] = f"命令超过 {timeout} 秒，已终止整个进程树"
     return result
@@ -400,187 +467,123 @@ def run_stdio(settings: Settings, env: Path, manifest: dict, requests: str) -> d
                             "requests": requests, "timeout": timeout}, timeout=timeout)
 
 
-def _read_text(store: Directory, path: Path, *, offset: int = 0, limit: int = 400) -> dict[str, Any]:
-    data = store.read(path, MAX_READ_CHARS * 40)
-    if not _text_data(path, data):
-        raise InvalidRequest("不是文本文件；图片请用 view_image")
-    lines = data.decode("utf-8", errors="replace").splitlines()
-    total = len(lines)
-    start = max(0, min(int(offset), total))
-    end = min(total, start + max(1, min(int(limit), 2000)))
-    return {"ok": True, "path": str(path), "total_lines": total,
-            "offset": start, "returned": end - start,
-            "content": "\n".join(f"{i + 1}\t{lines[i]}" for i in range(start, end)),
-            "truncated": end < total}
+def attachment_manifest(
+    settings: Settings, persona_id: str, conversation_id: str,
+) -> list[dict[str, Any]]:
+    """本会话已随消息发出、状态 ready 的附件清单。
 
-
-def _write_text(store: Directory, path: Path, content: str) -> dict[str, Any]:
-    data = content.encode("utf-8")
-    if len(data) > MAX_WRITE_BYTES:
-        raise InvalidRequest(f"内容超过 {MAX_WRITE_BYTES} 字节上限")
-    created = store.write(path, data)
-    return {"ok": True, "path": str(path), "bytes": len(data), "created": created}
-
-
-def _text_data(path: Path, data: bytes) -> bool:
-    if path.suffix:
-        return path.suffix.lower() in _TEXT_SUFFIXES
-    sample = data[:4096]
-    if b"\x00" in sample:
-        return False
+    只给 broker 相对 media 根的原始路径；归属校验在 API 侧完成，broker 再核
+    一次"确实是 media 根下的普通文件"。查不到就不挂，不报错——附件视图是
+    附加能力，不该拦住一次普通的文件读取。
+    """
     try:
-        sample.decode("utf-8")
-        return True
-    except UnicodeDecodeError:
-        return False
-
-
-def _diff_summary(old: str, new: str, limit: int = 4000) -> str:
-    import difflib
-    lines = list(difflib.unified_diff(
-        old.splitlines(), new.splitlines(), fromfile="before", tofile="after", lineterm=""))
-    text = "\n".join(lines)
-    return text if len(text) <= limit else text[:limit] + "\n... (差异已截断)"
-
-
-def _list_dir(store: Directory, path: Path) -> dict[str, Any]:
-    entries = []
-    for name, info in store.entries(path):
-        # A link is visible as a link, never stat'ed through to its target.
-        entries.append({"name": name, "type": "link" if stat.S_ISLNK(info.st_mode) else
-                        ("dir" if stat.S_ISDIR(info.st_mode) else "file"),
-                        "size": info.st_size if stat.S_ISREG(info.st_mode) else None})
-        if len(entries) >= 500:
-            break
-    return {"ok": True, "path": store.relative(path), "entries": entries, "truncated": len(entries) >= 500}
-
-
-def _glob(store: Directory, base: Path, pattern: str) -> dict[str, Any]:
-    if not pattern or Path(pattern).is_absolute() or '..' in Path(pattern).parts:
-        raise InvalidRequest("通配模式必须是环境内的相对模式")
-    fd = store.open(base, os.O_RDONLY | os.O_DIRECTORY)
-    os.close(fd)
-    matches = []
-    base_rel = Path(store.relative(base))
-    # The walk skips symlinks; a single unrelated link never aborts a scan.
-    for path, _info in store.walk(base, include_dirs=True):
-        rel = path.relative_to(base_rel).as_posix()
-        if _glob_match(rel.split("/"), pattern.split("/")):
-            matches.append(path.as_posix())
-            if len(matches) >= MAX_GLOB_RESULTS:
-                break
-    return {"ok": True, "pattern": pattern, "matches": sorted(matches), "truncated": len(matches) >= MAX_GLOB_RESULTS}
-
-
-def _glob_match(parts: list[str], pattern: list[str]) -> bool:
-    previous = [True] + [False] * len(parts)
-    for component in pattern:
-        current = [component == "**" and previous[0]] + [False] * len(parts)
-        for index, part in enumerate(parts, 1):
-            current[index] = (previous[index] or current[index-1]) if component == "**" else (
-                previous[index-1] and fnmatch.fnmatchcase(part, component))
-        previous = current
-    return previous[-1]
-
-
-def _grep(store: Directory, base: Path, pattern: str, *, ignore_case: bool, max_results: int) -> dict[str, Any]:
+        conn = connect(settings.db_path)
+    except Exception:  # noqa: BLE001 —— 附件是附加能力，查不到就不挂
+        log.warning("读取附件清单失败：数据库不可用")
+        return []
     try:
-        regex = re.compile(pattern, re.IGNORECASE if ignore_case else 0)
-    except re.error as exc:
-        raise InvalidRequest(f"正则表达式无效：{exc}") from None
-    fd = store.open(base, getattr(os, "O_PATH", os.O_RDONLY))
-    try:
-        info = os.fstat(fd)
+        rows = conn.execute(
+            "SELECT a.id, a.original_filename, a.storage_relpath"
+            " FROM daily_assets a"
+            " JOIN daily_visible_assets m ON m.asset_id = a.id"
+            " WHERE a.persona_id=? AND a.conversation_id=? AND a.status='ready'"
+            "   AND a.kind='file'"
+            " GROUP BY a.id ORDER BY a.created_at DESC LIMIT 20",
+            (persona_id, conversation_id)).fetchall()
+    except Exception as exc:  # noqa: BLE001 —— 同上，不阻断普通文件操作
+        log.warning("读取附件清单失败：%s", exc)
+        return []
     finally:
-        os.close(fd)
-    targets = [(Path(store.relative(base)), info)] if stat.S_ISREG(info.st_mode) else store.walk(base)
-    hits = []
-    for index, (path, info) in enumerate(targets):
-        if index >= 2000:
-            break
-        if info.st_size > MAX_GREP_FILE_BYTES:
-            continue
         try:
-            data = store.read(path, MAX_GREP_FILE_BYTES)
-            if not _text_data(path, data):
-                continue
-            for number, line in enumerate(data.decode("utf-8", errors="replace").splitlines(), 1):
-                if regex.search(line):
-                    hits.append({"path": path.as_posix(), "line": number, "text": line[:400]})
-                    if len(hits) >= max_results:
-                        break
-        except (OSError, InvalidRequest):
-            continue
-        if len(hits) >= max_results:
-            break
-    return {"ok": True, "pattern": pattern, "hits": hits, "truncated": len(hits) >= max_results}
+            conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+    return [
+        {"asset_id": str(row["id"]),
+         "name": str(row["original_filename"] or row["storage_relpath"]),
+         "relpath": str(row["storage_relpath"])}
+        for row in rows
+    ]
 
 
-def _view_image(store: Directory, path: Path) -> dict[str, Any]:
-    data = store.read(path, 20 * 1024 * 1024)
-    width = height = fmt = None
-    try:
-        from PIL import Image
-        with Image.open(io.BytesIO(data)) as image:
-            width, height = image.size
-            fmt = image.format
-    except Exception:
-        pass
-    return {"ok": True, "path": store.relative(path), "bytes": len(data), "width": width,
-            "height": height, "format": fmt, "note": "仅返回文件信息；图片内容注入尚未接入"}
+def _fs_call(
+    env: Path, op: str, arguments: dict[str, Any],
+    attachments: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """把一次文件操作交给 broker，在挂载隔离视图里执行。
+
+    broker 对 fs 动作直接返回操作结果本身（`{"ok": ...}`），不再套一层
+    stdout。失败在这里转回 `InvalidRequest`，让调用方的错误处理与
+    `run_shell` 保持一致，也保证模型看到的是一条可读的原因。
+    """
+    payload: dict[str, Any] = {
+        "action": "fs", "env": str(env), "cwd": str(env),
+        "op": op, "args": dict(arguments), "timeout": FS_TIMEOUT,
+    }
+    if attachments:
+        payload["attachments"] = attachments
+    result = _broker_request(payload, timeout=FS_TIMEOUT)
+    if not isinstance(result, dict) or "ok" not in result:
+        raise InvalidRequest("文件操作未返回有效结果")
+    if not result.get("ok"):
+        raise InvalidRequest(str(result.get("error") or "文件操作未完成"))
+    return result
+
+
+def _host_call(env: Path, arguments: dict[str, Any]) -> dict[str, Any]:
+    """把一次只读主机查询交给 broker（credential 不需要，也不进沙箱）。
+
+    白名单、条数上限与脱敏都在 broker 侧完成：API 只负责转达 query 与少量
+    参数，任何越权取值都只会换回一条拒绝原因，不会拿到原件。
+    """
+    query = arguments.get("query")
+    if query not in INSPECT_QUERIES:
+        raise InvalidRequest("未知的只读查询")
+    forwarded = {key: value for key, value in arguments.items() if key != "query"}
+    payload: dict[str, Any] = {
+        "action": "host", "env": str(env), "cwd": str(env),
+        "op": query, "args": forwarded, "timeout": HOST_TIMEOUT,
+    }
+    result = _broker_request(payload, timeout=HOST_TIMEOUT)
+    if not isinstance(result, dict):
+        raise InvalidRequest("主机状态查询未返回有效结果")
+    if not result.get("ok"):
+        raise InvalidRequest(str(result.get("error") or "主机状态查询未完成"))
+    return result
 
 
 def call(
     settings: Settings, persona_id: str, conversation_id: str,
     name: str, arguments: dict[str, Any],
 ) -> dict[str, Any]:
-    """执行一次内置工具调用。参数已由调用方按 Schema 校验过。"""
+    """执行一次内置工具调用。参数已由调用方按 Schema 校验过。
+
+    八工具都在人格工作区里运行；`conversation_id` 只用于挑出本会话可读的
+    附件视图，不参与工作区路径推导——同一人格换会话要继续看到同一份文件。
+
+    `run_shell` 与文件工具的审批差异由配置决定：开启 run_shell 审批时前者需用户单次确认，默认配置下两者均在隔离工作区内免确认（判定见 daily_tool_loop.shell_requires_approval）。
+    两者走同一个受限执行入口，因此看到同一份挂载视图。只读主机查询既不进
+    沙箱也不需要工作区，`env` 只用于沿用同一份鉴权与目录校验。
+    """
     if name not in EXEC_TOOL_NAMES:
         raise InvalidRequest(f"未知的执行器工具：{name}")
     if not enabled(settings):
         raise InvalidRequest("执行器未启用")
-    env = ensure_environment(persona_id, conversation_id)
+    env = ensure_persona_workspace(persona_id)
+    if name == INSPECT_TOOL:
+        return _host_call(env, arguments)
+    attachments = attachment_manifest(settings, persona_id, conversation_id)
+    from . import studio_creations
+    studio_creations.assert_executor_write_allowed(settings, persona_id, name, arguments)
     if name == "run_shell":
-        return run_command(
-            settings, env, str(arguments.get("command") or ""),
-            cwd=arguments.get("cwd"), timeout=int(arguments.get("timeout") or DEFAULT_TIMEOUT))
-    try:
-        with Directory(env) as store:
-            if name == "read_file":
-                return _read_text(store, _resolve(env, arguments.get("path"), must_exist=True),
-                                  offset=int(arguments.get("offset") or 0),
-                                  limit=int(arguments.get("limit") or 400))
-            if name == "write_file":
-                return _write_text(store, _resolve(env, arguments.get("path")),
-                                   str(arguments.get("content") or ""))
-            if name == "edit_file":
-                path = _resolve(env, arguments.get("path"), must_exist=True)
-                if not _text_data(path, store.read(path, MAX_WRITE_BYTES)):
-                    raise InvalidRequest("不是文本文件")
-                old = str(arguments.get("old") or "")
-                new = str(arguments.get("new") or "")
-                current = store.read(path, MAX_WRITE_BYTES).decode("utf-8", errors="replace")
-                count = current.count(old)
-                if count == 0:
-                    raise InvalidRequest("文件里找不到要替换的片段")
-                if count > 1:
-                    raise InvalidRequest(f"片段出现 {count} 次，不唯一；请提供更长的上下文")
-                updated = current.replace(old, new, 1)
-                _write_text(store, path, updated)
-                return {"ok": True, "path": str(path), "diff": _diff_summary(current, updated)}
-            if name == "list_dir":
-                return _list_dir(store, _resolve(env, arguments.get("path") or "."))
-            if name == "glob":
-                return _glob(store, _resolve(env, arguments.get("path") or "."),
-                             str(arguments.get("pattern") or "*"))
-            if name == "grep":
-                return _grep(
-                    store, _resolve(env, arguments.get("path") or "."),
-                    str(arguments.get("pattern") or ""),
-                    ignore_case=bool(arguments.get("ignore_case")),
-                    max_results=max(1, min(int(arguments.get("max_results") or 50), MAX_GREP_RESULTS)))
-            if name == "view_image":
-                return _view_image(store, _resolve(env, arguments.get("path"), must_exist=True))
-            raise InvalidRequest(f"未知的执行器工具：{name}")
-    except OSError as exc:
-        raise InvalidRequest("文件操作未完成：路径变化、越界链接或文件不可访问；请核对环境内路径后重试") from exc
+        from . import studio_controls
+        studio_enabled, _ = studio_controls.is_persona_studio_enabled(settings, persona_id)
+        ro_subs = None if studio_enabled else ["creations"]
+        with studio_creations.workspace_shell_lock(persona_id):
+            return run_command(
+                settings, env, str(arguments.get("command") or ""),
+                cwd=arguments.get("cwd"),
+                timeout=int(arguments.get("timeout") or DEFAULT_TIMEOUT),
+                attachments=attachments,
+                ro_subpaths=ro_subs)
+    return _fs_call(env, name, arguments, attachments)

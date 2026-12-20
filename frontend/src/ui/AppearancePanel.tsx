@@ -13,7 +13,7 @@ export default function AppearancePanel({ onClose }: { onClose: () => void }) {
       <ThemeSwitch theme={theme} onChange={setTheme} />
     </section>
     <p className="appearance-hint">轻点或左右拖动切换，选择会自动记住。</p>
-    <p className="appearance-cover-note">欢迎页与日常区主界面会切换对应背景，卡片与人物保留当前设计。</p>
+    <p className="appearance-cover-note">浅色欢迎页与人格页显示列车主题，深色保留月光风格。</p>
     <div className="appearance-actions"><button type="button" className="aevora-button is-primary" onClick={onClose}>完成</button></div>
   </AevoraDialog>;
 }

@@ -16,7 +16,7 @@
 
 用法（只指向隔离库，别指线上）：:
 
-    backend/.venv/bin/python scripts/upgrade_v103.py /opt/aevora/data/aevora.db
+    backend/.venv/bin/python scripts/upgrade_v103.py /opt/Aevora-trial/data/aevora.db
 
 升级前请先备份库文件（含 -wal / -shm）。
 """

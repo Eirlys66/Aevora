@@ -5,12 +5,11 @@ import subprocess
 import sys
 from pathlib import Path
 
+from historical_schema_fixtures import read_historical_schema
+
 
 def test_upgrade_v114_from_v113_preserves_data(tmp_path):
-    v113_schema = subprocess.run(
-        ["git", "show", "7bbf9f7:backend/app/schema.sql"],
-        capture_output=True, text=True, check=True, cwd="/opt/aevora",
-    ).stdout
+    v113_schema = read_historical_schema(113)
     db_path = tmp_path / "v113.db"
     conn = sqlite3.connect(str(db_path))
     conn.executescript(v113_schema)
@@ -46,7 +45,7 @@ def test_upgrade_v114_from_v113_preserves_data(tmp_path):
     assert "trg_daily_self_awareness_minimum_sources" in triggers
     conn.close()
 
-    script = Path("/opt/aevora/scripts/upgrade_v114.py")
+    script = Path(__file__).resolve().parents[2] / "scripts" / "upgrade_v114.py"
     for _round in range(2):
         result = subprocess.run([sys.executable, str(script), str(db_path)],
                                 capture_output=True, text=True)

@@ -4,30 +4,26 @@ from __future__ import annotations
 
 import sqlite3
 import subprocess
+import sys
 from pathlib import Path
 
-from app.db import connect, init_db
+from app.db import connect
+from historical_schema_fixtures import read_historical_schema
 
-VENV_PY = "/opt/aevora/backend/.venv/bin/python"
-SCRIPT = "/opt/aevora/scripts/upgrade_v116.py"
+VENV_PY = sys.executable
+SCRIPT = str(Path(__file__).resolve().parents[2] / "scripts/upgrade_v116.py")
 
 
 def _make_v115_like(tmp: Path) -> Path:
-    """用 init_db 出 v116 库，再降回 v115 形态：删新表、meta 改 115。
-
-    v116 是纯增量，这样构造的“v115 库”结构与真实 v115 等价（新表不存在）。
-    """
+    """Build the frozen v115 schema, independent of the current runtime schema."""
     db = tmp / "mig.db"
-    init_db(db)
     conn = connect(db)
+    conn.executescript(read_historical_schema(115))
     with conn:
-        for table in ("daily_turn_context_items", "daily_turn_attempts",
-                      "daily_message_assets", "daily_assets"):
-            conn.execute(f"DROP TABLE IF EXISTS {table}")
-        conn.execute("UPDATE meta SET value='115' WHERE key='schema_version'")
+        conn.execute("INSERT INTO meta VALUES('schema_version','115','2026-01-01')")
         conn.execute(
-            "INSERT INTO daily_personas (id,label,ai_persona,user_persona,prompt_enabled,"
-            "system_prompt,created_at,updated_at) VALUES ('p1','旧人格','','',0,'','2026-01-01','2026-01-01')"
+            "INSERT INTO daily_personas (id,label,ai_persona,user_persona,"
+            "created_at,updated_at) VALUES ('p1','旧人格','','','2026-01-01','2026-01-01')"
         )
     conn.close()
     return db

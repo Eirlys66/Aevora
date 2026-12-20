@@ -1,0 +1,98 @@
+/* Vintage train station cover shared by light and dark themes. */
+.welcome-page.welcome-train {
+  --welcome-ink: var(--train-ink);
+  --welcome-serif: AevoraDaily, "Aevora Welcome Serif", AevoraUISans, "Songti SC", serif;
+  color: var(--train-ink);
+  background: var(--train-paper);
+  scrollbar-color: var(--train-scroll) var(--train-paper);
+}
+.welcome-train .welcome-content {
+  width: min(100%, 900px);
+  justify-content: flex-start;
+  padding: max(20px, env(safe-area-inset-top)) 28px max(24px, env(safe-area-inset-bottom));
+}
+.welcome-train .welcome-appearance-entry {
+  position: absolute; top: max(23px, env(safe-area-inset-top)); right: 28px;
+  min-height: 42px; color: var(--train-ink); background: transparent; border: 0; box-shadow: none;
+}
+.welcome-train .train-welcome-intro { margin: 0; text-align: left; }
+.train-welcome-intro h1 { margin: 0; padding: 0 80px 12px 0; border-bottom: 1px solid var(--train-border-strong); font: 44px/1.1 Georgia, serif; letter-spacing: -.03em; color: var(--train-green); }
+.welcome-train-dark .train-welcome-intro h1 { color: var(--train-brass); }
+.train-welcome-intro p { margin: 14px 0 0; font: 20px/1.6 var(--welcome-serif); letter-spacing: .08em; }
+.train-welcome-hero { position: relative; width: calc(100% + 56px); margin: -2px -28px -10px; overflow: hidden; }
+.train-welcome-hero img { max-height: 400px; height: auto; aspect-ratio: 3/2; }
+.welcome-train-dark .train-welcome-hero.train-art-night-grade::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    linear-gradient(180deg, #161d19 0%, #161d1900 18%, #161d1900 78%, #161d19 100%),
+    linear-gradient(90deg, #161d19 0%, #161d1900 12%, #161d1900 88%, #161d19 100%);
+}
+.welcome-train .welcome-portals { display: grid; grid-template-columns: 1fr; gap: 0; }
+.welcome-train :is(.welcome-starcore, .welcome-portal) {
+  display: flex; align-items: center; gap: 20px; min-height: 90px;
+  padding: 12px 24px; color: var(--train-ink); background: transparent;
+  border: 0; border-bottom: 1px solid var(--train-border); border-radius: 0; box-shadow: none;
+  overflow: visible; transition: background 160ms ease, transform 160ms ease;
+}
+.welcome-train :is(.welcome-starcore, .welcome-portal)::before,
+.welcome-train :is(.welcome-starcore, .welcome-portal)::after { display: none; }
+.welcome-train .welcome-starcore { min-height: 98px; padding-top: 0; }
+.welcome-train .welcome-starcore-visual { position: static; width: 64px; height: 72px; transform: none; z-index: auto; }
+.welcome-train .welcome-starcore-copy { max-width: none; }
+.welcome-train .welcome-card-title { font-size: 28px; letter-spacing: .08em; line-height: 1.3; }
+.welcome-train .welcome-title-star,
+.welcome-train .welcome-card-english,
+.welcome-train .welcome-portal-icon { display: none; }
+.welcome-train .welcome-starcore-subtitle { margin-top: 2px; color: var(--train-muted); font: 14px/1.5 var(--welcome-serif); letter-spacing: .04em; }
+.welcome-train .welcome-starcore-action { margin: 5px 0 0; gap: 8px; font: 12px/1.5 AevoraUISans, sans-serif; color: var(--train-muted); letter-spacing: 0; }
+.welcome-train .welcome-starcore-action .welcome-arrow { display: none; }
+.welcome-train .welcome-portal-copy { min-width: 0; padding: 0; }
+.welcome-train .welcome-card-description { margin-top: 4px; font: 14px/1.5 var(--welcome-serif); color: var(--train-muted); letter-spacing: .03em; }
+.welcome-train .welcome-arrow { position: static; margin-left: auto; flex: none; color: var(--train-green); opacity: 1; }
+.welcome-train-dark .welcome-arrow { color: var(--train-brass); }
+.welcome-train .welcome-portal-daily {
+  min-height: 110px; margin: 12px 0 6px; padding: 16px 21px;
+  border: 4px double var(--train-green); border-radius: 18px 6px;
+  background: var(--train-surface); box-shadow: 0 3px 0 #b19c6e22;
+}
+.welcome-train-dark .welcome-portal-daily {
+  border-color: #d2b2748c;
+  box-shadow: 0 8px 24px -10px #060a08b8;
+}
+.welcome-train .welcome-portal-daily .welcome-card-title { font-size: 32px; }
+.welcome-train .welcome-portal-creation .welcome-arrow { display: none; }
+.welcome-train .welcome-portal-creation .welcome-card-title { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.welcome-train .welcome-footer { margin: 16px 0 0; color: var(--train-brass); }
+.welcome-train .welcome-footer span { background: var(--train-footer-line); }
+.welcome-train :is(.welcome-starcore, .welcome-portal, .welcome-appearance-entry):focus-visible { outline: 3px solid var(--train-focus); outline-offset: 4px; }
+@media (hover: hover) {
+  .welcome-train :is(.welcome-starcore, .welcome-portal):hover { background: var(--train-hover); transform: translateY(-1px); }
+}
+@media (max-width: 680px) {
+  .welcome-train .welcome-content { padding-right: 22px; padding-left: 22px; }
+  .welcome-train .welcome-appearance-entry { right: 18px; top: max(16px, env(safe-area-inset-top)); }
+  .train-welcome-intro h1 { font-size: 36px; }
+  .train-welcome-intro p { font-size: 16px; letter-spacing: .04em; margin-top: 12px; }
+  .train-welcome-hero { width: calc(100% + 44px); margin-right: -22px; margin-left: -22px; }
+  .welcome-train :is(.welcome-starcore, .welcome-portal) { gap: 14px; min-height: 84px; padding: 10px 12px; }
+  .welcome-train .welcome-starcore { padding-top: 0; min-height: 92px; }
+  .welcome-train .welcome-card-title { font-size: 24px; }
+  .welcome-train .welcome-portal-daily { padding: 13px 10px; min-height: 102px; }
+  .welcome-train .welcome-portal-daily .welcome-card-title { font-size: 28px; }
+  .welcome-train .welcome-starcore-subtitle, .welcome-train .welcome-card-description { font-size: 13px; }
+  .welcome-train .welcome-starcore-action { font-size: 11px; }
+  .welcome-train .train-entry-icon, .welcome-train .welcome-starcore-visual { width: 54px; height: 62px; }
+}
+@media (max-width: 350px) {
+  .welcome-train .welcome-content { padding-right: 16px; padding-left: 16px; }
+  .train-welcome-intro p { font-size: 14px; }
+  .train-welcome-hero { width: calc(100% + 32px); margin-right: -16px; margin-left: -16px; }
+  .welcome-train .welcome-card-title { font-size: 22px; }
+  .welcome-train .welcome-portal-creation .welcome-card-title { gap: 7px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .welcome-train :is(.welcome-starcore, .welcome-portal) { transition: none; transform: none; }
+}

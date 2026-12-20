@@ -13,8 +13,9 @@ from typing import Any
 from urllib.parse import urlparse
 
 from .config import Settings
-from . import chatgpt_connections, chatgpt_auth
+from . import chatgpt_connections, chatgpt_auth, search_profiles
 from .errors import InvalidRequest, UpstreamFailure
+from .services import model_reasoning, model_sampling
 
 log = logging.getLogger(__name__)
 
@@ -22,15 +23,21 @@ ROLE_TITLES = {
     "assistant_primary": "主聊天模型",
     "assistant_secondary": "第二聊天模型",
     "memory_processing": "记忆处理模型",
-    # 材料判定是独立角色：它决定"哪段归哪个主题"，需要能读懂分类任务、
-    # 便宜、稳定。跟蒸馏用同一个模型不是必然的，也不该被强绑在一起。
-    "material_judge": "材料判定模型",
-    # 综合是另一个角色：它读材料、写摘要，输出长得多，对上下文与写作能力的要求
-    # 与"给段落分类"不是一回事。未配置就暂停综合，绝不静默换成判定模型。
-    "topic_digest": "主题摘要模型",
+    "nightly_processing": "夜间整理模型",
+    "cognition_processing": "认知处理模型",
+    "user_profile": "用户近况维护模型",
     "embedding": "向量模型",
     "reranker": "重排模型",
 }
+
+#: 搜索 API 不是聊天角色，因此不进 ``ROLE_TITLES``：它没有模型名、没有
+#: 上下文窗口、不参与 token 容量核算，也不需要从 /models 探测任何东西。
+#: 各来源独立配置，共用同一份 0600 私有配置文件，用保留键存放。
+#: 读写的入口是 :func:`list_search_api` / :func:`save_search_api`，
+#: 工具层只通过 :func:`search_api_config` 取用。
+SEARCH_API_ROLE = "search_api"
+DEFAULT_SEARCH_BASE_URL = search_profiles.DEFAULT_SEARCH_BASE_URL
+DEFAULT_SEARCH_COUNT = search_profiles.DEFAULT_SEARCH_COUNT
 
 # 日常区工作窗口与模型硬墙，均为 tokens；不兼容旧字符字段。
 DEFAULT_MAX_INPUT_TOKENS = 200_000
@@ -119,7 +126,7 @@ def validate_provider_wall(profile: dict[str, Any], role: str) -> tuple[dict[str
     if role in {"embedding", "reranker"} or not profile.get("model") or not profile.get("base_url"):
         return None, ""
     _, hard = validate_token_limits(profile, retain=role in {"assistant_primary", "assistant_secondary"})
-    reserve = 8_000 if role == "memory_processing" else OUTPUT_RESERVE_TOKENS
+    reserve = {"memory_processing": 8_000, "cognition_processing": 8_000, "user_profile": 4_096}.get(role, OUTPUT_RESERVE_TOKENS)
     window, source = resolve_model_window(profile)
     if window is None:
         log.warning("%s role=%s hard_input_tokens=%s", WINDOW_FALLBACK_NOTICE, role, hard)
@@ -135,6 +142,10 @@ def validate_provider_wall(profile: dict[str, Any], role: str) -> tuple[dict[str
 
 def validate_saved_profiles(settings: Settings) -> None:
     for role, profile in _read(settings).items():
+        # 搜索 API 不是聊天角色：没有模型名也没有窗口，跳过容量核验，
+        # 否则启动时会因为它"缺 model 字段"被误判成坏配置。
+        if role in {SEARCH_API_ROLE, "material_judge", "topic_digest"}:
+            continue
         validate_token_limits(profile, retain=role in {"assistant_primary", "assistant_secondary"})
         validate_provider_wall(profile, role)
 
@@ -143,6 +154,24 @@ def character_capacity(profile: dict[str, Any]) -> int:
     """仍按字符规划的日常认知任务使用保守折算；配置层不再保留字符字段。"""
     from .services.token_count import SAFETY_FACTOR
     return int(int(profile.get("max_input_tokens") or DEFAULT_MAX_INPUT_TOKENS) / (1.2 * SAFETY_FACTOR))
+
+
+def search_api_config(settings: Settings) -> dict[str, Any] | None:
+    entry = _read_api(settings).get(SEARCH_API_ROLE)
+    return search_profiles.connections(entry) if isinstance(entry, dict) else None
+
+
+def list_search_api(settings: Settings) -> dict[str, Any]:
+    entry = _read_api(settings).get(SEARCH_API_ROLE)
+    return search_profiles.view(entry if isinstance(entry, dict) else {})
+
+
+def save_search_api(settings: Settings, payload: dict[str, Any]) -> dict[str, Any]:
+    profiles = _read_api(settings)
+    old = profiles.get(SEARCH_API_ROLE)
+    profiles[SEARCH_API_ROLE] = search_profiles.merge(old if isinstance(old, dict) else {}, payload)
+    _write_private(_path(settings), profiles)
+    return search_profiles.view(profiles[SEARCH_API_ROLE])
 
 
 def _path(settings: Settings) -> Path:
@@ -190,8 +219,7 @@ def list_profiles(settings: Settings) -> list[dict[str, Any]]:
             } if role in chatgpt_connections.CHAT_ROLES else None,
             "enabled": bool(profile.get("model") and profile.get("base_url")),
             "used_in_daily_chat": role in {
-                "assistant_primary", "memory_processing", "material_judge",
-                "topic_digest", "embedding", "reranker",
+                "assistant_primary", "memory_processing", "nightly_processing", "cognition_processing", "user_profile", "embedding", "reranker",
             },
             "max_input_tokens": validate_token_limits(profile, retain=role in {"assistant_primary", "assistant_secondary"})[0],
             "hard_input_tokens": validate_token_limits(profile, retain=role in {"assistant_primary", "assistant_secondary"})[1],
@@ -202,7 +230,13 @@ def list_profiles(settings: Settings) -> list[dict[str, Any]]:
             "window_notice": WINDOW_FALLBACK_NOTICE if profile.get("window_source") == "hard_fallback" else None,
             # 可选精排阈值（0–1）：目前只有 reranker 用。缺配 = None，
             # 消费方回退代码常量；展示出来便于核对"阈值跟着档案走"。
+            "reasoning_effort": profile.get("reasoning_effort") or "default",
+            "temperature": model_sampling.validate(profile.get("temperature")),
+            "background_reasoning_effort": profile.get("background_reasoning_effort") or "default",
+            "reasoning_options": model_reasoning.options(profile),
             "threshold": _normalized_threshold(profile),
+            # 精排协议：前端只对 reranker 卡片显示这个选择。
+            "protocol": _normalized_protocol(profile) if role == "reranker" else None,
         })
     return result
 
@@ -229,6 +263,8 @@ def save_profile(settings: Settings, role: str, payload: dict[str, Any]) -> dict
         raise InvalidRequest("未知模型角色")
     provider = str(payload.get("provider") or "openai_compatible").strip()
     if provider == chatgpt_connections.PROVIDER:
+        if payload.get("temperature") is not None:
+            raise InvalidRequest("当前订阅连接未接入温度设置，请保持跟随平台")
         return chatgpt_connections.save(settings, role, payload)
     if provider != "openai_compatible":
         raise InvalidRequest("当前聊天适配器仅支持 OpenAI 兼容接口")
@@ -287,6 +323,32 @@ def save_profile(settings: Settings, role: str, payload: dict[str, Any]) -> dict
         "max_input_tokens": max_input_tokens,
         "hard_input_tokens": hard_input_tokens,
     }
+    temperature = model_sampling.validate(payload.get("temperature", old.get("temperature")
+        if old.get("model") == model and old.get("base_url") == base_url else None))
+    if role in {"embedding", "reranker"} and temperature is not None:
+        raise InvalidRequest("向量与精排角色不使用温度设置")
+    if temperature is not None:
+        entry["temperature"] = temperature
+    entry["reasoning_effort"] = model_reasoning.validate(entry, payload.get("reasoning_effort",
+        old.get("reasoning_effort") if old.get("model") == model and old.get("base_url") == base_url else "default"))
+    entry["background_reasoning_effort"] = model_reasoning.validate(entry, payload.get("background_reasoning_effort",
+        old.get("background_reasoning_effort") if old.get("model") == model and old.get("base_url") == base_url else "default"))
+    if role not in {"assistant_primary","assistant_secondary"} and entry["background_reasoning_effort"] != "default":
+        raise InvalidRequest("独立后台思考设置仅用于聊天连接；后台专用模型请直接调整思考设置")
+    if role in {"embedding", "reranker"} and (entry["reasoning_effort"] != "default" or entry["background_reasoning_effort"] != "default"):
+        raise InvalidRequest("向量与精排角色不使用思考设置")
+    # 精排协议：只有 reranker 角色有这个字段；未传/传 null 时保留旧值
+    # （默认 chat）。null 表示"这一项不动"，不表示"清除"——协议没有"空"
+    # 这种状态，清除它就是非法值。
+    if role == "reranker":
+        protocol = str(old.get("protocol") or "chat")
+        raw = payload.get("protocol")
+        if raw is not None:
+            value = str(raw).strip().lower()
+            if value not in {"chat", "api"}:
+                raise InvalidRequest("精排协议只能是 chat 或 api")
+            protocol = value
+        entry["protocol"] = protocol
     if model_context_tokens is not None:
         entry["model_context_tokens"] = model_context_tokens
     if threshold is not None:
@@ -399,10 +461,24 @@ def get_chat_profile(settings: Settings, role: str = "assistant_primary") -> dic
     if profile.get("provider") == chatgpt_connections.PROVIDER:
         result.update(provider=chatgpt_connections.PROVIDER, account_id=profile["account_id"],
                       _chatgpt_root=str(chatgpt_connections.root(settings)))
+    result["reasoning_effort"] = profile.get("reasoning_effort") or "default"
+    result.update(model_sampling.request_options(profile))
+    result["background_reasoning_effort"] = profile.get("background_reasoning_effort") or "default"
+    result["_role"] = role
     result["max_input_tokens"], result["hard_input_tokens"] = validate_token_limits(profile, retain=role in {"assistant_primary", "assistant_secondary"})
     # 可选阈值随档案透传（目前仅 reranker 消费）：换模型时阈值一起换，
     # 不让旧模型的校准分数套在新模型头上。缺配/无效则不出现该键。
     threshold = _normalized_threshold(profile)
     if threshold is not None:
         result["threshold"] = threshold
+    # 精排协议（目前仅 reranker 消费）：``chat`` 让聊天模型打分，``api`` 调
+    # 专用 rerank 接口。它是"这个模型怎么调"的一部分，随档案走。
+    protocol = _normalized_protocol(profile)
+    if protocol != "chat":
+        result["protocol"] = protocol
     return result
+
+
+def _normalized_protocol(profile: dict[str, Any]) -> str:
+    value = str(profile.get("protocol") or "chat").strip().lower()
+    return value if value in {"chat", "api"} else "chat"

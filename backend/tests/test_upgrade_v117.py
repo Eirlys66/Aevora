@@ -8,19 +8,16 @@ from __future__ import annotations
 
 import sqlite3
 import subprocess
+import sys
+from historical_schema_fixtures import read_historical_schema
 from pathlib import Path
 
-VENV_PY = "/opt/aevora/backend/.venv/bin/python"
-SCRIPT = "/opt/aevora/scripts/upgrade_v117.py"
-REPO = "/opt/aevora"
-V116_COMMIT = "c217b54"
+VENV_PY = sys.executable
+SCRIPT = str(Path(__file__).resolve().parents[2] / "scripts/upgrade_v117.py")
 
 
 def _make_v116_like(tmp: Path) -> Path:
-    schema = subprocess.run(
-        ["git", "-C", REPO, "show", f"{V116_COMMIT}:backend/app/schema.sql"],
-        capture_output=True, text=True, check=True,
-    ).stdout
+    schema = read_historical_schema(116)
     db = tmp / "mig.db"
     conn = sqlite3.connect(str(db), isolation_level=None)
     conn.executescript(schema)

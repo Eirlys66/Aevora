@@ -6,8 +6,8 @@ import json
 
 import pytest
 
+from app.services import daily_model_io
 from app.db import connect, tx
-from app.services import daily as daily_svc
 from app.services import daily_turn_context
 
 
@@ -152,7 +152,7 @@ def test_tool_transcript_persisted_and_paired(client, settings, monkeypatch):
             return {"content": "", "tool_calls": [calls.pop(0)]}
         return {"content": "工具后的回答", "tool_calls": []}
 
-    monkeypatch.setattr(daily_svc, "_request_model", fake_model)
+    monkeypatch.setattr(daily_model_io, "_request_model", fake_model)
 
     turn = client.post(
         f"/api/daily/conversations/{conversation['id']}/turns",

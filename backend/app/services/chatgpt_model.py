@@ -4,13 +4,16 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import logging
 from pathlib import Path
 
 import httpx
 
 from .. import chatgpt_auth
-from . import token_count
+from . import token_count, model_reasoning
 from .chat_model_stream import _lines, MAX_FRAME
+
+log = logging.getLogger("aevora.chatgpt")
 
 NAMESPACE = "aevora"
 
@@ -81,6 +84,9 @@ def request_payload(profile, messages, tools=None):
             inputs.append({"type": "function_call", "call_id": call["id"], "name": fn["name"],
                            "namespace": NAMESPACE, "arguments": fn["arguments"]})
     payload = {"model": profile["model"], "input": inputs, "store": False, "stream": True}
+    payload.update(model_reasoning.request_options(profile, responses=True))
+    if len(model_reasoning.options(profile)) > 1:
+        payload.setdefault("reasoning", {})["summary"] = "auto"
     if tools:
         definitions = []
         for tool in tools:
@@ -123,7 +129,8 @@ def _result(response, profile, tools):
     usage = response.get("usage") or {}
     normalized_usage = {"prompt_tokens": usage.get("input_tokens"), "completion_tokens": usage.get("output_tokens"), "total_tokens": usage.get("total_tokens"),
                         "prompt_tokens_details": usage.get("input_tokens_details")}
-    return {"content": content, "tool_calls": calls, "usage": normalized_usage,
+    summaries = "\n".join(str(p.get("text") or "") for item in response["output"] if item.get("type") == "reasoning" for p in item.get("summary") or [] if p.get("type") == "summary_text")
+    return {"content": content, "tool_calls": calls, "usage": normalized_usage, "_reasoning_text": summaries,
             "_response_items": replay_items(response["output"]), "_response_scope": _scope(profile)}
 
 
@@ -133,7 +140,8 @@ async def request(profile, messages, tools=None, writer=None, *, on_accepted=Non
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(90, connect=15), follow_redirects=False) as client:
             async with client.stream("POST", chatgpt_auth.RESOURCE + "/responses", json=payload,
-                                     headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"}) as response:
+                                     headers={"Authorization": "Bearer " + token, "Content-Type": "application/json",
+                                              "Accept": "text/event-stream"}) as response:
                 if not 200 <= response.status_code < 300:
                     raw = bytearray()
                     async for chunk in response.aiter_bytes():
@@ -147,10 +155,17 @@ async def request(profile, messages, tools=None, writer=None, *, on_accepted=Non
                     raise chatgpt_auth.upstream_error(response.status_code, data, response.headers.get("x-request-id"))
                 if on_accepted is not None:
                     on_accepted()
-                if "text/event-stream" not in response.headers.get("content-type", "").lower():
+                content_type = response.headers.get("content-type", "").strip().lower()
+                # Some direct-route responses omit Content-Type. Accept only a
+                # verified SSE body in that case; explicit other media still fail.
+                if content_type and "text/event-stream" not in content_type:
                     raise chatgpt_auth.ChatGPTError("ChatGPT 未返回要求的流式响应。")
+                if not content_type:
+                    log.info("ChatGPT 订阅响应缺少 Content-Type，继续校验 SSE 正文（HTTP %s）", response.status_code)
                 frame, size, terminal, streamed = [], 0, None, ""
                 async for line in _lines(response):
+                    if not content_type and line and not line.startswith((":", "data:", "event:", "id:", "retry:")):
+                        raise chatgpt_auth.ChatGPTError("ChatGPT 未返回有效的流式数据。", "chatgpt_invalid_stream")
                     if line.startswith(":"):
                         continue
                     if line:
@@ -179,6 +194,10 @@ async def request(profile, messages, tools=None, writer=None, *, on_accepted=Non
                         raise chatgpt_auth.upstream_error(502, error_data, response.headers.get("x-request-id"))
                     if kind == "response.incomplete":
                         raise chatgpt_auth.ChatGPTError("ChatGPT 回复未完整结束，草稿已保留。", "chatgpt_incomplete")
+                    if kind == "response.reasoning_summary_text.delta" and writer:
+                        delta = event.get("delta")
+                        if isinstance(delta, str):
+                            writer.thinking(delta)
                     if kind in {"response.output_text.delta", "response.refusal.delta"}:
                         delta = event.get("delta")
                         if not isinstance(delta, str):

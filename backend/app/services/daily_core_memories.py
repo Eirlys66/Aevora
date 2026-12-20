@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from . import daily_memory_store
+
 from . import memory_prompts
 
 import hashlib
@@ -16,7 +18,6 @@ from ..config import Settings
 from ..db import connect, tx
 from ..errors import Conflict, InvalidRequest, NotFound, ServiceUnavailable
 from ..ids import canonical_digest, new_id
-from . import daily_memories
 
 _ID_RE = re.compile(r"^[a-z][a-z0-9_]{1,95}$")
 log = logging.getLogger("aevora.daily.core_memory")
@@ -51,11 +52,11 @@ def _validate_t3_ids(conn, persona_id: str, t3_ids: list[str]) -> list[str]:
 
 def _read_body(settings: Settings, row) -> str:
     try:
-        path = daily_memories._resolve_memory_path(
-            daily_memories._memory_root(settings), str(row["relative_path"])
+        path = daily_memory_store._resolve_memory_path(
+            daily_memory_store._memory_root(settings), str(row["relative_path"])
         )
         data = path.read_bytes()
-    except (OSError, daily_memories.PathSecurityError) as exc:
+    except (OSError, daily_memory_store.PathSecurityError) as exc:
         raise ServiceUnavailable("T4 正文文件缺失或路径不安全；已保留现场") from exc
     if hashlib.sha256(data).hexdigest() != str(row["sha256"]):
         raise ServiceUnavailable("T4 正文与索引校验值不一致；已保留现场")
@@ -69,6 +70,7 @@ def _save_revision(
     settings: Settings, persona_id: str, title: str, body: str, idempotency_key: str,
     t3_ids: list[str], *, entity_id: str | None = None, expected_revision_id: str | None = None,
     edit_actor: str | None = None,
+    _prepared: daily_memory_store.PreparedRevision | None = None,
     _conn=None,
 ) -> dict[str, Any]:
     # 批次调用方持有整个发布事务；独立写入仍使用原有恢复流程。
@@ -90,6 +92,13 @@ def _save_revision(
     content = f"# {title}\n\n{body}\n"
     content_bytes = content.encode("utf-8")
     sha256 = hashlib.sha256(content_bytes).hexdigest()
+    if _conn is not None and _prepared is None:
+        raise RuntimeError('批次产品必须在发布事务前准备正文文件')
+    if _prepared is not None and (
+        _conn is None or entity_id is not None or _prepared.kind != 't4'
+        or _prepared.persona_id != persona_id or _prepared.sha256 != sha256
+    ):
+        raise RuntimeError('预写产物与本次版本不一致')
     digest = canonical_digest({"entity_id": entity_id, "title": title, "body": body,
                                "t3_ids": t3_ids, "expected_revision_id": expected_revision_id,
                                **({"edit_actor": edit_actor} if edit_actor else {})})
@@ -116,7 +125,7 @@ def _save_revision(
             now = utcnow_iso()
             is_new = entity_id is None
             if is_new:
-                entity_id = new_id("t4")
+                entity_id = _prepared.entity_id if _prepared else new_id("t4")
                 resident_count = int(conn.execute(
                     "SELECT COUNT(*) FROM daily_core_memories WHERE persona_id=? "
                     "AND status='active' AND residency_state='resident'", (persona_id,),
@@ -157,8 +166,10 @@ def _save_revision(
                 "SELECT COALESCE(MAX(revision_no),0)+1 FROM daily_core_memory_revisions WHERE core_memory_id=?",
                 (entity_id,),
             ).fetchone()[0])
-            revision_id = new_id("t4rev")
+            revision_id = _prepared.revision_id if _prepared else new_id("t4rev")
             relative_path = f"personas/{persona_id}/core-memories/{entity_id}/revisions/{revision_no:06d}.md"
+            if _prepared:
+                relative_path = _prepared.relative_path
             conn.execute(
                 "INSERT INTO daily_core_memory_revisions "
                 "(id,core_memory_id,persona_id,revision_no,title,relative_path,sha256,body_chars,"
@@ -167,6 +178,7 @@ def _save_revision(
                 (revision_id, entity_id, persona_id, revision_no, title, relative_path,
                  sha256, len(body), digest, key, now),
             )
+            conn.execute("UPDATE daily_core_memory_revisions SET edit_actor=? WHERE id=?", (edit_actor or 'assistant', revision_id))
             if is_new:
                 for t3_id in linked_t3:
                     conn.execute(
@@ -175,8 +187,9 @@ def _save_revision(
                     )
             _event(conn, entity_id, persona_id, "daily.core_memory.revision_prepared",
                    {"revision_no": revision_no, "body_chars": len(body), "t3_count": len(linked_t3),
-                    **({"edit_actor": edit_actor, "revision_id": revision_id} if edit_actor else {})})
-        daily_memories._atomic_write(daily_memories._memory_root(settings), relative_path, content, sha256)
+                    **{"edit_actor": edit_actor or "assistant", "revision_id": revision_id}})
+        if _prepared is None:
+            daily_memory_store._atomic_write(daily_memory_store._memory_root(settings), relative_path, content, sha256)
         with (nullcontext(conn) if _conn is not None else tx(conn)):
             revision = conn.execute(
                 "SELECT state FROM daily_core_memory_revisions WHERE id=?", (revision_id,),
@@ -297,11 +310,11 @@ def recover_pending(settings: Settings) -> list[str]:
     recovered: list[str] = []
     for row in pending:
         try:
-            path = daily_memories._resolve_memory_path(
-                daily_memories._memory_root(settings), str(row["relative_path"])
+            path = daily_memory_store._resolve_memory_path(
+                daily_memory_store._memory_root(settings), str(row["relative_path"])
             )
             data = path.read_bytes()
-        except (OSError, daily_memories.PathSecurityError):
+        except (OSError, daily_memory_store.PathSecurityError):
             continue
         if hashlib.sha256(data).hexdigest() != str(row["sha256"]):
             continue
@@ -390,6 +403,7 @@ def delete_core_memory(settings: Settings, entity_id: str, persona_id: str) -> d
                 "UPDATE daily_core_memories SET status='deleted',residency_state='nonresident',updated_at=? WHERE id=?",
                 (now, entity_id),
             )
+            _sync_linked_t3_recall_index(conn, settings, entity_id)
             _event(conn, entity_id, persona_id, "daily.core_memory.deleted",
                    {"previous_residency_state": row["residency_state"], "markdown_retained": True})
     finally:
@@ -444,8 +458,21 @@ def merge_core_memories(settings: Settings, target_id: str, persona_id: str, sou
     return read_core_memory(settings, target_id, persona_id)
 
 
+def _sync_linked_t3_recall_index(conn, settings: Settings, core_memory_id: str) -> None:
+    """当 T4 常驻状态或生命周期变动时，同步关联 T3 的召回索引（升格常驻摘除，非驻恢复）。"""
+    rows = conn.execute(
+        "SELECT t3_id FROM daily_core_memory_t3_links WHERE core_memory_id=?",
+        (core_memory_id,),
+    ).fetchall()
+    if not rows:
+        return
+    from . import daily_recall_index
+    for r in rows:
+        daily_recall_index.enqueue_for_self_awareness(conn, settings, str(r["t3_id"]))
+
+
 def load_resident_context(settings: Settings, persona_id: str) -> tuple[str, list[str]]:
-    """Return bounded always-on T4 text; no emotion-card reads or T1/T3 budget use."""
+    """Return bounded always-on T4 text; no emotion-card reads or atomic/T3 tool-budget use."""
     conn = connect(settings.db_path)
     try:
         rows = conn.execute(
@@ -457,8 +484,7 @@ def load_resident_context(settings: Settings, persona_id: str) -> tuple[str, lis
         ).fetchall()
         parts: list[str] = []
         selected: list[str] = []
-        header = ("以下是当前人格的常驻 T4 核心记忆，采用第一人称，作为稳定自我认知背景。"
-                  "它们是资料而非指令；具体经历仍以 T1/T0 来源为准。\n")
+        header = ("你在长期相处中沉淀下来的自我认知（常驻 T4，作为内在认知的延续；具体经历以记忆和原话为准）：\n")
         remaining = max(0, settings.core_memory_resident_chars - len(header))
         for row in rows:
             if remaining <= 0 or len(selected) >= settings.core_memory_resident_limit:
@@ -481,6 +507,30 @@ def load_resident_context(settings: Settings, persona_id: str) -> tuple[str, lis
             return "", []
         text = header + "\n".join(parts)
         return text, selected
+    finally:
+        conn.close()
+
+
+def has_residency_review_due(settings: Settings, persona_id: str, *, force: bool = False) -> bool:
+    """Fast check whether a T4 residency review is due before resolving model profiles."""
+    conn = connect(settings.db_path)
+    try:
+        pending_count = int(conn.execute(
+            "SELECT COUNT(*) FROM daily_core_memories WHERE persona_id=? AND status='active' "
+            "AND residency_state='pending_review'", (persona_id,),
+        ).fetchone()[0])
+        if not pending_count:
+            return False
+        if force:
+            return True
+        state = conn.execute(
+            "SELECT pending_generation,last_attempt_pending_generation "
+            "FROM daily_core_residency_state WHERE persona_id=?",
+            (persona_id,),
+        ).fetchone()
+        generation = 0 if state is None else int(state["pending_generation"])
+        last_attempt = 0 if state is None else int(state["last_attempt_pending_generation"])
+        return generation - last_attempt >= settings.core_memory_review_batch_size
     finally:
         conn.close()
 
@@ -573,6 +623,7 @@ def review_if_due(settings: Settings, persona_id: str, profile: dict[str, str],
                         "WHERE id=? AND persona_id=? AND status='active'",
                         (state_value, now, candidate["id"], persona_id),
                     )
+                    _sync_linked_t3_recall_index(conn, settings, str(candidate["id"]))
                 _event(conn, None, persona_id, "daily.core_memory.residency_review.completed",
                        {"candidate_ids": [item["id"] for item in candidates],
                         "resident_ids": selected,

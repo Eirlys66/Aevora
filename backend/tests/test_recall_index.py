@@ -1,6 +1,6 @@
 """召回底座第一步：段落索引生命周期（docs/26 §四、§五）。
 
-覆盖：确定性拆段、指纹幂等、旧任务作废、同事务登记挂点（批次 T1 创建
+覆盖：确定性拆段、指纹幂等、旧任务作废、同事务登记挂点（原子记忆创建
 与修订）、领取租约、提交栅栏（换版/正文哈希不符/处理权丢失）、向量
 瞬时失败退避与配置缺失跳过。不调用真实模型，也不发真实网络请求。
 """
@@ -12,10 +12,16 @@ import sqlite3
 
 import pytest
 
+from app.services import daily_model_io
 from app.db import connect, tx
-from app.services import daily as daily_svc
-from app.services import daily_memories
+from app.services import daily_atomic_memories as atoms
+from cleanup_fixtures import without_legacy_tables
 from app.services import daily_recall_index as dri
+
+
+@pytest.fixture(autouse=True)
+def current_schema(client, settings):
+    without_legacy_tables(settings)
 
 
 # ─────────────────────────────────────────────────────────────
@@ -56,7 +62,7 @@ def _seed_one_turn(client, settings, monkeypatch):
     """
     for role in ("assistant_primary", "memory_processing"):
         _configure(client, role)
-    monkeypatch.setattr(daily_svc, "_request_model", _chat_model())
+    monkeypatch.setattr(daily_model_io, "_request_model", _chat_model())
     persona = _persona(client)
     conv = _conversation(client, persona["id"])
     response = client.post(
@@ -73,14 +79,22 @@ def _seed_one_turn(client, settings, monkeypatch):
     return persona["id"], user_id, asst_id
 
 
-def _create_batch_t1(settings, persona_id: str, user_id: str, asst_id: str, *,
-                     key: str = "t1-key-00000001", body: str | None = None):
-    body = body or ("# 搬家第一批\n\n签约文华苑，定金交了三成。\n\n物业说下月一号可以收房。")
-    return daily_memories.create_memory(
-        settings, persona_id, "搬家执行与待办", body,
-        [{"kind": "user", "id": user_id}, {"kind": "assistant", "id": asst_id}],
-        key, memory_kind="batch",
-    )
+def _create_atomic(settings, persona_id: str, user_id: str, asst_id: str, *,
+                   key: str = "atomic-index-case", body: str | None = None):
+    from cleanup_fixtures import seed_sourced_atomic
+    conn = connect(settings.db_path)
+    conversation = conn.execute('SELECT conversation_id FROM daily_source_messages WHERE id=?', (user_id,)).fetchone()[0]
+    conn.close()
+    atom = seed_sourced_atomic(settings, persona_id, conversation,
+        [{'kind':'user','id':user_id},{'kind':'assistant','id':asst_id}],
+        content=body or "# 搬家第一批\n\n签约文华苑，定金交了三成。\n\n搬家前先核对清单。\n\n物业说下月一号可以收房。")
+    conn = connect(settings.db_path)
+    try:
+        with tx(conn):
+            dri.enqueue_for_atomic_memory(conn, settings, atom['id'])
+    finally:
+        conn.close()
+    return atom
 
 
 def _jobs(settings, sql: str = "SELECT * FROM daily_recall_index_jobs ORDER BY created_at, id"):
@@ -120,7 +134,7 @@ def _run_claimed(settings, monkeypatch, *, vectors=None, fail_vectors=False):
 
 
 def test_split_passages_deterministic_and_offsets_roundtrip():
-    text = ("# 搬家第一批\n\n签约文华苑，定金交了三成。\n\n物业说下月一号可以收房。\n\n"
+    text = ("# 搬家第一批\n\n签约文华苑，定金交了三成。\n\n搬家前先核对清单。\n\n物业说下月一号可以收房。\n\n"
             "# 搬家第二批\n\n团子应激平稳，猫爬架到了顶层。\n\n"
             "宽带组网完成，卧室也有千兆了。")
     first = dri.split_passages(text)
@@ -151,44 +165,44 @@ def test_split_passages_splits_long_blocks_by_sentence():
 
 def test_enqueue_fingerprint_idempotent(client, settings, monkeypatch):
     persona_id, user_id, asst_id = _seed_one_turn(client, settings, monkeypatch)
-    memory = _create_batch_t1(settings, persona_id, user_id, asst_id)
+    memory = _create_atomic(settings, persona_id, user_id, asst_id)
     conn = connect(settings.db_path)
     try:
         with tx(conn):
-            job1 = dri.enqueue_for_memory(conn, settings, memory["id"])
-            job2 = dri.enqueue_for_memory(conn, settings, memory["id"])
+            job1 = dri.enqueue_for_atomic_memory(conn, settings, memory["id"])
+            job2 = dri.enqueue_for_atomic_memory(conn, settings, memory["id"])
         assert job1 == job2
     finally:
         conn.close()
     rows = _jobs(settings)
     assert len(rows) == 1
     assert rows[0]["status"] == "pending"
-    assert rows[0]["source_kind"] == "batch"
+    assert rows[0]["source_kind"] == "atomic_memory"
     assert rows[0]["generation"] == 1
 
 
 def test_enqueue_supersedes_stale_pending_jobs(client, settings, monkeypatch):
     persona_id, user_id, asst_id = _seed_one_turn(client, settings, monkeypatch)
-    memory = _create_batch_t1(settings, persona_id, user_id, asst_id)
+    memory = _create_atomic(settings, persona_id, user_id, asst_id)
     body_v2 = "# 搬家第一批\n\n签约文华苑，定金交了三成。内容有更新。\n\n物业说下月一号可以收房。"
-    revised = daily_memories.revise_memory(
-        settings, memory["id"], persona_id, "搬家执行与待办", body_v2,
-        [{"kind": "user", "id": user_id}], "t1-rev-000000001", memory["revision_id"],
-    )
+    revised = atoms.revise_atomic_memory(settings, persona_id, memory["id"], content=body_v2,
+        expected_revision_id=memory["revision_id"])
     rows = _jobs(settings)
     assert len(rows) == 2
     by_gen = {r["generation"]: r for r in rows}
     assert by_gen[1]["status"] == "superseded", "旧版本的 pending 任务必须被压掉"
     assert by_gen[2]["target_revision_id"] == revised["revision_id"]
-    assert by_gen[2]["body_sha256"] == revised["sha256"]
+    assert by_gen[2]["body_sha256"] == revised["content_sha256"]
 
 
-def test_event_memory_is_not_enqueued(client, settings, monkeypatch):
-    persona_id, user_id, asst_id = _seed_one_turn(client, settings, monkeypatch)
-    daily_memories.create_memory(
-        settings, persona_id, "event 类型不索引", "正文",
-        [{"kind": "user", "id": user_id}], "evt-key-00000001",
-    )
+def test_retired_batch_source_is_rejected_without_authority(client, settings):
+    conn = connect(settings.db_path)
+    try:
+        with tx(conn), pytest.raises(ValueError, match="索引来源"):
+            dri.enqueue(conn, settings, persona_id='retired', source_kind='batch',
+                        entity_id='memory_retired', revision_id='rev_retired', body_sha256='a'*64)
+    finally:
+        conn.close()
     assert _jobs(settings) == []
 
 
@@ -199,7 +213,7 @@ def test_event_memory_is_not_enqueued(client, settings, monkeypatch):
 
 def test_claim_lease_blocks_double_claim(client, settings, monkeypatch):
     persona_id, user_id, asst_id = _seed_one_turn(client, settings, monkeypatch)
-    _create_batch_t1(settings, persona_id, user_id, asst_id)
+    _create_atomic(settings, persona_id, user_id, asst_id)
     first = dri.claim_jobs(settings)
     assert len(first) == 1
     second = dri.claim_jobs(settings)
@@ -213,7 +227,7 @@ def test_claim_lease_blocks_double_claim(client, settings, monkeypatch):
 
 def test_run_job_builds_passages_without_embedding(client, settings, monkeypatch):
     persona_id, user_id, asst_id = _seed_one_turn(client, settings, monkeypatch)
-    _create_batch_t1(settings, persona_id, user_id, asst_id)
+    _create_atomic(settings, persona_id, user_id, asst_id)
     # settings 是会话级共享单例、client 夹具不清理 model_profiles.json：
     # 其他文件若配置过 embedding 档案会泄漏到这里，导致真发网络请求。
     # 本用例验证「档案缺失也照常建索引」，所以显式摘掉保证前提成立。
@@ -239,7 +253,7 @@ def test_run_job_builds_passages_without_embedding(client, settings, monkeypatch
 
 def test_run_job_superseded_when_revision_changed(client, settings, monkeypatch):
     persona_id, user_id, asst_id = _seed_one_turn(client, settings, monkeypatch)
-    memory = _create_batch_t1(settings, persona_id, user_id, asst_id)
+    memory = _create_atomic(settings, persona_id, user_id, asst_id)
     # 把旧任务手工置回 pending（模拟"任务还在队列里，版本先换了"）
     conn = connect(settings.db_path)
     try:
@@ -247,10 +261,8 @@ def test_run_job_superseded_when_revision_changed(client, settings, monkeypatch)
             conn.execute("UPDATE daily_recall_index_jobs SET status='pending' WHERE generation=1")
     finally:
         conn.close()
-    daily_memories.revise_memory(
-        settings, memory["id"], persona_id, "搬家执行与待办", "# 搬家第一批\n\n内容全换了。",
-        [{"kind": "user", "id": user_id}], "t1-rev-000000002", memory["revision_id"],
-    )
+    atoms.revise_atomic_memory(settings, persona_id, memory["id"], content="# 搬家第一批\n\n内容全换了。",
+        expected_revision_id=memory["revision_id"])
     # generation=1 的任务已被 enqueue 压成 superseded；再验证"running 状态下
     # 版本换掉"的栅栏：手工把它置 running 并执行。
     conn = connect(settings.db_path)
@@ -269,25 +281,23 @@ def test_run_job_superseded_when_revision_changed(client, settings, monkeypatch)
     assert gen1_after["status"] == "superseded"
 
 
-def test_run_job_body_hash_mismatch_superseded(client, settings, monkeypatch, tmp_path):
-    persona_id, user_id, asst_id = _seed_one_turn(client, settings, monkeypatch)
-    _create_batch_t1(settings, persona_id, user_id, asst_id)
-    # 篡改磁盘正文（不动库）：sha 校验必须拦下
-    passage_row = None
+def test_run_job_body_hash_mismatch_superseded(client, settings, monkeypatch):
+    from cleanup_fixtures import seed_atomic, seed_topic
+    from app.services import daily_digest_store
+    case = seed_atomic(client, settings)
+    topic = seed_topic(settings, case)
     conn = connect(settings.db_path)
     try:
-        row = conn.execute(
-            "SELECT r.relative_path FROM daily_memory_revisions r "
-            "JOIN daily_memories m ON m.current_revision_id=r.id").fetchone()
-        passage_row = str(row["relative_path"])
+        rev = dict(conn.execute('SELECT * FROM daily_topic_digest_revisions WHERE id=?', (topic['revision_id'],)).fetchone())
+        with tx(conn):
+            dri.enqueue_for_digest(conn, settings, persona_id=case['p'], topic_id=topic['id'],
+                                   digest_id=topic['digest_id'], revision_id=rev['id'], body_sha256=rev['sha256'])
     finally:
         conn.close()
-    root = settings.db_path.parent / "memories"
-    target = root / passage_row
-    target.write_text("# 被篡改的正文\n\n内容已经面目全非。", encoding="utf-8")
+    (settings.db_path.parent / "memories" / rev["relative_path"]).write_text("被篡改的摘要正文。", encoding="utf-8")
     summary, rows = _run_claimed(settings, monkeypatch)
-    assert summary["superseded"] == 1, rows
-    assert rows[0]["last_error"] == "body_hash_mismatch"
+    assert summary['superseded'] == 1, rows
+    assert rows[0]['last_error'] == 'body_hash_mismatch'
     assert _passages(settings) == []
 
 
@@ -295,7 +305,7 @@ def test_run_job_embedding_failure_then_recovery(client, settings, monkeypatch):
     import app.model_profiles as mp
 
     persona_id, user_id, asst_id = _seed_one_turn(client, settings, monkeypatch)
-    _create_batch_t1(settings, persona_id, user_id, asst_id)
+    _create_atomic(settings, persona_id, user_id, asst_id)
     # 提供可用的 embedding 档案（全程 mock，不发真实请求）
     fake_profile = {"base_url": "http://embed.invalid/v1", "model": "test-embed", "api_key": "k"}
     monkeypatch.setattr(mp, "get_chat_profile",
@@ -340,7 +350,7 @@ def test_run_job_embedding_failure_then_recovery(client, settings, monkeypatch):
 
 def test_run_job_lost_without_lease(client, settings, monkeypatch):
     persona_id, user_id, asst_id = _seed_one_turn(client, settings, monkeypatch)
-    _create_batch_t1(settings, persona_id, user_id, asst_id)
+    _create_atomic(settings, persona_id, user_id, asst_id)
     rows = _jobs(settings)
     job = {**rows[0], "_token": "wrong-token"}
     outcome = dri.run_job(settings, job)
@@ -404,7 +414,7 @@ def test_run_job_reuses_vectors_for_unchanged_passages(client, settings, monkeyp
     import app.model_profiles as mp
 
     persona_id, user_id, asst_id = _seed_one_turn(client, settings, monkeypatch)
-    memory = _create_batch_t1(settings, persona_id, user_id, asst_id)
+    memory = _create_atomic(settings, persona_id, user_id, asst_id)
     fake_profile = {"base_url": "http://embed.invalid/v1", "model": "test-embed", "api_key": "k"}
     monkeypatch.setattr(mp, "get_chat_profile",
                         lambda settings_, role: fake_profile if role == "embedding" else None)
@@ -420,11 +430,9 @@ def test_run_job_reuses_vectors_for_unchanged_passages(client, settings, monkeyp
     assert len(calls) == 1 and len(calls[0]) == 3, "首次索引全量嵌入"
 
     # 修订：只改最后一段，前两段一字不变
-    daily_memories.revise_memory(
-        settings, memory["id"], persona_id, "搬家执行与待办",
-        "# 搬家第一批\n\n签约文华苑，定金交了三成。\n\n物业说下月二号可以收房。",
-        [{"kind": "user", "id": user_id}], "t1-rev-reuse-0001", memory["revision_id"],
-    )
+    atoms.revise_atomic_memory(settings, persona_id, memory["id"],
+        content="# 搬家第一批\n\n签约文华苑，定金交了三成。\n\n搬家前先核对清单。\n\n物业说下月二号可以收房。",
+        expected_revision_id=memory["revision_id"])
     calls.clear()
     assert dri.run_index_round(settings)["succeeded"] == 1
     embedded = [text for batch in calls for text in batch]
@@ -451,10 +459,10 @@ def test_reuse_vectors_keyed_by_model(client, settings):
     try:
         with tx(conn):
             conn.execute(
-                "INSERT INTO daily_recall_passages (id,persona_id,source_kind,memory_id,"
+                "INSERT INTO daily_recall_passages (id,persona_id,source_kind,atomic_memory_id,"
                 "entity_id,revision_id,paragraph_no,char_start,char_end,parser_version,"
                 "generation,body_sha256,passage_sha256,content,state,created_at) VALUES "
-                "('pg_reuse_x','p1','batch','m1','m1','rev1',1,0,2,'p1',1,"
+                "('pg_reuse_x','p1','atomic_memory','m1','m1','rev1',1,0,2,'p1',1,"
                 "'" + "b" * 64 + "',?,'正文','active','2026-01-01T00:00:00+00:00')", (sha,))
             conn.execute(
                 "INSERT INTO daily_recall_passage_embeddings "

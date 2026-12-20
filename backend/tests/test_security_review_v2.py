@@ -22,10 +22,10 @@ from fastapi.testclient import TestClient
 
 from app.db import connect, tx
 from app.errors import Conflict, InvalidRequest
-from app.executor import ExecutionRequest, ExecutorUnavailable
-from app.services import daily_executor as executor, jobs, tool_packages
+from app.services import daily_executor as executor, tool_packages
 from app import mcp_stdio
-from worker import main as worker
+
+import exec_harness
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -46,7 +46,8 @@ def private_execution_root(tmp_path,monkeypatch):
 def files(settings, tmp_path, monkeypatch):
     monkeypatch.setenv('AEVORA_EXEC_ENABLED','1')
     monkeypatch.setattr(executor,'ENV_ROOT',tmp_path/'envs')
-    env = executor.ensure_environment('persona','session')
+    exec_harness.install(monkeypatch)
+    env = executor.ensure_persona_workspace('persona')
     return lambda name,args: executor.call(settings,'persona','session',name,args),env
 
 
@@ -74,23 +75,23 @@ def test_all_file_tools_reject_outside_links(files, tmp_path, name):
 @pytest.mark.parametrize('name',TOOLS)
 def test_explicit_production_directory_link_is_rejected_without_reading_it(files, name):
     call,env=files
-    (env/'protected').symlink_to('/opt/aevora/data',target_is_directory=True)
+    (env/'protected').symlink_to('/opt/Aevora/data',target_is_directory=True)
     path='protected' if name in {'grep','glob','list_dir'} else 'protected/not-a-real-secret.txt'
     with pytest.raises(InvalidRequest):call(name,_args(name,path))
 
 
 @pytest.mark.parametrize('name',['read_file','edit_file','write_file','grep','glob','list_dir','view_image'])
-def test_parent_swap_between_validation_and_io_cannot_escape(files,tmp_path,monkeypatch,name):
+def test_parent_replaced_by_outside_link_cannot_escape(files,tmp_path,name):
+    """父目录已经是指向外部的链接时，所有文件工具都必须拒绝。
+
+    这只是静态形态（链接在调用前就存在）。真正的竞态——解析完成后、打开之前
+    才把父目录换掉——在 test_executor_hardening.py 用可复现的时序验证。
+    """
     call,env=files
     (env/'parent').mkdir();(env/'parent'/'x.txt').write_text('SENTINEL')
     outside=tmp_path/'outside';outside.mkdir();(outside/'x.txt').write_text('SENTINEL outside')
-    real=executor._resolve
-    def swap(*args,**kwargs):
-        result=real(*args,**kwargs)
-        (env/'parent').rename(env/'original')
-        (env/'parent').symlink_to(outside,target_is_directory=True)
-        return result
-    monkeypatch.setattr(executor,'_resolve',swap)
+    (env/'parent').rename(env/'original')
+    (env/'parent').symlink_to(outside,target_is_directory=True)
     path='parent' if name in {'grep','glob','list_dir'} else 'parent/x.txt'
     with pytest.raises(InvalidRequest):call(name,_args(name,path))
     assert (outside/'x.txt').read_text()=='SENTINEL outside'
@@ -107,9 +108,9 @@ def test_internal_links_and_searches_keep_working_without_confirmations(files,tm
     assert (env/'notes/real.txt').read_text()=='SENTINEL third'
     (env/'unsafe.txt').symlink_to(tmp_path/'absent.txt')
     (env/'old-fixed.aevora-tmp').symlink_to(tmp_path/'unrelated.txt')
-    assert call('grep',{'pattern':'SENTINEL'})['hits'][0]['path']=='notes/real.txt'
+    assert call('grep',{'pattern':'SENTINEL'})['hits'][0]['path']==str(env/'notes/real.txt')
     assert call('glob',{'pattern':'*.txt'})['matches']==[]
-    assert call('glob',{'pattern':'**/*.txt'})['matches']==['notes/real.txt']
+    assert call('glob',{'pattern':'**/*.txt'})['matches']==[str(env/'notes/real.txt')]
     listing=call('list_dir',{})['entries']
     assert any(item['name']=='unsafe.txt' and item['type']=='link' for item in listing)
 
@@ -128,7 +129,7 @@ def test_directory_root_cannot_be_replaced_by_link(settings,files,tmp_path):
     outside=tmp_path/'outside';outside.mkdir(mode=0o700)
     env.rmdir();env.symlink_to(outside,target_is_directory=True)
     before=outside.stat().st_mode
-    with pytest.raises(InvalidRequest):executor.ensure_environment('persona','session')
+    with pytest.raises(InvalidRequest):executor.ensure_persona_workspace('persona')
     assert outside.stat().st_mode==before
 
 
@@ -163,8 +164,10 @@ def test_mount_failure_stops_before_the_payload(tmp_path):
     inner=script.split("/bin/bash -euc '",1)[1].split("' </dev/null",1)[0]
     tools=tmp_path/'bin';tools.mkdir()
     mount=tools/'mount';mount.write_text('#!/bin/sh\nexit 1\n');mount.chmod(0o755)
+    ro_conf=tmp_path/'ro.conf';ro_conf.write_text('')
     marker=tmp_path/'payload-ran'
-    result=subprocess.run(['/bin/bash','-euc',inner],env={**os.environ,'PATH':str(tools)+':/usr/bin:/bin','HOME':str(tmp_path),'AEVORA_EXEC_CWD':str(tmp_path),'AEVORA_EXEC_CMD':f'touch {marker}'},capture_output=True)
+    env={**os.environ,'PATH':str(tools)+':/usr/bin:/bin','HOME':str(tmp_path),'AEVORA_EXEC_CWD':str(tmp_path),'AEVORA_EXEC_CMD':f'touch {marker}','AEVORA_RO_CONF':str(ro_conf),'AEVORA_EXEC_ROOT':str(tmp_path),'AEVORA_ATTACH_MAP':'','AEVORA_DNS_SOURCE':'','AEVORA_DNS_TARGET':''}
+    result=subprocess.run(['/bin/bash','-euc',inner],env=env,capture_output=True)
     assert result.returncode!=0 and not marker.exists()
 
 
@@ -175,7 +178,7 @@ def test_broker_authentication_and_request_limits_are_fixed(tmp_path,monkeypatch
     tmp_path.chmod(0o750);(tmp_path/'persona').mkdir(mode=0o750);(tmp_path/'persona'/'session').mkdir(mode=0o770)
     request={'action':'shell','env':str(tmp_path/'persona'/'session'),'command':'echo normal','timeout':5}
     assert broker.validate(request)[2]==5
-    for changes in [{'env':'/opt/aevora/data'},{'env':str(tmp_path/'persona'/'..')},{'action':'systemctl'},{'timeout':0},{'timeout':True}]:
+    for changes in [{'env':'/opt/Aevora/data'},{'env':str(tmp_path/'persona'/'..')},{'action':'systemctl'},{'timeout':0},{'timeout':True}]:
         with pytest.raises(ValueError):broker.validate({**request,**changes})
     (tmp_path/'persona').chmod(0o770)
     with pytest.raises(ValueError,match='不可由载荷改名'):broker.validate(request)
@@ -279,79 +282,24 @@ def test_stdio_update_rollback_preserves_old_secret_reference(client,settings,mo
     assert mcp_stdio.manifest_of({'runtime_manifest':after},settings=settings)['env']['TOOL_KEY']=='old-synthetic-secret'
 
 
-@pytest.fixture
-def job(client,settings,low_risk_proposal):
-    client.post(f"/api/proposals/{low_risk_proposal['id']}/confirm")
-    return jobs.claim_next_job(settings,'review-worker')
+def test_file_tools_run_through_the_sandbox_not_legacy_safe_files(files,tmp_path,monkeypatch):
+    """文件工具整段跑在沙箱实现里，不再经过 app.safe_files 的旧解析路径。
 
-
-@pytest.mark.parametrize('executor_name',['null','sandbox','future-adapter'])
-@pytest.mark.parametrize('tamper',['goal','invalidated','auth_caps','proposal_task','root'])
-def test_every_executor_checks_authorization_consistency(client,settings,job,executor_name,tamper):
-    job['executor']=executor_name
-    conn=connect(settings.db_path)
-    try:
-        if tamper=='goal':conn.execute("UPDATE proposals SET goal='changed' WHERE id=?",(job['proposal_id'],))
-        elif tamper=='invalidated':conn.execute("UPDATE authorizations SET invalidated_at='now' WHERE id=?",(job['authorization_id'],))
-        elif tamper=='auth_caps':conn.execute("UPDATE authorizations SET capabilities='[]' WHERE id=?",(job['authorization_id'],))
-        elif tamper=='root':conn.execute("UPDATE authorizations SET project_root='/tmp/outside' WHERE id=?",(job['authorization_id'],))
-        else:
-            conn.execute('PRAGMA foreign_keys=OFF')
-            conn.execute("UPDATE proposals SET task_id='other-task' WHERE id=?",(job['proposal_id'],))
-    finally:conn.close()
-    with pytest.raises(Conflict):worker.build_request(replace(settings,sandbox_executor_enabled=True),job)
-
-
-def test_valid_null_executor_is_not_blocked_by_sandbox_only_rules(client,settings,job):
-    request=worker.build_request(settings,job)
-    assert not request.argv and request.lease_token==job['lease_token']
-    worker.Worker(settings,worker_id='review-worker').execute(job)
-    assert jobs.list_jobs(settings,job['task_id'])[0]['status']=='not_implemented'
-
-
-def test_sandbox_process_identity_survives_record_failure(client,settings,job,monkeypatch,tmp_path):
-    from app.executor import sandbox_executor as sb
-    conn=connect(settings.db_path)
-    conn.execute("UPDATE jobs SET executor='sandbox' WHERE id=?",(job['id'],));conn.close()
-    job['executor']='sandbox'
-    runner=tmp_path/'sandbox'/'run.py';runner.parent.mkdir();runner.write_text('# test only')
-    configured=replace(settings,root=tmp_path,sandbox_executor_enabled=True)
-    root=settings.projects_dir/'demo'
-    request=ExecutionRequest(job_id=job['id'],task_id=job['task_id'],project_id='test',worker_id='review-worker',lease_token=job['lease_token'],project_root=str(root),goal='g',scope='s',argv=['true'],capabilities=['run_project_command'],done_criteria='d')
-    class Fake:
-        pid=54321
-        def __init__(self,argv,**kwargs):
-            token=argv[argv.index('--token')+1]
-            self.stderr=io.StringIO('AEVORA_SBX_PID '+json.dumps({'token':token,'pid':54321,'start_ticks':123})+'\n')
-            self.stdout=io.StringIO('{}')
-        def poll(self):return None
-    monkeypatch.setattr(sb.subprocess,'Popen',Fake)
-    monkeypatch.setattr(sb.SandboxExecutor,'cancel',lambda *_:None)
-    real=sb.SandboxExecutor(configured)
-    monkeypatch.setattr(jobs,'record_process_started',lambda *a,**k:(_ for _ in ()).throw(RuntimeError('injected SQLite failure')))
-    monkeypatch.setattr(worker,'build_request',lambda *_:request)
-    monkeypatch.setattr(worker,'get_executor',lambda *_:real)
-    worker.Worker(configured,worker_id='review-worker').execute(job)
-    current=jobs.list_jobs(settings,job['task_id'])[0]
-    assert current['status']=='needs_verification'
-    point=json.loads(current['recovery_point'])
-    assert point['identity']['pid']==54321 and point['identity']['start_ticks']==123
-    assert 'manifest' in point and point['project_root']==str(root)
-    conn=connect(settings.db_path)
-    try:assert conn.execute("SELECT 1 FROM events WHERE type='job.recovery_report' AND task_id=?",(job['task_id'],)).fetchone()
-    finally:conn.close()
-
-
-def test_old_kernel_fallback_still_confines_paths(files,tmp_path,monkeypatch):
+    把旧模块的入口换成必炸的桩：工具仍要能正常读写，说明调用链真的换了。
+    父目录竞争、openat2 缺失这两条真实时序在 test_executor_hardening.py。
+    """
     from app import safe_files
     call,env=files
-    monkeypatch.setattr(safe_files.platform,'machine',lambda:'unsupported-test-platform')
+    def legacy_used(*args,**kwargs):
+        raise AssertionError('legacy safe_files path used')
+    for name in ('Directory','resolve_inside','open_inside','_openat2'):
+        if hasattr(safe_files,name):
+            monkeypatch.setattr(safe_files,name,legacy_used)
     call('write_file',{'path':'normal.txt','content':'normal'})
     assert 'normal' in call('read_file',{'path':'normal.txt'})['content']
     outside=tmp_path/'outside.txt';outside.write_text('keep')
     (env/'escape.txt').symlink_to(outside)
     with pytest.raises(InvalidRequest):call('read_file',{'path':'escape.txt'})
-    with pytest.raises(InvalidRequest):call('write_file',{'path':'escape.txt','content':'changed'})
     assert outside.read_text()=='keep'
 
 
@@ -362,9 +310,10 @@ def test_payload_is_not_started_when_localhost_firewall_does_not_apply(tmp_path)
     for name in ['mount','umount']:
         helper=tools/name;helper.write_text('#!/bin/sh\nexit 0\n');helper.chmod(0o755)
     marker=tmp_path/'payload-ran'
+    ro_conf=tmp_path/'ro.conf';ro_conf.write_text('')
     with socket.socket() as canary:
         canary.bind(('127.0.0.1',0));canary.listen(1)
-        env={**os.environ,'PATH':str(tools)+':/usr/bin:/bin','HOME':str(tmp_path),'AEVORA_EXEC_CWD':str(tmp_path),'AEVORA_EXEC_CMD':f'touch {marker}','AEVORA_EXEC_PROBE_PORT':str(canary.getsockname()[1])}
+        env={**os.environ,'PATH':str(tools)+':/usr/bin:/bin','HOME':str(tmp_path),'AEVORA_EXEC_CWD':str(tmp_path),'AEVORA_EXEC_CMD':f'touch {marker}','AEVORA_EXEC_PROBE_PORT':str(canary.getsockname()[1]),'AEVORA_RO_CONF':str(ro_conf),'AEVORA_EXEC_ROOT':str(tmp_path),'AEVORA_ATTACH_MAP':'','AEVORA_DNS_SOURCE':'','AEVORA_DNS_TARGET':''}
         result=subprocess.run(['/bin/bash','-euc',inner],env=env,capture_output=True)
     assert result.returncode==78 and not marker.exists()
 
@@ -393,3 +342,4 @@ def test_file_tools_keep_session_group_access_under_api_private_umask(files):
     finally:os.umask(previous)
     assert (env/'nested').stat().st_mode&0o7777==0o2770
     assert (env/'nested'/'normal.txt').stat().st_mode&0o777==0o660
+

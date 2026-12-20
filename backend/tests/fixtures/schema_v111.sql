@@ -1,0 +1,1701 @@
+-- Aevora 数据库结构（SQLite，WAL 模式）—— 清理后的干净基线。
+-- 2026-11-01：旧记忆生产链路（两阶段事件整理、Track、暂存/补读、日结、
+-- 整理批次、日级自动化、日记信、欲望账本、T1 域挂靠）已整体移除；
+-- 本文件不再包含任何增量迁移区段，新库直接按本基线建表。
+-- 旧版本数据库（schema v1–v22，含事件型 T1 数据）不受支持：程序会明确
+-- 拒绝打开并说明原因，不会静默改写；旧实现见 Git 标签 old-memory-pipeline-final。
+-- 设计原则：
+--   1. 数据库是任务状态的唯一权威来源，进程内状态不承担队列或恢复职责；
+--   2. 授权不是聊天文本推导出来的，必须是以提案版本为锚的结构化记录；
+--   3. 事件表只追加、只追加单调序号，供客户端按游标补读；
+--   4. 状态流转由服务层在事务内完成，事件与状态写在同一事务里。
+
+PRAGMA foreign_keys = ON;
+
+-- ─────────────────────────────── 元信息 ───────────────────────────────
+CREATE TABLE IF NOT EXISTS meta (
+    key        TEXT PRIMARY KEY,
+    value      TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+-- ─────────────────────────────── 项目 ───────────────────────────────
+-- work_root 必须是 AEVORA_PROJECTS_DIR 下的真实目录；创建时由服务层校验。
+CREATE TABLE IF NOT EXISTS projects (
+    id              TEXT PRIMARY KEY,
+    name            TEXT NOT NULL,
+    goal            TEXT NOT NULL DEFAULT '',
+    work_root       TEXT NOT NULL,
+    current_summary TEXT NOT NULL DEFAULT '',
+    status          TEXT NOT NULL DEFAULT 'active'
+                    CHECK (status IN ('active', 'archived')),
+    created_at      TEXT NOT NULL,
+    updated_at      TEXT NOT NULL,
+    UNIQUE (name),
+    UNIQUE (work_root)
+);
+
+-- ─────────────────────────────── 任务 ───────────────────────────────
+-- phase 是任务的业务阶段；只有 authorized 及之后的阶段才允许存在作业。
+CREATE TABLE IF NOT EXISTS tasks (
+    id                  TEXT PRIMARY KEY,
+    project_id          TEXT NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
+    title               TEXT NOT NULL,
+    goal                TEXT NOT NULL DEFAULT '',
+    done_criteria       TEXT NOT NULL DEFAULT '',
+    phase               TEXT NOT NULL DEFAULT 'discussion'
+                        CHECK (phase IN (
+                            'discussion',        -- 讨论/调查，服务端不提供写类工具
+                            'proposal',          -- 已有待确认提案
+                            'authorized',        -- 已授权，作业已创建
+                            'executing',         -- 作业执行中
+                            'awaiting_review',   -- 执行完成，待验收
+                            'accepted',          -- 已验收
+                            'failed',            -- 执行失败
+                            'needs_verification',-- 副作用不确定，待核实
+                            'cancelled'
+                        )),
+    current_proposal_id TEXT,
+    created_at          TEXT NOT NULL,
+    updated_at          TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks (project_id, created_at);
+
+-- ─────────────────────────────── 消息 ───────────────────────────────
+-- daily_ack_event: 若该条消息发送前触发了"每日首次确认"，记录对应的授权行，
+-- 便于审计"这条消息是在哪次勾选确认下发出的"。
+CREATE TABLE IF NOT EXISTS messages (
+    id              TEXT PRIMARY KEY,
+    task_id         TEXT NOT NULL REFERENCES tasks (id) ON DELETE CASCADE,
+    role            TEXT NOT NULL CHECK (role IN ('user', 'assistant', 'system')),
+    author          TEXT NOT NULL,
+    content         TEXT NOT NULL,
+    attachments     TEXT NOT NULL DEFAULT '[]',
+    daily_ack_auth  TEXT,
+    created_at      TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_messages_task ON messages (task_id, created_at);
+
+-- ─────────────────────────────── 提案 ───────────────────────────────
+-- 一个任务内版本号自增。project_root 与 capabilities 是授权绑定的两个关键维度：
+-- 目录或能力清单任何变化都必须产生新版本，旧授权随之失效。
+CREATE TABLE IF NOT EXISTS proposals (
+    id            TEXT PRIMARY KEY,
+    task_id       TEXT NOT NULL REFERENCES tasks (id) ON DELETE CASCADE,
+    version       INTEGER NOT NULL,
+    goal          TEXT NOT NULL,
+    scope         TEXT NOT NULL DEFAULT '',
+    command_argv  TEXT NOT NULL DEFAULT '[]',     -- JSON 数组；仅单条 argv，不经 shell
+    capabilities  TEXT NOT NULL DEFAULT '[]',   -- JSON 数组：明确列出的低风险能力
+    done_criteria TEXT NOT NULL DEFAULT '',
+    risk_notes    TEXT NOT NULL DEFAULT '',
+    project_root  TEXT NOT NULL,
+    digest        TEXT NOT NULL,                -- 上述内容的规范化摘要哈希
+    status        TEXT NOT NULL DEFAULT 'pending'
+                  CHECK (status IN ('pending', 'confirmed', 'superseded')),
+    created_at    TEXT NOT NULL,
+    UNIQUE (task_id, version)
+);
+
+CREATE INDEX IF NOT EXISTS idx_proposals_task ON proposals (task_id, version DESC);
+
+-- ─────────────────────────────── 授权 ───────────────────────────────
+-- kind:
+--   proposal_confirm  —— 用户点「按此方案执行」，一次性授权
+--   default_consent   —— 用户勾选「同范围后续操作默认同意」，范围受 proposal_id 约束
+-- 失效方式：invalidated_reason 非空即视为失效（提案换版、目录变更、能力变更、手动撤销）。
+--
+-- 注（2026-10-21 修订）：原 `last_daily_prompt_on` 列已删除。
+-- 每日确认是**全局**语义（整个 Aevora 每个自然日一次），不该挂在任务级授权行上，
+-- 现由 daily_acks 表按日期记录，见下。
+CREATE TABLE IF NOT EXISTS authorizations (
+    id                   TEXT PRIMARY KEY,
+    task_id              TEXT NOT NULL REFERENCES tasks (id) ON DELETE CASCADE,
+    proposal_id          TEXT NOT NULL REFERENCES proposals (id) ON DELETE CASCADE,
+    proposal_version     INTEGER NOT NULL,
+    proposal_digest      TEXT NOT NULL,
+    kind                 TEXT NOT NULL CHECK (kind IN ('proposal_confirm', 'default_consent')),
+    project_root         TEXT NOT NULL,
+    capabilities         TEXT NOT NULL DEFAULT '[]',  -- JSON：实际授予的能力清单
+    source               TEXT NOT NULL,               -- ui_button / ui_checkbox / api
+    confirmed_by         TEXT NOT NULL,
+    confirmed_at         TEXT NOT NULL,
+    invalidated_at       TEXT,
+    invalidated_reason   TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_auth_task ON authorizations (task_id, kind, invalidated_at);
+
+-- ─────────────────────── 每日确认（全局 · 按自然日） ───────────────────────
+-- 为什么独立成表而不是 authorization 上的一个字段：
+--   授权是**任务级**对象，而「今天是否已确认」是**系统级**状态。
+--   两者混在一起会导致同一自然日里每个任务各弹一次确认框，与「每天最多打扰一次」冲突。
+-- day 作主键：天然全局唯一，同样的日期插第二次必然是 no-op（INSERT OR IGNORE），
+-- 并发请求不会把同一天记成两次，也不会各弹一次。
+CREATE TABLE IF NOT EXISTS daily_acks (
+    day              TEXT PRIMARY KEY,           -- 所有者时区下的自然日 YYYY-MM-DD
+    authorization_id TEXT,                       -- 触发当次确认的默认同意（审计用，可空）
+    task_id          TEXT,                       -- 当时所在任务（审计用）
+    project_id       TEXT,                       -- 当时所在项目（审计用）
+    source           TEXT NOT NULL DEFAULT 'ui_dialog',
+    confirmed_by     TEXT NOT NULL,
+    confirmed_at     TEXT NOT NULL
+);
+
+
+-- ─────────────────────────────── 作业 ───────────────────────────────
+-- 幂等键唯一，防止同一提案被重复排入执行。
+-- 租约字段（lease_owner / lease_until / heartbeat_at）是 Worker 崩溃后恢复的依据。
+CREATE TABLE IF NOT EXISTS jobs (
+    id                TEXT PRIMARY KEY,
+    task_id           TEXT NOT NULL REFERENCES tasks (id) ON DELETE CASCADE,
+    authorization_id  TEXT NOT NULL REFERENCES authorizations (id) ON DELETE RESTRICT,
+    proposal_id       TEXT NOT NULL REFERENCES proposals (id) ON DELETE RESTRICT,
+    executor          TEXT NOT NULL DEFAULT 'null',
+    status            TEXT NOT NULL DEFAULT 'queued'
+                      CHECK (status IN (
+                          'queued',
+                          'leased',
+                          'running',
+                          'succeeded',
+                          'failed',
+                          'cancelled',
+                          'needs_verification',
+                          'not_implemented'
+                      )),
+    idempotency_key   TEXT NOT NULL UNIQUE,
+    attempt           INTEGER NOT NULL DEFAULT 0,
+    max_attempts      INTEGER NOT NULL DEFAULT 3,
+    lease_owner       TEXT,
+    lease_until       TEXT,
+    heartbeat_at      TEXT,
+    recovery_point    TEXT NOT NULL DEFAULT '{}',  -- JSON：恢复点
+    cancel_requested  INTEGER NOT NULL DEFAULT 0,
+    result_summary    TEXT NOT NULL DEFAULT '',
+    created_at        TEXT NOT NULL,
+    updated_at        TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs (status, created_at);
+CREATE INDEX IF NOT EXISTS idx_jobs_task ON jobs (task_id, created_at DESC);
+
+-- ────────────────────────── 核实记录（v5）──────────────────────────
+-- needs_verification 的出口。P0-5 关死了「改写终态」，所以「待核实」必须有一条
+-- 独立通道才能结案，否则作业会永远卡在那里——那是另一种形式的骗人。
+--
+-- 三条刻意的设计，别顺手改掉：
+--
+-- 1. **没有 UNIQUE(job_id)**。上一版有，理由是"允许反复核实 = 允许按到通过为止"。
+--    在能识别身份的前提下这个理由成立；在首版（无鉴权、只绑回环）它只带来一个后果：
+--    一次误调或一次抢跑就把作业永久钉死，人再也纠正不回来。
+--    所以改成"留痕而非禁止"：每次改判追加一条不可变记录 + 一条事件，
+--    界面固定显示「已改判 N 次」——可见性解决问题，不靠不可逆。
+-- 2. **记录不可改、不可删**：没有 UPDATE/DELETE 的代码路径。
+--    jobs.status 永远等于最新一条记录（按 created_at, rowid 取最后一条）。
+-- 3. **note 去空白后 ≥ 4 字符**：空备注的核实记录等于没有记录。
+--    数据库 CHECK 是最后一道闸；服务层与模型层各有一道，三道都有意为之。
+CREATE TABLE IF NOT EXISTS job_verifications (
+    id          TEXT PRIMARY KEY,
+    job_id      TEXT NOT NULL REFERENCES jobs (id) ON DELETE CASCADE,
+    from_status TEXT NOT NULL,               -- needs_verification，或改判前的由核实产生的终态
+    to_status   TEXT NOT NULL CHECK (to_status IN ('succeeded', 'failed', 'cancelled')),
+    verdict     TEXT NOT NULL CHECK (verdict IN ('ok', 'not_ok', 'void')),
+    verifier    TEXT NOT NULL,               -- 首版恒 local-unverified：不写 owner，因为证明不了
+    note        TEXT NOT NULL,
+    evidence    TEXT NOT NULL DEFAULT '[]',  -- JSON 数组：产物 id / rel_path / 输出摘要
+    created_at  TEXT NOT NULL,
+    CHECK (length(trim(note)) >= 4)
+);
+
+CREATE INDEX IF NOT EXISTS ix_job_verifications_job
+    ON job_verifications (job_id, created_at);
+
+-- ─────────────────────────────── 产物 ───────────────────────────────
+-- v3（2026-10-22）：工作区文件与产物登记。
+--
+-- 存储策略：文件本体放在 AEVORA_ARTIFACTS_DIR 下，路径**全部由服务端生成**，
+-- 客户端只能提供文件名（还要过 security.sanitize_filename 的白名单）。
+-- 目录形状：<artifacts>/<项目名>/<任务 id 或 _unassigned>/<YYYY>/<MM>/<DD>/<产物 id>__<文件名>
+--
+-- rel_path  = 相对**该项目产物根**（<artifacts>/<项目名>/）的 POSIX 路径，
+--             也就是"项目内相对路径"，给界面展示与审计用。
+-- storage_path = 服务端绝对路径。只用于自己拼盘，**任何接口都不返回**；
+--             下载时会再对它做一次 realpath 校验（防库被改后越界读文件）。
+--
+-- task_id / job_id 可空：允许不属于任何任务的项目级文件；首版执行器未接入，
+-- job_id 实际恒为空，字段是为将来"执行器产出物自动登记"预留。
+CREATE TABLE IF NOT EXISTS artifacts (
+    id           TEXT PRIMARY KEY,
+    project_id   TEXT NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
+    task_id      TEXT REFERENCES tasks (id) ON DELETE SET NULL,
+    job_id       TEXT REFERENCES jobs (id) ON DELETE SET NULL,
+    filename     TEXT NOT NULL,                     -- 展示用的原始文件名（已清洗）
+    rel_path     TEXT NOT NULL,                     -- 项目内相对路径（posix）
+    content_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+    kind         TEXT NOT NULL DEFAULT 'upload'
+                 CHECK (kind IN ('upload', 'job_output')),
+    size_bytes   INTEGER NOT NULL CHECK (size_bytes >= 0),
+    sha256       TEXT NOT NULL,
+    storage_path TEXT NOT NULL,                     -- 服务端绝对路径，不外发
+    created_at   TEXT NOT NULL,
+    UNIQUE (storage_path)
+);
+
+CREATE INDEX IF NOT EXISTS idx_artifacts_project ON artifacts (project_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_artifacts_task ON artifacts (task_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_artifacts_job ON artifacts (job_id);
+
+-- ─────────────────────────────── 事件 ───────────────────────────────
+-- seq 用 AUTOINCREMENT：单调递增且不复用（即使行被删除，序号也不回头），
+-- 这是客户端游标补读的前提。事件表不设外键——审计记录不随业务对象删除而消失。
+CREATE TABLE IF NOT EXISTS events (
+    seq        INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id TEXT,
+    task_id    TEXT,
+    type       TEXT NOT NULL,
+    payload    TEXT NOT NULL DEFAULT '{}',
+    actor      TEXT NOT NULL DEFAULT 'system',
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_events_task ON events (task_id, seq);
+CREATE INDEX IF NOT EXISTS idx_events_project ON events (project_id, seq);
+
+-- ───────────────────────────── 日常区 ─────────────────────────────
+-- 人格内容与聊天模型角色只存通用 ID；人格记录不依赖工作区任务。
+CREATE TABLE IF NOT EXISTS daily_personas (
+    id             TEXT PRIMARY KEY,
+    label          TEXT NOT NULL,
+    ai_persona     TEXT NOT NULL DEFAULT '',
+    user_persona   TEXT NOT NULL DEFAULT '',
+    ai_persona_sections TEXT NOT NULL DEFAULT '{}',
+    user_persona_sections TEXT NOT NULL DEFAULT '{}',
+    ai_persona_resident TEXT NOT NULL DEFAULT '{}',
+    user_persona_resident TEXT NOT NULL DEFAULT '{}',
+    system_prompt  TEXT NOT NULL DEFAULT '',
+    prompt_enabled INTEGER NOT NULL DEFAULT 1 CHECK (prompt_enabled IN (0, 1)),
+    status         TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'archived')),
+    created_at     TEXT NOT NULL,
+    updated_at     TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS daily_conversations (
+    id          TEXT PRIMARY KEY,
+    persona_id  TEXT NOT NULL REFERENCES daily_personas (id) ON DELETE RESTRICT,
+    title       TEXT NOT NULL DEFAULT '',
+    -- 蒸馏后保留消息数（按会话保存）；NULL = 用默认值。这不是聊天窗口上限。
+    retain_count INTEGER CHECK (retain_count IS NULL OR (retain_count >= 10 AND retain_count <= 100)),
+    -- 会话级蒸馏互斥锁：running 且未过期时，同会话写入必须等待或明确重试。
+    -- distill_owner 是租约持有者身份：提交/推进/放锁都必须核验持有权，
+    -- 旧执行者租约过期被接管后不能再保存结果或释放新锁。
+    distill_status TEXT CHECK (distill_status IS NULL OR distill_status = 'running'),
+    distill_expires_at TEXT,
+    distill_batch_id TEXT,
+    distill_owner TEXT,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    archived_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_daily_conversations_persona
+    ON daily_conversations (persona_id, archived_at, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS daily_turns (
+    id                  TEXT PRIMARY KEY,
+    conversation_id     TEXT NOT NULL REFERENCES daily_conversations (id) ON DELETE RESTRICT,
+    idempotency_key     TEXT NOT NULL,
+    request_digest      TEXT NOT NULL,
+    status              TEXT NOT NULL CHECK (status IN ('pending', 'failed', 'completed')),
+    attempt_count       INTEGER NOT NULL DEFAULT 1 CHECK (attempt_count > 0),
+    -- 会话内递增序号：蒸馏范围按 turn 切分、批次进度定序都靠它。
+    seq                 INTEGER,
+    user_message_id     TEXT NOT NULL REFERENCES daily_source_messages (id) ON DELETE RESTRICT DEFERRABLE INITIALLY DEFERRED,
+    assistant_message_id TEXT REFERENCES daily_messages (id) ON DELETE RESTRICT,
+    error_code          TEXT,
+    created_at          TEXT NOT NULL,
+    updated_at          TEXT NOT NULL,
+    UNIQUE (conversation_id, idempotency_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_daily_turns_conversation
+    ON daily_turns (conversation_id, created_at);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_daily_turns_one_pending
+    ON daily_turns (conversation_id) WHERE status = 'pending';
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_daily_turns_conversation_seq
+    ON daily_turns (conversation_id, seq) WHERE seq IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS daily_source_messages (
+    id              TEXT PRIMARY KEY,
+    conversation_id TEXT NOT NULL REFERENCES daily_conversations (id) ON DELETE RESTRICT,
+    turn_id         TEXT NOT NULL REFERENCES daily_turns (id) ON DELETE RESTRICT,
+    content         TEXT NOT NULL,
+    attachments     TEXT NOT NULL DEFAULT '[]',
+    origin          TEXT NOT NULL DEFAULT 'chat_input',
+    created_at      TEXT NOT NULL,
+    UNIQUE (turn_id)
+);
+
+-- 助手输出与原始用户来源分表保存；正式记忆可追溯到 source message ID。
+CREATE TABLE IF NOT EXISTS daily_messages (
+    id              TEXT PRIMARY KEY,
+    conversation_id TEXT NOT NULL REFERENCES daily_conversations (id) ON DELETE RESTRICT,
+    turn_id         TEXT NOT NULL REFERENCES daily_turns (id) ON DELETE RESTRICT,
+    role            TEXT NOT NULL DEFAULT 'assistant' CHECK (role = 'assistant'),
+    content         TEXT NOT NULL,
+    source_kind     TEXT NOT NULL DEFAULT 'model_output' CHECK (source_kind = 'model_output'),
+    model_role      TEXT,
+    model_name      TEXT,
+    created_at      TEXT NOT NULL,
+    UNIQUE (turn_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_daily_source_messages_conversation
+    ON daily_source_messages (conversation_id, created_at, id);
+CREATE INDEX IF NOT EXISTS idx_daily_messages_conversation
+    ON daily_messages (conversation_id, created_at, id);
+
+CREATE TABLE IF NOT EXISTS daily_events (
+    seq             INTEGER PRIMARY KEY AUTOINCREMENT,
+    conversation_id TEXT NOT NULL REFERENCES daily_conversations (id) ON DELETE RESTRICT,
+    turn_id         TEXT REFERENCES daily_turns (id) ON DELETE RESTRICT,
+    type            TEXT NOT NULL,
+    payload         TEXT NOT NULL DEFAULT '{}',
+    created_at      TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_daily_events_conversation
+    ON daily_events (conversation_id, seq);
+
+CREATE TABLE IF NOT EXISTS daily_memories (
+    id                  TEXT PRIMARY KEY,
+    persona_id          TEXT NOT NULL REFERENCES daily_personas (id) ON DELETE RESTRICT,
+    title               TEXT NOT NULL,
+    -- event = 通用 T1；batch = 会话批次蒸馏产物（最新一份固定注入上下文）。
+    memory_kind         TEXT NOT NULL DEFAULT 'event' CHECK (memory_kind IN ('event', 'batch')),
+    status              TEXT NOT NULL DEFAULT 'writing'
+                        CHECK (status IN ('writing', 'active', 'archived', 'delete_pending', 'deleted', 'inconsistent')),
+    current_revision_id TEXT,
+    created_at          TEXT NOT NULL,
+    updated_at          TEXT NOT NULL,
+    delete_requested_at TEXT,
+    deleted_at          TEXT,
+    UNIQUE (id, persona_id),
+    FOREIGN KEY (id, current_revision_id)
+        REFERENCES daily_memory_revisions (memory_id, id)
+        ON DELETE RESTRICT DEFERRABLE INITIALLY DEFERRED
+);
+
+CREATE TABLE IF NOT EXISTS daily_memory_revisions (
+    id              TEXT PRIMARY KEY,
+    memory_id       TEXT NOT NULL,
+    persona_id      TEXT NOT NULL,
+    revision_no     INTEGER NOT NULL CHECK (revision_no > 0),
+    title           TEXT NOT NULL,
+    writer_role     TEXT NOT NULL DEFAULT 'memory_processing'
+                    CHECK (writer_role = 'memory_processing'),
+    relative_path   TEXT NOT NULL UNIQUE,
+    sha256          TEXT NOT NULL CHECK (length(sha256) = 64),
+    body_chars      INTEGER NOT NULL CHECK (body_chars >= 0),
+    source_digest   TEXT NOT NULL,
+    request_digest  TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    state           TEXT NOT NULL DEFAULT 'pending'
+                    CHECK (state IN ('pending', 'current', 'superseded', 'inconsistent')),
+    created_at      TEXT NOT NULL,
+    UNIQUE (memory_id, revision_no),
+    UNIQUE (memory_id, id),
+    UNIQUE (persona_id, idempotency_key),
+    FOREIGN KEY (memory_id, persona_id)
+        REFERENCES daily_memories (id, persona_id) ON DELETE RESTRICT
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_daily_memory_one_pending_revision
+    ON daily_memory_revisions (memory_id) WHERE state = 'pending';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_daily_memory_one_current_revision
+    ON daily_memory_revisions (memory_id) WHERE state = 'current';
+CREATE TRIGGER IF NOT EXISTS trg_daily_memory_revision_metadata_immutable
+BEFORE UPDATE OF id,memory_id,persona_id,revision_no,title,writer_role,relative_path,sha256,
+                 body_chars,source_digest,request_digest,idempotency_key,created_at
+ON daily_memory_revisions
+BEGIN
+    SELECT RAISE(ABORT, 'daily memory revision metadata is immutable');
+END;
+CREATE TRIGGER IF NOT EXISTS trg_daily_memory_revision_delete_guard
+BEFORE DELETE ON daily_memory_revisions
+BEGIN
+    SELECT RAISE(ABORT, 'daily memory revisions cannot be deleted');
+END;
+CREATE INDEX IF NOT EXISTS idx_daily_memories_persona_status_updated
+    ON daily_memories (persona_id, status, updated_at DESC, id);
+
+-- 会话批次蒸馏（T0 → 一份批次 T1）。范围与配置在批次行上冻结；
+-- digest 是幂等锚：同一范围（消息 id + 字符数）只会成功产出一份 T1。
+CREATE TABLE IF NOT EXISTS daily_distillations (
+    id              TEXT PRIMARY KEY,
+    conversation_id TEXT NOT NULL REFERENCES daily_conversations (id) ON DELETE RESTRICT,
+    persona_id      TEXT NOT NULL REFERENCES daily_personas (id) ON DELETE RESTRICT,
+    -- running=进行中（持锁）；staged=模型产物已暂存、等待恢复保存（可恢复状态，
+    -- 重试直接用暂存结果，不再调用模型）；failed / succeeded 为终态。
+    status          TEXT NOT NULL CHECK (status IN ('running', 'staged', 'succeeded', 'failed')),
+    retain_count    INTEGER NOT NULL CHECK (retain_count >= 10 AND retain_count <= 100),
+    first_turn_seq  INTEGER NOT NULL,
+    last_turn_seq   INTEGER NOT NULL,
+    message_count   INTEGER NOT NULL CHECK (message_count > 0),
+    char_count      INTEGER NOT NULL CHECK (char_count > 0),
+    digest          TEXT NOT NULL,
+    -- 冻结的来源范围：{"messages":[{"kind","message_id","turn_id","turn_seq",
+    -- "chars","content_sha256"},...]}；恢复时按内容哈希校验，字数相同不算数。
+    scope_json      TEXT NOT NULL,
+    -- 模型产物的暂存区：先落库再保存 T1，重试不重复调用模型。
+    result_title    TEXT,
+    result_body     TEXT,
+    -- 本批执行者的租约身份；失败标记与提交都必须核验，防止旧执行者改写新任务。
+    owner_token     TEXT,
+    attempt_count   INTEGER NOT NULL DEFAULT 1 CHECK (attempt_count > 0),
+    error_code      TEXT,
+    t1_memory_id    TEXT REFERENCES daily_memories (id) ON DELETE SET NULL,
+    created_at      TEXT NOT NULL,
+    updated_at      TEXT NOT NULL,
+    finished_at     TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_daily_distillations_conversation
+    ON daily_distillations (conversation_id, created_at DESC);
+-- 同一会话同一范围：至多一个进行中批次、至多一份成功 T1。
+CREATE UNIQUE INDEX IF NOT EXISTS idx_daily_distillations_active_digest
+    ON daily_distillations (conversation_id, digest) WHERE status IN ('running', 'succeeded');
+
+CREATE TABLE IF NOT EXISTS daily_memory_sources (
+    id                          INTEGER PRIMARY KEY AUTOINCREMENT,
+    memory_id                   TEXT NOT NULL,
+    revision_id                 TEXT NOT NULL,
+    persona_id                  TEXT NOT NULL,
+    ordinal                     INTEGER NOT NULL CHECK (ordinal >= 0),
+    source_user_message_id      TEXT REFERENCES daily_source_messages (id) ON DELETE RESTRICT,
+    source_assistant_message_id TEXT REFERENCES daily_messages (id) ON DELETE RESTRICT,
+    created_at                  TEXT NOT NULL,
+    CHECK ((source_user_message_id IS NOT NULL) + (source_assistant_message_id IS NOT NULL) = 1),
+    UNIQUE (revision_id, ordinal),
+    FOREIGN KEY (memory_id, revision_id)
+        REFERENCES daily_memory_revisions (memory_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (memory_id, persona_id)
+        REFERENCES daily_memories (id, persona_id) ON DELETE RESTRICT
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_daily_memory_source_user_unique
+    ON daily_memory_sources (revision_id, source_user_message_id)
+    WHERE source_user_message_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_daily_memory_source_assistant_unique
+    ON daily_memory_sources (revision_id, source_assistant_message_id)
+    WHERE source_assistant_message_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_daily_memory_sources_user
+    ON daily_memory_sources (source_user_message_id) WHERE source_user_message_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_daily_memory_sources_assistant
+    ON daily_memory_sources (source_assistant_message_id) WHERE source_assistant_message_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS daily_emotion_cards (
+    id                  TEXT PRIMARY KEY,
+    persona_id          TEXT NOT NULL REFERENCES daily_personas (id) ON DELETE RESTRICT,
+    title               TEXT NOT NULL,
+    -- 一级类型：expression（自由表达）不参与认知整理提醒；reflection（反思）
+    -- 是后续认知形成的候选材料。反思不等于正式认知。
+    card_type           TEXT NOT NULL DEFAULT 'expression'
+                        CHECK (card_type IN ('expression', 'reflection')),
+    status              TEXT NOT NULL DEFAULT 'writing'
+                        CHECK (status IN ('writing', 'active', 'archived', 'delete_pending', 'deleted', 'inconsistent')),
+    current_revision_id TEXT,
+    created_at          TEXT NOT NULL,
+    updated_at          TEXT NOT NULL,
+    delete_requested_at TEXT,
+    deleted_at          TEXT,
+    UNIQUE (id, persona_id),
+    FOREIGN KEY (id, current_revision_id)
+        REFERENCES daily_emotion_card_revisions (card_id, id)
+        ON DELETE RESTRICT DEFERRABLE INITIALLY DEFERRED
+);
+
+CREATE TABLE IF NOT EXISTS daily_emotion_card_revisions (
+    id              TEXT PRIMARY KEY,
+    card_id         TEXT NOT NULL,
+    persona_id      TEXT NOT NULL,
+    revision_no     INTEGER NOT NULL CHECK (revision_no > 0),
+    title           TEXT NOT NULL,
+    writer_role     TEXT NOT NULL DEFAULT 'assistant_primary'
+                    CHECK (writer_role = 'assistant_primary'),
+    relative_path   TEXT NOT NULL UNIQUE,
+    sha256          TEXT NOT NULL CHECK (length(sha256) = 64),
+    body_chars      INTEGER NOT NULL CHECK (body_chars >= 0),
+    source_digest   TEXT NOT NULL,
+    request_digest  TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    state           TEXT NOT NULL DEFAULT 'pending'
+                    CHECK (state IN ('pending', 'current', 'superseded', 'inconsistent')),
+    created_at      TEXT NOT NULL,
+    UNIQUE (card_id, revision_no),
+    UNIQUE (card_id, id),
+    UNIQUE (persona_id, idempotency_key),
+    FOREIGN KEY (card_id, persona_id)
+        REFERENCES daily_emotion_cards (id, persona_id) ON DELETE RESTRICT
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_daily_emotion_card_one_pending_revision
+    ON daily_emotion_card_revisions (card_id) WHERE state = 'pending';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_daily_emotion_card_one_current_revision
+    ON daily_emotion_card_revisions (card_id) WHERE state = 'current';
+CREATE TRIGGER IF NOT EXISTS trg_daily_emotion_revision_metadata_immutable
+BEFORE UPDATE OF id,card_id,persona_id,revision_no,title,writer_role,relative_path,sha256,
+                 body_chars,source_digest,request_digest,idempotency_key,created_at
+ON daily_emotion_card_revisions
+BEGIN
+    SELECT RAISE(ABORT, 'daily emotion revision metadata is immutable');
+END;
+CREATE TRIGGER IF NOT EXISTS trg_daily_emotion_revision_delete_guard
+BEFORE DELETE ON daily_emotion_card_revisions
+BEGIN
+    SELECT RAISE(ABORT, 'daily emotion card revisions cannot be deleted');
+END;
+CREATE INDEX IF NOT EXISTS idx_daily_emotion_cards_persona_status_updated
+    ON daily_emotion_cards (persona_id, status, updated_at DESC, id);
+
+CREATE TABLE IF NOT EXISTS daily_emotion_card_sources (
+    id                          INTEGER PRIMARY KEY AUTOINCREMENT,
+    card_id                     TEXT NOT NULL,
+    revision_id                 TEXT NOT NULL,
+    persona_id                  TEXT NOT NULL,
+    ordinal                     INTEGER NOT NULL CHECK (ordinal >= 0),
+    source_user_message_id      TEXT REFERENCES daily_source_messages (id) ON DELETE RESTRICT,
+    source_assistant_message_id TEXT REFERENCES daily_messages (id) ON DELETE RESTRICT,
+    created_at                  TEXT NOT NULL,
+    CHECK ((source_user_message_id IS NOT NULL) + (source_assistant_message_id IS NOT NULL) = 1),
+    UNIQUE (revision_id, ordinal),
+    FOREIGN KEY (card_id, revision_id)
+        REFERENCES daily_emotion_card_revisions (card_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (card_id, persona_id)
+        REFERENCES daily_emotion_cards (id, persona_id) ON DELETE RESTRICT
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_daily_emotion_source_user_unique
+    ON daily_emotion_card_sources (revision_id, source_user_message_id)
+    WHERE source_user_message_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_daily_emotion_source_assistant_unique
+    ON daily_emotion_card_sources (revision_id, source_assistant_message_id)
+    WHERE source_assistant_message_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_daily_emotion_sources_user
+    ON daily_emotion_card_sources (source_user_message_id)
+    WHERE source_user_message_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_daily_emotion_sources_assistant
+    ON daily_emotion_card_sources (source_assistant_message_id)
+    WHERE source_assistant_message_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS daily_memory_emotion_cards (
+    persona_id     TEXT NOT NULL,
+    memory_id      TEXT NOT NULL,
+    card_id        TEXT NOT NULL,
+    created_at     TEXT NOT NULL,
+    link_source    TEXT NOT NULL CHECK (link_source IN ('live_dialogue', 'daily_archive')),
+    PRIMARY KEY (memory_id, card_id),
+    FOREIGN KEY (memory_id, persona_id)
+        REFERENCES daily_memories (id, persona_id) ON DELETE RESTRICT,
+    FOREIGN KEY (card_id, persona_id)
+        REFERENCES daily_emotion_cards (id, persona_id) ON DELETE RESTRICT
+);
+
+CREATE INDEX IF NOT EXISTS idx_daily_memory_emotion_cards_latest
+    ON daily_memory_emotion_cards (memory_id, created_at DESC, card_id DESC);
+CREATE INDEX IF NOT EXISTS idx_daily_emotion_cards_memory
+    ON daily_memory_emotion_cards (card_id, memory_id);
+CREATE TRIGGER IF NOT EXISTS trg_daily_memory_emotion_link_immutable_update
+BEFORE UPDATE ON daily_memory_emotion_cards
+BEGIN
+    SELECT RAISE(ABORT, 'daily memory emotion links are immutable');
+END;
+CREATE TRIGGER IF NOT EXISTS trg_daily_memory_emotion_link_immutable_delete
+BEFORE DELETE ON daily_memory_emotion_cards
+BEGIN
+    SELECT RAISE(ABORT, 'daily memory emotion links are immutable');
+END;
+
+-- 心语卡挂靠主题摘要：与 T1 挂靠（daily_memory_emotion_cards）并列的第二个
+-- 挂靠面。一张卡至多挂一个对象（T1 或主题），由服务层在同事务内核验互斥；
+-- 挂靠只做溯源与评论展示，不影响心语卡的独立性。topic_id 全局唯一
+-- （daily_topics 的 PRIMARY KEY），人格归属由服务层核验（同事务读行比对）。
+CREATE TABLE IF NOT EXISTS daily_topic_emotion_cards (
+    persona_id     TEXT NOT NULL,
+    topic_id       TEXT NOT NULL REFERENCES daily_topics (id) ON DELETE RESTRICT,
+    card_id        TEXT NOT NULL,
+    created_at     TEXT NOT NULL,
+    PRIMARY KEY (topic_id, card_id),
+    FOREIGN KEY (card_id, persona_id)
+        REFERENCES daily_emotion_cards (id, persona_id) ON DELETE RESTRICT
+);
+
+CREATE INDEX IF NOT EXISTS idx_daily_topic_emotion_cards_latest
+    ON daily_topic_emotion_cards (topic_id, created_at DESC, card_id DESC);
+CREATE INDEX IF NOT EXISTS idx_daily_topic_emotion_cards_card
+    ON daily_topic_emotion_cards (card_id, topic_id);
+CREATE TRIGGER IF NOT EXISTS trg_daily_topic_emotion_link_immutable_update
+BEFORE UPDATE ON daily_topic_emotion_cards
+BEGIN
+    SELECT RAISE(ABORT, 'daily topic emotion links are immutable');
+END;
+CREATE TRIGGER IF NOT EXISTS trg_daily_topic_emotion_link_immutable_delete
+BEFORE DELETE ON daily_topic_emotion_cards
+BEGIN
+    SELECT RAISE(ABORT, 'daily topic emotion links are immutable');
+END;
+
+CREATE TABLE IF NOT EXISTS daily_memory_events (
+    seq                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    persona_id          TEXT NOT NULL REFERENCES daily_personas (id) ON DELETE RESTRICT,
+    memory_id           TEXT,
+    card_id             TEXT,
+    memory_revision_id  TEXT,
+    card_revision_id    TEXT,
+    type                TEXT NOT NULL,
+    payload             TEXT NOT NULL DEFAULT '{}',
+    created_at          TEXT NOT NULL,
+    CHECK (memory_revision_id IS NULL OR card_revision_id IS NULL),
+    FOREIGN KEY (memory_id, persona_id)
+        REFERENCES daily_memories (id, persona_id) ON DELETE RESTRICT,
+    FOREIGN KEY (card_id, persona_id)
+        REFERENCES daily_emotion_cards (id, persona_id) ON DELETE RESTRICT,
+    FOREIGN KEY (memory_id, memory_revision_id)
+        REFERENCES daily_memory_revisions (memory_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (card_id, card_revision_id)
+        REFERENCES daily_emotion_card_revisions (card_id, id) ON DELETE RESTRICT,
+    CHECK (memory_revision_id IS NULL OR memory_id IS NOT NULL),
+    CHECK (card_revision_id IS NULL OR card_id IS NOT NULL)
+);
+
+CREATE INDEX IF NOT EXISTS idx_daily_memory_events_persona_seq
+    ON daily_memory_events (persona_id, seq);
+CREATE INDEX IF NOT EXISTS idx_daily_memory_events_memory_seq
+    ON daily_memory_events (memory_id, seq) WHERE memory_id IS NOT NULL;
+
+CREATE TRIGGER IF NOT EXISTS trg_daily_memory_source_persona_insert
+BEFORE INSERT ON daily_memory_sources
+BEGIN
+    SELECT CASE
+        WHEN NEW.source_user_message_id IS NOT NULL AND NOT EXISTS (
+            SELECT 1 FROM daily_source_messages s
+            JOIN daily_conversations c ON c.id=s.conversation_id
+            WHERE s.id=NEW.source_user_message_id AND c.persona_id=NEW.persona_id
+        ) THEN RAISE(ABORT, 'daily memory source persona mismatch')
+        WHEN NEW.source_assistant_message_id IS NOT NULL AND NOT EXISTS (
+            SELECT 1 FROM daily_messages m
+            JOIN daily_conversations c ON c.id=m.conversation_id
+            WHERE m.id=NEW.source_assistant_message_id AND c.persona_id=NEW.persona_id
+        ) THEN RAISE(ABORT, 'daily memory source persona mismatch')
+    END;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_daily_memory_source_immutable_update
+BEFORE UPDATE ON daily_memory_sources
+BEGIN
+    SELECT RAISE(ABORT, 'daily memory source references are immutable');
+END;
+CREATE TRIGGER IF NOT EXISTS trg_daily_memory_source_immutable_delete
+BEFORE DELETE ON daily_memory_sources
+BEGIN
+    SELECT RAISE(ABORT, 'daily memory source references are immutable');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_daily_emotion_source_persona_insert
+BEFORE INSERT ON daily_emotion_card_sources
+BEGIN
+    SELECT CASE
+        WHEN NEW.source_user_message_id IS NOT NULL AND NOT EXISTS (
+            SELECT 1 FROM daily_source_messages s
+            JOIN daily_conversations c ON c.id=s.conversation_id
+            WHERE s.id=NEW.source_user_message_id AND c.persona_id=NEW.persona_id
+        ) THEN RAISE(ABORT, 'daily emotion source persona mismatch')
+        WHEN NEW.source_assistant_message_id IS NOT NULL AND NOT EXISTS (
+            SELECT 1 FROM daily_messages m
+            JOIN daily_conversations c ON c.id=m.conversation_id
+            WHERE m.id=NEW.source_assistant_message_id AND c.persona_id=NEW.persona_id
+        ) THEN RAISE(ABORT, 'daily emotion source persona mismatch')
+    END;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_daily_emotion_source_immutable_update
+BEFORE UPDATE ON daily_emotion_card_sources
+BEGIN
+    SELECT RAISE(ABORT, 'daily emotion source references are immutable');
+END;
+CREATE TRIGGER IF NOT EXISTS trg_daily_emotion_source_immutable_delete
+BEFORE DELETE ON daily_emotion_card_sources
+BEGIN
+    SELECT RAISE(ABORT, 'daily emotion source references are immutable');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_daily_memory_event_immutable_update
+BEFORE UPDATE ON daily_memory_events
+BEGIN
+    SELECT RAISE(ABORT, 'daily memory events are immutable');
+END;
+CREATE TRIGGER IF NOT EXISTS trg_daily_memory_event_immutable_delete
+BEFORE DELETE ON daily_memory_events
+BEGIN
+    SELECT RAISE(ABORT, 'daily memory events are immutable');
+END;
+
+CREATE VIEW IF NOT EXISTS daily_memory_catalog AS
+SELECT m.id, m.persona_id, m.title, m.memory_kind, m.status, m.current_revision_id,
+       CASE WHEN EXISTS (
+           SELECT 1 FROM daily_memory_emotion_cards link
+           JOIN daily_emotion_cards card ON card.id = link.card_id
+           WHERE link.memory_id = m.id AND link.persona_id = m.persona_id
+             AND card.status = 'active'
+       ) THEN 'T2' ELSE 'T1' END AS tier,
+       m.created_at, m.updated_at, m.deleted_at
+FROM daily_memories m;
+
+CREATE TABLE IF NOT EXISTS daily_memory_recall_state (
+    persona_id          TEXT NOT NULL,
+    memory_id           TEXT NOT NULL,
+    last_recalled_at    TEXT,
+    cooldown_until      TEXT,
+    reserved_turn_id    TEXT,
+    reserved_until      TEXT,
+    updated_at          TEXT NOT NULL,
+    PRIMARY KEY (persona_id, memory_id),
+    FOREIGN KEY (memory_id, persona_id)
+        REFERENCES daily_memories (id, persona_id) ON DELETE RESTRICT,
+    CHECK (cooldown_until IS NULL OR last_recalled_at IS NOT NULL),
+    CHECK (reserved_until IS NULL OR reserved_turn_id IS NOT NULL)
+);
+
+CREATE INDEX IF NOT EXISTS idx_daily_memory_recall_state_reservation
+    ON daily_memory_recall_state (persona_id, reserved_until)
+    WHERE reserved_turn_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS daily_memory_embeddings (
+    persona_id      TEXT NOT NULL,
+    memory_id       TEXT NOT NULL,
+    revision_id     TEXT NOT NULL,
+    model           TEXT NOT NULL,
+    dimensions      INTEGER NOT NULL CHECK (dimensions > 0),
+    vector_json     TEXT NOT NULL CHECK (json_valid(vector_json)),
+    created_at      TEXT NOT NULL,
+    PRIMARY KEY (revision_id, model),
+    FOREIGN KEY (memory_id, revision_id)
+        REFERENCES daily_memory_revisions (memory_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (memory_id, persona_id)
+        REFERENCES daily_memories (id, persona_id) ON DELETE RESTRICT
+);
+
+CREATE INDEX IF NOT EXISTS idx_daily_memory_embeddings_persona_model
+    ON daily_memory_embeddings (persona_id, model, memory_id);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_daily_conversations_id_persona
+    ON daily_conversations (id, persona_id);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_daily_memory_emotion_card_one_memory
+    ON daily_memory_emotion_cards (card_id);
+
+-- 来源只保存稳定的 T1 ID；读取 T3 时动态解析当前 T1 与最新有效心语卡。
+CREATE TABLE IF NOT EXISTS daily_self_awareness (
+    id                  TEXT PRIMARY KEY,
+    persona_id          TEXT NOT NULL REFERENCES daily_personas (id) ON DELETE RESTRICT,
+    title               TEXT NOT NULL,
+    status              TEXT NOT NULL DEFAULT 'active'
+                        CHECK (status IN ('active','inactive','archived','delete_pending','deleted','inconsistent')),
+    -- 月度认知整理的连续未整理计数：整理到（合并/连线/升格/降级任一）即清零，
+    -- 连续两次被放下自动降为 inactive。只在月度认知整理发生时推进；用户发起的
+    -- 心语卡整理不计数。连线组共享组级计数（组内任一条被整理到 = 全组清零）。
+    review_miss_count   INTEGER NOT NULL DEFAULT 0 CHECK (review_miss_count >= 0),
+    -- 离开活跃区的去向附注（resolved_kind/resolved_into 成对出现，active 时为
+    -- NULL）：merged = 内容已并入 resolved_into 指向的新条目；promoted = 本条
+    -- 已升格为 resolved_into 指向的核心认知（T4）。两者都只是"为什么 inactive"
+    -- 的痕迹，不是第三个状态。自动降级/模型判定降级不写去向。
+    resolved_kind       TEXT CHECK (resolved_kind IS NULL OR resolved_kind IN ('merged','promoted')),
+    resolved_into       TEXT,
+    -- 产生渠道：curated = 月度整理（批次任务）产生或修订；chat = 对话中当场
+    -- 形成（须附当时的对话原文）。来源行照常登记，但不设条数下限；只有 chat
+    -- 渠道核验「至少一条对话原文」。
+    origin              TEXT NOT NULL DEFAULT 'curated'
+                        CHECK (origin IN ('chat','curated')),
+    current_revision_id TEXT,
+    created_at          TEXT NOT NULL,
+    updated_at          TEXT NOT NULL,
+    UNIQUE (id, persona_id),
+    FOREIGN KEY (id, current_revision_id)
+        REFERENCES daily_self_awareness_revisions (self_awareness_id, id)
+        ON DELETE RESTRICT DEFERRABLE INITIALLY DEFERRED
+);
+
+CREATE TABLE IF NOT EXISTS daily_self_awareness_revisions (
+    id                  TEXT PRIMARY KEY,
+    self_awareness_id   TEXT NOT NULL,
+    persona_id          TEXT NOT NULL,
+    revision_no         INTEGER NOT NULL CHECK (revision_no > 0),
+    title               TEXT NOT NULL,
+    relative_path       TEXT NOT NULL UNIQUE,
+    sha256              TEXT NOT NULL CHECK (length(sha256) = 64),
+    body_chars          INTEGER NOT NULL CHECK (body_chars > 0),
+    request_digest      TEXT NOT NULL,
+    idempotency_key     TEXT NOT NULL,
+    state               TEXT NOT NULL DEFAULT 'pending'
+                        CHECK (state IN ('pending','current','superseded','inconsistent')),
+    created_at          TEXT NOT NULL,
+    UNIQUE (self_awareness_id, revision_no),
+    UNIQUE (self_awareness_id, id),
+    UNIQUE (persona_id, idempotency_key),
+    FOREIGN KEY (self_awareness_id, persona_id)
+        REFERENCES daily_self_awareness (id, persona_id) ON DELETE RESTRICT
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_daily_self_awareness_one_pending_revision
+    ON daily_self_awareness_revisions (self_awareness_id) WHERE state = 'pending';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_daily_self_awareness_one_current_revision
+    ON daily_self_awareness_revisions (self_awareness_id) WHERE state = 'current';
+CREATE INDEX IF NOT EXISTS idx_daily_self_awareness_persona_status_updated
+    ON daily_self_awareness (persona_id, status, updated_at DESC, id);
+
+CREATE TABLE IF NOT EXISTS daily_self_awareness_t2_sources (
+    revision_id         TEXT NOT NULL,
+    self_awareness_id   TEXT NOT NULL,
+    persona_id          TEXT NOT NULL,
+    source_no           INTEGER NOT NULL CHECK (source_no > 0),
+    memory_id           TEXT NOT NULL,
+    created_at          TEXT NOT NULL,
+    PRIMARY KEY (revision_id, source_no),
+    UNIQUE (revision_id, memory_id),
+    FOREIGN KEY (self_awareness_id, revision_id)
+        REFERENCES daily_self_awareness_revisions (self_awareness_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (self_awareness_id, persona_id)
+        REFERENCES daily_self_awareness (id, persona_id) ON DELETE RESTRICT,
+    FOREIGN KEY (memory_id, persona_id)
+        REFERENCES daily_memories (id, persona_id) ON DELETE RESTRICT
+);
+
+CREATE INDEX IF NOT EXISTS idx_daily_self_awareness_sources_memory
+    ON daily_self_awareness_t2_sources (memory_id, persona_id);
+CREATE INDEX IF NOT EXISTS idx_daily_self_awareness_sources_revision
+    ON daily_self_awareness_t2_sources (self_awareness_id, revision_id, source_no);
+
+-- chat 渠道认知条目的对话原文出处：模型在日常交流中自主形成认知时，必须
+-- 能追溯到当时的对话（用户原文）。curated 渠道不写这张表，走 T1 来源门槛。
+CREATE TABLE IF NOT EXISTS daily_self_awareness_chat_sources (
+    revision_id            TEXT NOT NULL,
+    self_awareness_id      TEXT NOT NULL,
+    persona_id             TEXT NOT NULL,
+    source_user_message_id TEXT NOT NULL REFERENCES daily_source_messages (id) ON DELETE RESTRICT,
+    created_at             TEXT NOT NULL,
+    PRIMARY KEY (revision_id, source_user_message_id),
+    FOREIGN KEY (self_awareness_id, revision_id)
+        REFERENCES daily_self_awareness_revisions (self_awareness_id, id) ON DELETE RESTRICT,
+    FOREIGN KEY (self_awareness_id, persona_id)
+        REFERENCES daily_self_awareness (id, persona_id) ON DELETE RESTRICT
+);
+CREATE INDEX IF NOT EXISTS idx_daily_sa_chat_sources_revision
+    ON daily_self_awareness_chat_sources (self_awareness_id, revision_id);
+
+-- 认知条目连线/合并痕迹（T3↔T3）：connected = 连线（对称，一行存一条边，
+-- 查询双向展开；连线组共享整理状态）；merged_from = 本条由 related 指向的
+-- 前身条目合并而来（前身不删除，标 inactive + resolved 附注指向本条）。
+-- 合并后继是 T4 时不需要本表：daily_core_memory_t3_links 已承担该痕迹。
+CREATE TABLE IF NOT EXISTS daily_cognition_links (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    persona_id       TEXT NOT NULL,
+    entry_id         TEXT NOT NULL,
+    related_entry_id TEXT NOT NULL,
+    kind             TEXT NOT NULL CHECK (kind IN ('connected','merged_from')),
+    created_at       TEXT NOT NULL,
+    CHECK (entry_id <> related_entry_id),
+    FOREIGN KEY (entry_id, persona_id)
+        REFERENCES daily_self_awareness (id, persona_id) ON DELETE RESTRICT,
+    FOREIGN KEY (related_entry_id, persona_id)
+        REFERENCES daily_self_awareness (id, persona_id) ON DELETE RESTRICT,
+    UNIQUE (entry_id, related_entry_id, kind)
+);
+CREATE INDEX IF NOT EXISTS idx_daily_cognition_links_entry
+    ON daily_cognition_links (entry_id, kind);
+CREATE INDEX IF NOT EXISTS idx_daily_cognition_links_related
+    ON daily_cognition_links (related_entry_id, kind);
+
+-- 来源门槛只约束 chat 渠道：每版须 ≥1 条对话原文。curated（月度整理）不设
+-- 条数下限，来源行照常登记。来源行与 state 翻转同一事务写入，先插来源后
+-- 翻 state 即可满足。
+CREATE TRIGGER IF NOT EXISTS trg_daily_self_awareness_minimum_sources
+BEFORE UPDATE OF state ON daily_self_awareness_revisions
+WHEN NEW.state='current'
+BEGIN
+    SELECT RAISE(ABORT, 'chat T3 requires at least one conversation source')
+    WHERE (SELECT origin FROM daily_self_awareness WHERE id=NEW.self_awareness_id) = 'chat'
+      AND (SELECT COUNT(*) FROM daily_self_awareness_chat_sources source
+           WHERE source.revision_id=NEW.id) < 1;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_daily_self_awareness_revision_metadata_immutable
+BEFORE UPDATE OF id,self_awareness_id,persona_id,revision_no,title,relative_path,sha256,
+                 body_chars,request_digest,idempotency_key,created_at
+ON daily_self_awareness_revisions
+BEGIN
+    SELECT RAISE(ABORT, 'daily self-awareness revision metadata is immutable');
+END;
+CREATE TRIGGER IF NOT EXISTS trg_daily_self_awareness_revision_delete_guard
+BEFORE DELETE ON daily_self_awareness_revisions
+BEGIN
+    SELECT RAISE(ABORT, 'daily self-awareness revisions cannot be deleted');
+END;
+CREATE TRIGGER IF NOT EXISTS trg_daily_self_awareness_source_t2_insert
+BEFORE INSERT ON daily_self_awareness_t2_sources
+BEGIN
+    SELECT CASE WHEN NOT EXISTS (
+        SELECT 1 FROM daily_memories memory
+        JOIN daily_memory_emotion_cards link ON link.memory_id=memory.id
+        JOIN daily_emotion_cards card ON card.id=link.card_id
+        JOIN daily_emotion_card_revisions card_revision
+          ON card_revision.id=card.current_revision_id AND card_revision.state='current'
+        WHERE memory.id=NEW.memory_id AND memory.persona_id=NEW.persona_id
+          AND memory.status IN ('active','archived') AND card.status='active'
+    ) THEN RAISE(ABORT, 'T3 source must be a T2 memory in the same persona') END;
+END;
+CREATE TRIGGER IF NOT EXISTS trg_daily_self_awareness_source_immutable_update
+BEFORE UPDATE ON daily_self_awareness_t2_sources
+BEGIN
+    SELECT RAISE(ABORT, 'daily self-awareness T2 sources are immutable');
+END;
+CREATE TRIGGER IF NOT EXISTS trg_daily_self_awareness_source_immutable_delete
+BEFORE DELETE ON daily_self_awareness_t2_sources
+BEGIN
+    SELECT RAISE(ABORT, 'daily self-awareness T2 sources are immutable');
+END;
+
+CREATE TABLE IF NOT EXISTS daily_self_awareness_events (
+    seq                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    self_awareness_id   TEXT NOT NULL,
+    revision_id         TEXT,
+    persona_id          TEXT NOT NULL,
+    type                TEXT NOT NULL,
+    payload             TEXT NOT NULL DEFAULT '{}',
+    created_at          TEXT NOT NULL,
+    FOREIGN KEY (self_awareness_id, persona_id)
+        REFERENCES daily_self_awareness (id, persona_id) ON DELETE RESTRICT,
+    FOREIGN KEY (self_awareness_id, revision_id)
+        REFERENCES daily_self_awareness_revisions (self_awareness_id, id) ON DELETE RESTRICT
+);
+CREATE INDEX IF NOT EXISTS idx_daily_self_awareness_events_persona_seq
+    ON daily_self_awareness_events (persona_id, seq);
+CREATE TRIGGER IF NOT EXISTS trg_daily_self_awareness_event_immutable_update
+BEFORE UPDATE ON daily_self_awareness_events
+BEGIN
+    SELECT RAISE(ABORT, 'daily self-awareness events are immutable');
+END;
+CREATE TRIGGER IF NOT EXISTS trg_daily_self_awareness_event_immutable_delete
+BEFORE DELETE ON daily_self_awareness_events
+BEGIN
+    SELECT RAISE(ABORT, 'daily self-awareness events are immutable');
+END;
+
+CREATE TABLE IF NOT EXISTS daily_core_memories (
+    id                  TEXT PRIMARY KEY,
+    persona_id          TEXT NOT NULL REFERENCES daily_personas (id) ON DELETE RESTRICT,
+    title               TEXT NOT NULL,
+    status              TEXT NOT NULL DEFAULT 'active'
+                        CHECK (status IN ('active','archived','deleted','inconsistent')),
+    residency_state     TEXT NOT NULL CHECK (residency_state IN ('resident','pending_review','nonresident')),
+    current_revision_id TEXT,
+    created_at          TEXT NOT NULL,
+    updated_at          TEXT NOT NULL,
+    UNIQUE (id, persona_id),
+    FOREIGN KEY (id, current_revision_id)
+        REFERENCES daily_core_memory_revisions (core_memory_id, id)
+        ON DELETE RESTRICT DEFERRABLE INITIALLY DEFERRED
+);
+
+CREATE TABLE IF NOT EXISTS daily_core_memory_revisions (
+    id              TEXT PRIMARY KEY,
+    core_memory_id  TEXT NOT NULL,
+    persona_id      TEXT NOT NULL,
+    revision_no     INTEGER NOT NULL CHECK (revision_no > 0),
+    title           TEXT NOT NULL,
+    relative_path   TEXT NOT NULL UNIQUE,
+    sha256          TEXT NOT NULL CHECK (length(sha256) = 64),
+    body_chars      INTEGER NOT NULL CHECK (body_chars > 0),
+    request_digest  TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    state           TEXT NOT NULL DEFAULT 'pending'
+                    CHECK (state IN ('pending','current','superseded','inconsistent')),
+    created_at      TEXT NOT NULL,
+    UNIQUE (core_memory_id, revision_no),
+    UNIQUE (core_memory_id, id),
+    UNIQUE (persona_id, idempotency_key),
+    FOREIGN KEY (core_memory_id, persona_id)
+        REFERENCES daily_core_memories (id, persona_id) ON DELETE RESTRICT
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_daily_core_memory_one_pending_revision
+    ON daily_core_memory_revisions (core_memory_id) WHERE state='pending';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_daily_core_memory_one_current_revision
+    ON daily_core_memory_revisions (core_memory_id) WHERE state='current';
+CREATE INDEX IF NOT EXISTS idx_daily_core_memories_persona_residency
+    ON daily_core_memories (persona_id, status, residency_state, updated_at DESC);
+CREATE TRIGGER IF NOT EXISTS trg_daily_core_memory_revision_metadata_immutable
+BEFORE UPDATE OF id,core_memory_id,persona_id,revision_no,title,relative_path,sha256,body_chars,
+                 request_digest,idempotency_key,created_at
+ON daily_core_memory_revisions
+BEGIN
+    SELECT RAISE(ABORT, 'daily core memory revision metadata is immutable');
+END;
+CREATE TRIGGER IF NOT EXISTS trg_daily_core_memory_revision_delete_guard
+BEFORE DELETE ON daily_core_memory_revisions
+BEGIN
+    SELECT RAISE(ABORT, 'daily core memory revisions cannot be deleted');
+END;
+
+CREATE TABLE IF NOT EXISTS daily_core_memory_t3_links (
+    core_memory_id TEXT NOT NULL,
+    t3_id          TEXT NOT NULL,
+    persona_id     TEXT NOT NULL,
+    created_at     TEXT NOT NULL,
+    PRIMARY KEY (core_memory_id, t3_id),
+    FOREIGN KEY (core_memory_id, persona_id)
+        REFERENCES daily_core_memories (id, persona_id) ON DELETE RESTRICT,
+    FOREIGN KEY (t3_id, persona_id)
+        REFERENCES daily_self_awareness (id, persona_id) ON DELETE RESTRICT
+);
+CREATE INDEX IF NOT EXISTS idx_daily_core_memory_t3_links_t3
+    ON daily_core_memory_t3_links (t3_id, persona_id);
+
+CREATE TABLE IF NOT EXISTS daily_core_residency_state (
+    persona_id                          TEXT PRIMARY KEY REFERENCES daily_personas (id) ON DELETE RESTRICT,
+    pending_generation                  INTEGER NOT NULL DEFAULT 0 CHECK (pending_generation >= 0),
+    last_attempt_pending_generation     INTEGER NOT NULL DEFAULT 0 CHECK (last_attempt_pending_generation >= 0),
+    updated_at                          TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS daily_core_memory_events (
+    seq             INTEGER PRIMARY KEY AUTOINCREMENT,
+    core_memory_id  TEXT,
+    persona_id      TEXT NOT NULL REFERENCES daily_personas (id) ON DELETE RESTRICT,
+    type            TEXT NOT NULL,
+    payload         TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(payload)),
+    created_at      TEXT NOT NULL,
+    FOREIGN KEY (core_memory_id, persona_id)
+        REFERENCES daily_core_memories (id, persona_id) ON DELETE RESTRICT
+);
+CREATE INDEX IF NOT EXISTS idx_daily_core_memory_events_persona_seq
+    ON daily_core_memory_events (persona_id, seq);
+CREATE TRIGGER IF NOT EXISTS trg_daily_core_memory_event_immutable_update
+BEFORE UPDATE ON daily_core_memory_events
+BEGIN
+    SELECT RAISE(ABORT, 'daily core memory events are immutable');
+END;
+CREATE TRIGGER IF NOT EXISTS trg_daily_core_memory_event_immutable_delete
+BEFORE DELETE ON daily_core_memory_events
+BEGIN
+    SELECT RAISE(ABORT, 'daily core memory events are immutable');
+END;
+
+
+-- 域：宽泛分类，名称与 ID 分离，按人格隔离。近义域只提示不自动合并。
+CREATE TABLE IF NOT EXISTS daily_domains (
+    id                  TEXT PRIMARY KEY,
+    persona_id          TEXT NOT NULL REFERENCES daily_personas (id) ON DELETE RESTRICT,
+    name                TEXT NOT NULL,
+    normalized_name     TEXT NOT NULL,
+    scope               TEXT,
+    aliases_json        TEXT NOT NULL DEFAULT '[]'
+                        CHECK (json_valid(aliases_json)),
+    origin              TEXT NOT NULL DEFAULT 'model'
+                        CHECK (origin IN ('model','human')),
+    status              TEXT NOT NULL DEFAULT 'active'
+                        CHECK (status IN ('active','archived')),
+    -- 兜底身份挂在**这一行**上，不挂在名字上：改名之后它还是兜底域。
+    is_fallback         INTEGER NOT NULL DEFAULT 0
+                        CHECK (is_fallback IN (0,1)),
+    merged_into         TEXT,
+    last_used_at        TEXT,
+    created_at          TEXT NOT NULL,
+    updated_at          TEXT NOT NULL,
+    UNIQUE (id, persona_id),
+    UNIQUE (persona_id, normalized_name)
+);
+CREATE INDEX IF NOT EXISTS idx_daily_domains_persona
+    ON daily_domains (persona_id, status, last_used_at);
+
+-- 列由 db.py 用 ALTER 补到既有库上（新库在建表时已含）。
+
+-- 列由 db.py 用 ALTER 补到既有库上（新库在建表时已含）。
+
+-- 列由 db.py 用 ALTER 补到既有库上（新库在建表时已含）。
+
+-- 列由 db.py 用 ALTER 补到既有库上（新库在建表时已含）；历史行默认 pipeline。
+
+-- 列由 db.py 用 ALTER 补到既有库上（新库在建表时已含）；
+-- 已有人格在这里做**一次**明确的初始化，此后读面板与生成清单都不再建域。
+
+-- 每个人格最多一个兜底域。靠标记而不是靠名字，改名不会多出一个。
+CREATE UNIQUE INDEX IF NOT EXISTS uq_daily_domains_fallback
+    ON daily_domains (persona_id) WHERE is_fallback = 1;
+
+-- 初始五类只补一次：有这行就再也不按名称重建（改名之后不会复活旧名）。
+CREATE TABLE IF NOT EXISTS daily_domain_seeds (
+    persona_id      TEXT PRIMARY KEY REFERENCES daily_personas (id) ON DELETE CASCADE,
+    seed_version    INTEGER NOT NULL DEFAULT 1,
+    seeded_at       TEXT NOT NULL
+);
+
+-- ═══════════════════════════════════════════════════════════════════
+-- 主题材料池（v103，第一步：登记 / 段落编号 / 小模型判定 / 只读查看）
+--
+-- 这一步只有「材料被判定」这一件事：没有处理结果表、没有摘要表、
+-- 没有到期释放。`state` 里刻意不含 settled —— 判定为某主题服务过没有，
+-- 要等第二步有了处理记录才谈得上，先放一个算不出来的状态只会自欺。
+-- ═══════════════════════════════════════════════════════════════════
+
+-- 主题身份（含候选）。候选也是一个正式主题，只是还没摘要。
+CREATE TABLE IF NOT EXISTS daily_topics (
+    id                  TEXT PRIMARY KEY,
+    persona_id          TEXT NOT NULL REFERENCES daily_personas (id) ON DELETE RESTRICT,
+    name                TEXT NOT NULL,
+    -- 归一化名称（去空白、大小写折叠）。同名判定复用这一列，避免每份 T1
+    -- 都新建一个同名候选。
+    normalized_name     TEXT NOT NULL,
+    status              TEXT NOT NULL DEFAULT 'candidate'
+                        CHECK (status IN ('candidate', 'active', 'archived')),
+    origin              TEXT NOT NULL DEFAULT 'model'
+                        CHECK (origin IN ('model', 'human')),
+    -- 候选轮次：到期归档后重新积累算新一轮，旧轮的时间与材料数写事件，不覆盖。
+    current_round_no    INTEGER NOT NULL DEFAULT 1 CHECK (current_round_no >= 1),
+    round_started_at    TEXT NOT NULL,
+    round_expires_at    TEXT NOT NULL,
+    -- 只有摘要创建成功才写；candidate → active 的唯一凭据。
+    promoted_at         TEXT,
+    decline_count       INTEGER NOT NULL DEFAULT 0 CHECK (decline_count >= 0),
+    last_declined_at    TEXT,
+    -- 综合受阻：模型/容量/存储故障导致"还没取得有效判断"。NULL = 正常。
+    -- 到期扫描看到它就不按"材料不足"释放——失败不等于"不值得建主题"。
+    synthesis_blocked_at     TEXT,
+    synthesis_blocked_reason TEXT,
+    -- 上次人工解除受阻的时刻：失败次数只统计这之后的调用，恢复不该被旧账卡死。
+    synthesis_resumed_at     TEXT,
+    merged_into         TEXT,
+    rejected_at         TEXT,
+    created_at          TEXT NOT NULL,
+    updated_at          TEXT NOT NULL,
+    UNIQUE (persona_id, normalized_name)
+);
+CREATE INDEX IF NOT EXISTS idx_daily_topics_persona_status
+    ON daily_topics (persona_id, status, updated_at DESC);
+
+-- 材料 = 一份 T1 的某个 revision。行永远留着：它是防重复扫描的记忆。
+CREATE TABLE IF NOT EXISTS daily_material_pool (
+    id                      TEXT PRIMARY KEY,
+    persona_id              TEXT NOT NULL REFERENCES daily_personas (id) ON DELETE RESTRICT,
+    memory_id               TEXT NOT NULL,
+    revision_id             TEXT NOT NULL,
+    body_sha256             TEXT NOT NULL CHECK (length(body_sha256) = 64),
+    paragraph_count         INTEGER NOT NULL DEFAULT 0 CHECK (paragraph_count >= 0),
+    -- pending = 待判；judging = 已被某执行者领取；judged = 已判定；
+    -- stalled = 漏判补投超限，停止自动调用等人工看。
+    state                   TEXT NOT NULL DEFAULT 'pending'
+                            CHECK (state IN ('pending', 'judging', 'judged', 'stalled')),
+    judge_attempts          INTEGER NOT NULL DEFAULT 0 CHECK (judge_attempts >= 0),
+    -- 连续失败次数（成功即清零）。与 attempts 分开：attempts 是"送出却没判到
+    -- 几轮"，只统计**模型漏判**（容量/预算切出来的正常分批不算），决定还能补判
+    -- 几轮；failures 只管"这次模型是不是一直不通"，两者混用会让一次网络抖动
+    -- 吃掉一次补判额度。
+    judge_failures          INTEGER NOT NULL DEFAULT 0 CHECK (judge_failures >= 0),
+    -- 尚未判到的段落编号（JSON 数组）。判全了就是 []。
+    unresolved_refs         TEXT NOT NULL DEFAULT '[]',
+    -- 其中**单独送出也超单次上限**的那些段落。unresolved 同时装着"还没轮到"
+    -- 和"永远送不进去"两种，前者会自己前进、后者不会；混在一起就是一笔说不清
+    -- 的欠账，所以单独记一份，面板据此区分"等待分批"与"容量阻塞"。
+    blocked_refs            TEXT NOT NULL DEFAULT '[]',
+    last_error              TEXT,
+    -- 领取身份：条件更新命中才算自己的活，防止两个执行者同时判同一份。
+    judge_token             TEXT,
+    judging_since           TEXT,
+    superseded_by_revision_id TEXT,
+    source_batch_id         TEXT,
+    registered_at           TEXT NOT NULL,
+    judged_at               TEXT,
+    updated_at              TEXT NOT NULL,
+    UNIQUE (persona_id, revision_id),
+    CHECK (json_valid(unresolved_refs)),
+    CHECK (json_valid(blocked_refs)),
+    FOREIGN KEY (memory_id, persona_id)
+        REFERENCES daily_memories (id, persona_id) ON DELETE RESTRICT,
+    FOREIGN KEY (memory_id, revision_id)
+        REFERENCES daily_memory_revisions (memory_id, id) ON DELETE RESTRICT
+);
+CREATE INDEX IF NOT EXISTS idx_daily_material_pool_persona_state
+    ON daily_material_pool (persona_id, state, registered_at);
+
+-- 归属判定：一行 = 某一次判定，不是「当前结果」。历史全部留在表里。
+CREATE TABLE IF NOT EXISTS daily_material_judgements (
+    id              TEXT PRIMARY KEY,
+    persona_id      TEXT NOT NULL REFERENCES daily_personas (id) ON DELETE RESTRICT,
+    material_id     TEXT NOT NULL REFERENCES daily_material_pool (id) ON DELETE RESTRICT,
+    -- 可空：无目标结论（判不出归哪个主题 / 这些段落无需长期整理）不硬造主题。
+    topic_id        TEXT REFERENCES daily_topics (id) ON DELETE RESTRICT,
+    decision_no     INTEGER NOT NULL CHECK (decision_no >= 1),
+    is_current      INTEGER NOT NULL DEFAULT 1 CHECK (is_current IN (0, 1)),
+    judgement       TEXT NOT NULL
+                    CHECK (judgement IN ('assign', 'propose', 'defer', 'no_need', 'reject')),
+    -- 段落编号集合（JSON 数组）。同一目标的多段（可不连续）写在一条里，不拆行。
+    paragraph_refs  TEXT NOT NULL,
+    decided_by      TEXT NOT NULL DEFAULT 'model' CHECK (decided_by IN ('model', 'human')),
+    reason          TEXT NOT NULL DEFAULT '',
+    judge_run_id    TEXT,
+    created_at      TEXT NOT NULL,
+    last_checked_at TEXT NOT NULL,
+    CHECK (json_valid(paragraph_refs)),
+    -- assign/propose/reject 必须有目标；只有 defer 与 no_need 允许无目标。
+    CHECK (judgement IN ('defer', 'no_need') OR topic_id IS NOT NULL)
+);
+-- NULL 不参与唯一约束，必须成对写部分索引才防得住重复。
+CREATE UNIQUE INDEX IF NOT EXISTS uq_daily_material_judgement_decision
+    ON daily_material_judgements (material_id, topic_id, decision_no)
+    WHERE topic_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_daily_material_judgement_decision_notarget
+    ON daily_material_judgements (material_id, judgement, decision_no)
+    WHERE topic_id IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_daily_material_judgement_current
+    ON daily_material_judgements (material_id, topic_id)
+    WHERE is_current = 1 AND topic_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_daily_material_judgement_current_notarget
+    ON daily_material_judgements (material_id, judgement)
+    WHERE is_current = 1 AND topic_id IS NULL;
+CREATE INDEX IF NOT EXISTS idx_daily_material_judgements_topic
+    ON daily_material_judgements (persona_id, topic_id, is_current);
+
+-- ─────────────────────────────────────────────────────────────
+-- 第二步：主题摘要与候选综合（v105）
+--
+-- 六张表各承担一件别的表替代不了的事：
+--   digests          主题只有一份摘要头（active ⟺ 有摘要）
+--   digest_revisions 版本只增不改，路径含独立 revision_id，产物永不覆盖
+--   digest_sources   某一版摘要消费了哪些材料的哪些段落（发布时冻结快照）
+--   dispositions     一条材料对一个目标、一个轮次的一次处理结果
+--   synthesis_runs   一次综合调用：冻结输入、模型产物、租约、失败计数
+--   round_materials  某一轮积累了哪些材料（新轮不自动继承旧轮）
+-- ─────────────────────────────────────────────────────────────
+
+CREATE TABLE IF NOT EXISTS daily_topic_digests (
+    id                  TEXT PRIMARY KEY,
+    persona_id          TEXT NOT NULL REFERENCES daily_personas (id) ON DELETE RESTRICT,
+    topic_id            TEXT NOT NULL UNIQUE REFERENCES daily_topics (id) ON DELETE RESTRICT,
+    -- active 的必要条件就是这一列非空：没有"正式主题却没有摘要"的中间态。
+    current_revision_id TEXT,
+    status              TEXT NOT NULL DEFAULT 'ok'
+                        CHECK (status IN ('ok', 'needs_recheck')),
+    created_at          TEXT NOT NULL,
+    updated_at          TEXT NOT NULL
+);
+
+-- 摘要的一个版本。正文写文件，路径由 revision_id 决定（见 10.1）。
+CREATE TABLE IF NOT EXISTS daily_topic_digest_revisions (
+    id              TEXT PRIMARY KEY,
+    digest_id       TEXT NOT NULL REFERENCES daily_topic_digests (id) ON DELETE RESTRICT,
+    persona_id      TEXT NOT NULL,
+    topic_id        TEXT NOT NULL,
+    revision_no     INTEGER NOT NULL CHECK (revision_no >= 1),
+    title           TEXT NOT NULL,
+    -- personas/<pid>/topic-digests/<topic_id>/revisions/<revision_id>.md
+    relative_path   TEXT NOT NULL UNIQUE,
+    sha256          TEXT NOT NULL CHECK (length(sha256) = 64),
+    body_chars      INTEGER NOT NULL CHECK (body_chars >= 0),
+    state           TEXT NOT NULL DEFAULT 'current'
+                    CHECK (state IN ('current', 'superseded')),
+    model_role      TEXT NOT NULL DEFAULT 'topic_digest',
+    prompt_version  TEXT NOT NULL DEFAULT '',
+    created_at      TEXT NOT NULL,
+    UNIQUE (digest_id, revision_no)
+);
+CREATE INDEX IF NOT EXISTS idx_daily_topic_digest_revisions_topic
+    ON daily_topic_digest_revisions (persona_id, topic_id, created_at DESC);
+
+-- 某版摘要消费了什么。「cited_paragraphs」是发布时冻结的段号快照：
+-- 判定行会被后续补判原地合并，回读它就等于让历史证据跟着变。
+CREATE TABLE IF NOT EXISTS daily_topic_digest_sources (
+    id                   TEXT PRIMARY KEY,
+    revision_id          TEXT NOT NULL
+                         REFERENCES daily_topic_digest_revisions (id) ON DELETE RESTRICT,
+    persona_id           TEXT NOT NULL,
+    topic_id             TEXT NOT NULL,
+    material_id          TEXT NOT NULL REFERENCES daily_material_pool (id) ON DELETE RESTRICT,
+    -- T1 的 revision：→ daily_memory_sources → 源消息（T0）。
+    -- 不经过 daily_distillations，人工创建/修订的 T1 也能追溯。
+    material_revision_id TEXT NOT NULL,
+    judgement_id         TEXT NOT NULL
+                         REFERENCES daily_material_judgements (id) ON DELETE RESTRICT,
+    disposition_id       TEXT,
+    -- 本行是"本版直接引用"还是"沿革继承"：非空 = 从该版本继承下来的来源记录。
+    -- 它只说明这份材料**历史上**为这个主题供过料，不是本版结论的直接证据；
+    -- 读取与展示必须分开，合并就等于让"这版说了什么、凭哪些材料"变成推断。
+    carried_from_revision_id TEXT
+                         REFERENCES daily_topic_digest_revisions (id) ON DELETE RESTRICT,
+    cited_paragraphs     TEXT NOT NULL,
+    created_at           TEXT NOT NULL,
+    UNIQUE (revision_id, material_id),
+    CHECK (json_valid(cited_paragraphs))
+);
+
+-- 一条材料对一个目标（一个轮次）的一次处理结果。
+-- 五类退出分开记，本步只写 synthesized / considered / released_expired。
+CREATE TABLE IF NOT EXISTS daily_material_dispositions (
+    id                   TEXT PRIMARY KEY,
+    persona_id           TEXT NOT NULL,
+    material_id          TEXT NOT NULL REFERENCES daily_material_pool (id) ON DELETE RESTRICT,
+    topic_id             TEXT NOT NULL REFERENCES daily_topics (id) ON DELETE RESTRICT,
+    topic_round_no       INTEGER NOT NULL CHECK (topic_round_no >= 1),
+    judgement_id         TEXT NOT NULL
+                         REFERENCES daily_material_judgements (id) ON DELETE RESTRICT,
+    -- 本次依据的段落快照。补判扩展判定行之后，这一行仍然代表"当时处理了哪几段"。
+    judgement_paragraphs TEXT NOT NULL,
+    attempt_no           INTEGER NOT NULL DEFAULT 1 CHECK (attempt_no >= 1),
+    is_current           INTEGER NOT NULL DEFAULT 1 CHECK (is_current IN (0, 1)),
+    outcome              TEXT NOT NULL
+                         CHECK (outcome IN ('absorbed', 'synthesized', 'considered',
+                                            'no_change', 'released_expired', 'rejected')),
+    digest_revision_id   TEXT
+                         REFERENCES daily_topic_digest_revisions (id) ON DELETE RESTRICT,
+    reason               TEXT NOT NULL DEFAULT '',
+    closed_at            TEXT NOT NULL,
+    UNIQUE (material_id, topic_id, topic_round_no, attempt_no),
+    CHECK (json_valid(judgement_paragraphs))
+);
+CREATE INDEX IF NOT EXISTS idx_daily_material_dispositions_topic
+    ON daily_material_dispositions (persona_id, topic_id, topic_round_no, outcome);
+
+-- 一次综合调用。产物先落这里、再发布：进程退出也不丢，恢复不重调模型。
+CREATE TABLE IF NOT EXISTS daily_topic_synthesis_runs (
+    id                   TEXT PRIMARY KEY,
+    persona_id           TEXT NOT NULL,
+    topic_id             TEXT NOT NULL REFERENCES daily_topics (id) ON DELETE RESTRICT,
+    round_no             INTEGER NOT NULL CHECK (round_no >= 1),
+    attempt_no           INTEGER NOT NULL CHECK (attempt_no >= 1),
+    -- v107：这一趟是"从材料建第一份摘要"还是"给已有摘要做增量更新"。
+    -- 两者共用一张表，因为冻结输入、产物、租约、发布闸门的结构完全一样，
+    -- 差别只在决策取值与"基准版本"。
+    kind                 TEXT NOT NULL DEFAULT 'create'
+                         CHECK (kind IN ('create', 'update')),
+    trigger              TEXT NOT NULL DEFAULT 'threshold'
+                         CHECK (trigger IN ('threshold', 'retry', 'manual',
+                                            'update_threshold', 'update_timeout')),
+    -- 增量更新的基准版本：提交时要核 current_revision_id 仍是它。
+    -- 建档（create）没有基准，为 NULL。软引用，不设 FK：版本行只增不删，
+    -- 这里存的是"当时读的是哪一版"的事实，删版本本来就是不允许的。
+    base_revision_id     TEXT,
+    -- 输入指纹：材料 + 判定身份 + 段落集合 + 配置，一起算。
+    input_digest         TEXT NOT NULL CHECK (length(input_digest) = 64),
+    -- 冻结输入：本次实际送出的材料版本、判定身份、段落集合与配置快照。
+    input_snapshot       TEXT NOT NULL,
+    material_count       INTEGER NOT NULL DEFAULT 0 CHECK (material_count >= 0),
+    input_chars          INTEGER NOT NULL DEFAULT 0 CHECK (input_chars >= 0),
+    model_role           TEXT NOT NULL DEFAULT 'topic_digest',
+    model_name           TEXT NOT NULL DEFAULT '',
+    prompt_version       TEXT NOT NULL DEFAULT '',
+    -- running→artifact_ready→published/declined；失败 failed、放弃 aborted、
+    -- 到期后返回且拒绝发布 expired_pending、人工丢弃 discarded。
+    -- v108：update 任务多一个停靠点 coverage_ready——覆盖检查跑完、证据在库、
+    -- 冻结输入没变，等综合接手。它**不是**终止态：租约已释放、不算失败、
+    -- 也不许发布（publish 只认 running / artifact_ready）。没有这个状态，
+    -- 覆盖完的 update 任务只能停在 running，会被租约回收判成失败。
+    -- v109：再加 synthesizing——覆盖证据核过了、正在调大模型。它与
+    -- coverage_ready 必须分开：前者说明"有人正在花大模型的钱"，后者说明
+    -- "活还在，等人接"。混成一个状态就分不清该重试还是该等。
+    status               TEXT NOT NULL DEFAULT 'running'
+                         CHECK (status IN ('running', 'artifact_ready', 'coverage_ready',
+                                           'synthesizing', 'published', 'declined',
+                                           'failed', 'aborted', 'expired_pending',
+                                           'discarded')),
+    -- 处理权：条件更新命中才算自己的活（与材料判定同一套语义）。
+    token                TEXT NOT NULL,
+    lease_until          TEXT NOT NULL,
+    -- artifact_decision：建档是 CREATE / DECLINE；增量更新是 UPDATE / NO_CHANGE。
+    -- 取值不同但落位相同——产物先落库再发布这件事两路完全一样。
+    artifact_decision    TEXT
+                         CHECK (artifact_decision IN ('CREATE', 'DECLINE',
+                                                      'UPDATE', 'NO_CHANGE')),
+    artifact_json        TEXT,
+    artifact_body        TEXT,
+    artifact_revision_id TEXT,
+    artifact_path        TEXT,
+    artifact_sha256      TEXT,
+    artifact_chars       INTEGER,
+    result_digest_revision_id TEXT,
+    error                TEXT,
+    reason               TEXT,
+    -- v108：覆盖检查的自动尝试次数。只在 update 任务上用；建档任务恒为 0。
+    -- 与 lease 分开记，是因为"接手同一份证据往下跑"不该每次新建一行 run，
+    -- 而"同一份证据试了几次"必须有个地方数，否则会一 tick 试一次。
+    coverage_attempts    INTEGER NOT NULL DEFAULT 0 CHECK (coverage_attempts >= 0),
+    -- v109：综合的自动尝试次数。与 coverage_attempts 分开数：覆盖失败是"小模型
+    -- 没问出结果"，综合失败是"大模型没写出可用正文"，两件事的额度不该互相消耗。
+    -- 也是"不能靠反复新建任务无限重试"的闸门：同一份证据试到上限就停。
+    synthesis_attempts   INTEGER NOT NULL DEFAULT 0 CHECK (synthesis_attempts >= 0),
+    started_at           TEXT NOT NULL,
+    finished_at          TEXT,
+    UNIQUE (topic_id, round_no, attempt_no),
+    CHECK (json_valid(input_snapshot)),
+    CHECK (artifact_json IS NULL OR json_valid(artifact_json))
+);
+-- 同一候选同时只允许一次综合在跑（或产物待发布）。
+-- 并发保护靠索引冲突，不靠"先查后插"。
+-- v108：coverage_ready 也占这个名额——覆盖完等综合的那一份，不该被再领一份
+-- 同样的活盖过去。
+-- v109：synthesizing 同理——正在调大模型的那一份，更不能被第二份领走。
+CREATE UNIQUE INDEX IF NOT EXISTS uq_daily_topic_synthesis_active
+    ON daily_topic_synthesis_runs (topic_id)
+    WHERE status IN ('running', 'artifact_ready', 'coverage_ready', 'synthesizing');
+
+-- 某一轮积累了哪些材料。轮次隔离的唯一凭据：
+-- 新轮只纳入新材料；上一轮的材料即便仍有效也不自动回流。
+CREATE TABLE IF NOT EXISTS daily_topic_round_materials (
+    id           TEXT PRIMARY KEY,
+    persona_id   TEXT NOT NULL,
+    topic_id     TEXT NOT NULL REFERENCES daily_topics (id) ON DELETE RESTRICT,
+    round_no     INTEGER NOT NULL CHECK (round_no >= 1),
+    material_id  TEXT NOT NULL REFERENCES daily_material_pool (id) ON DELETE RESTRICT,
+    judgement_id TEXT NOT NULL
+                 REFERENCES daily_material_judgements (id) ON DELETE RESTRICT,
+    added_at     TEXT NOT NULL,
+    UNIQUE (topic_id, round_no, material_id)
+);
+CREATE INDEX IF NOT EXISTS idx_daily_topic_round_materials_round
+    ON daily_topic_round_materials (topic_id, round_no, added_at);
+
+-- ─────────────────────────────────────────────────────────────
+-- 人工恢复入口（v106）：轮次账本 + 人工操作留痕
+--
+-- 两张表各解决一件别处表达不了的事：
+--   rounds      一轮从开到关的时间、结束原因、人数、由谁开/关
+--   manual_ops  一次人工动作的幂等键与结果（重复执行不再开一轮、不再发一次）
+--
+-- 都只增不改：关掉的行不再动，旧轮的起止与结束原因留在原处；材料与产物
+-- 证据本来就在 round_materials / synthesis_runs / digest_revisions 里，按
+-- round_no 关联，不需要在这里复制一份。
+-- ─────────────────────────────────────────────────────────────
+
+CREATE TABLE IF NOT EXISTS daily_topic_rounds (
+    id            TEXT PRIMARY KEY,
+    persona_id    TEXT NOT NULL REFERENCES daily_personas (id) ON DELETE RESTRICT,
+    topic_id      TEXT NOT NULL REFERENCES daily_topics (id) ON DELETE RESTRICT,
+    round_no      INTEGER NOT NULL CHECK (round_no >= 1),
+    -- candidate：主题还是候选时攒材料的那一轮，14 天期限、到期即不能发布。
+    -- update：主题已转正、给已有摘要攒增量材料的那一轮，168 小时只是**最长等待
+    -- 触发线**，不是硬截止——等不到量也要看一次，等到了随时可以看。
+    kind          TEXT NOT NULL DEFAULT 'candidate'
+                  CHECK (kind IN ('candidate', 'update')),
+    started_at    TEXT NOT NULL,
+    -- candidate：本轮首次积累 + 14 天；update：本轮最早一份材料的**原归属时间**
+    -- + 168 小时。两者含义不同，所以不能共用 daily_topics.round_expires_at。
+    expires_at    TEXT NOT NULL,
+    -- 关闭前为 NULL。close_reason 只描述"这一轮怎么结束的"，不改主题状态。
+    closed_at     TEXT,
+    close_reason  TEXT CHECK (close_reason IN ('published', 'released_expired',
+                                              'declined', 'reopened_manually',
+                                              'new_material_after_archive',
+                                              'updated', 'no_change')),
+    close_detail  TEXT NOT NULL DEFAULT '',
+    member_count  INTEGER NOT NULL DEFAULT 0 CHECK (member_count >= 0),
+    -- 谁开的 / 谁关的：软引用 daily_topic_manual_ops(id)，自动流程与脚本为 NULL。
+    opened_op_id  TEXT,
+    closed_op_id  TEXT,
+    UNIQUE (topic_id, round_no)
+);
+CREATE INDEX IF NOT EXISTS idx_daily_topic_rounds_topic
+    ON daily_topic_rounds (persona_id, topic_id, round_no DESC);
+-- 一个主题同时只能有一个**未关闭的更新轮**。积压接入靠这条索引兜住"重复建轮"：
+-- 并发两次接入，第二次会撞索引而不是写出第二个更新轮（代码里还有一次查重复核）。
+CREATE UNIQUE INDEX IF NOT EXISTS uq_daily_topic_rounds_open_update
+    ON daily_topic_rounds (topic_id)
+    WHERE kind = 'update' AND closed_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS daily_topic_manual_ops (
+    id              TEXT PRIMARY KEY,
+    persona_id      TEXT NOT NULL REFERENCES daily_personas (id) ON DELETE RESTRICT,
+    topic_id        TEXT NOT NULL REFERENCES daily_topics (id) ON DELETE RESTRICT,
+    kind            TEXT NOT NULL
+                    CHECK (kind IN ('reopen_round', 'accept_expired_artifact')),
+    -- 外部给的稳定串。同一个人工动作重复提交靠它认出，不靠"看起来像"。
+    idempotency_key TEXT NOT NULL,
+    -- claimed 只在"接受逾期产物"里出现：发布在另一笔事务里，认领要先落库；
+    -- 重开轮次整笔一次提交，写进来就是 done。
+    state           TEXT NOT NULL DEFAULT 'claimed'
+                    CHECK (state IN ('claimed', 'done', 'failed')),
+    request         TEXT NOT NULL,
+    result          TEXT NOT NULL DEFAULT '',
+    note            TEXT NOT NULL DEFAULT '',
+    created_at      TEXT NOT NULL,
+    finished_at     TEXT,
+    UNIQUE (topic_id, kind, idempotency_key)
+);
+CREATE INDEX IF NOT EXISTS idx_daily_topic_manual_ops_topic
+    ON daily_topic_manual_ops (topic_id, created_at DESC);
+
+-- ─────────────────────────────────────────────────────────────
+-- 已有摘要的增量更新（v107 建表，v108 起写入）：覆盖检查的证据
+--
+-- 两张表只增不改：一次检查一行、一份材料一条结论。**结论不改材料状态**——
+-- 判定"这份材料已被摘要覆盖"是证据，释放动作留到综合提交那一笔与版本校验
+-- 同事务写，否则版本一变就会出现"凭旧判断释放了材料"。
+--
+-- 写入方是 ``daily_topic_coverage``：small model 一份材料一条结论，写完就走，
+-- 不改判定、不改 T1、不建摘要版本。没有结论的材料也要有一行（``unclear``），
+-- 否则"检查完了"这件事就没有凭据。
+-- ─────────────────────────────────────────────────────────────
+
+CREATE TABLE IF NOT EXISTS daily_topic_coverage_checks (
+    id               TEXT PRIMARY KEY,
+    persona_id       TEXT NOT NULL,
+    topic_id         TEXT NOT NULL REFERENCES daily_topics (id) ON DELETE RESTRICT,
+    run_id           TEXT NOT NULL
+                     REFERENCES daily_topic_synthesis_runs (id) ON DELETE RESTRICT,
+    -- 这次判"覆盖"依据的是哪一版摘要：版本 + 正文哈希，两者缺一不可。
+    base_revision_id TEXT NOT NULL
+                     REFERENCES daily_topic_digest_revisions (id) ON DELETE RESTRICT,
+    base_sha256      TEXT NOT NULL CHECK (length(base_sha256) = 64),
+    model_role       TEXT NOT NULL DEFAULT 'material_judge',
+    model_name       TEXT NOT NULL DEFAULT '',
+    prompt_version   TEXT NOT NULL DEFAULT '',
+    input_digest     TEXT NOT NULL CHECK (length(input_digest) = 64),
+    item_count       INTEGER NOT NULL DEFAULT 0 CHECK (item_count >= 0),
+    covered_count    INTEGER NOT NULL DEFAULT 0 CHECK (covered_count >= 0),
+    created_at       TEXT NOT NULL,
+    UNIQUE (run_id, input_digest)
+);
+CREATE INDEX IF NOT EXISTS idx_daily_topic_coverage_checks_topic
+    ON daily_topic_coverage_checks (topic_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS daily_topic_coverage_items (
+    id                 TEXT PRIMARY KEY,
+    check_id           TEXT NOT NULL
+                       REFERENCES daily_topic_coverage_checks (id) ON DELETE RESTRICT,
+    material_id        TEXT NOT NULL
+                       REFERENCES daily_material_pool (id) ON DELETE RESTRICT,
+    -- 送检时那份 T1 的版本：换了版本，这条结论就不再成立。
+    revision_id        TEXT NOT NULL,
+    judgement_id       TEXT NOT NULL
+                       REFERENCES daily_material_judgements (id) ON DELETE RESTRICT,
+    -- covered：本次送检的全部主题相关信息都已在本版摘要里；
+    -- new：明确有新增；unclear：部分覆盖、拿不准、自相矛盾，一律交大模型。
+    verdict            TEXT NOT NULL CHECK (verdict IN ('covered', 'new', 'unclear')),
+    -- covered 必须引一句摘要原文。程序只校验"这句确实在本版正文里"——
+    -- 那是结构校验，不是语义证明。
+    basis              TEXT NOT NULL DEFAULT '',
+    cited_paragraphs   TEXT NOT NULL DEFAULT '[]',
+    reason             TEXT NOT NULL DEFAULT '',
+    created_at         TEXT NOT NULL,
+    UNIQUE (check_id, material_id),
+    CHECK (json_valid(cited_paragraphs))
+);
+CREATE INDEX IF NOT EXISTS idx_daily_topic_coverage_items_material
+    ON daily_topic_coverage_items (material_id, created_at DESC);
+
+
+-- ─────────────────────────────────────────────────────────────
+-- 召回底座（v110，docs/26 §四）：四张索引表，全部是派生数据。
+-- 权威数据（批次 T1、主题摘要、材料池）一行不动；索引坏了按任务重建。
+-- 本段只建表：写入方是 ``daily_recall_index``（登记/领取/构建）与后续
+-- 检索步骤（daily_recall_state 的同轮预留）。旧召回的
+-- ``daily_memory_recall_state``（全局冷却）与 ``daily_memory_embeddings``
+-- （整篇向量）保留不删，但新链路不读它们的冷却与整篇向量数据。
+-- ─────────────────────────────────────────────────────────────
+
+CREATE TABLE IF NOT EXISTS daily_recall_index_jobs (
+    id                 TEXT PRIMARY KEY,
+    persona_id         TEXT NOT NULL,
+    source_kind        TEXT NOT NULL CHECK (source_kind IN ('batch', 'topic_digest')),
+    entity_id          TEXT NOT NULL,
+    target_revision_id TEXT NOT NULL,
+    body_sha256        TEXT NOT NULL CHECK (length(body_sha256) = 64),
+    parser_version     TEXT NOT NULL,
+    embedding_model    TEXT NOT NULL DEFAULT '',
+    generation         INTEGER NOT NULL CHECK (generation >= 1),
+    status             TEXT NOT NULL DEFAULT 'pending'
+                       CHECK (status IN ('pending', 'running', 'retry',
+                                         'succeeded', 'superseded', 'failed')),
+    attempts           INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+    next_retry_at      TEXT,
+    lease_token        TEXT,
+    lease_until        TEXT,
+    last_error         TEXT NOT NULL DEFAULT '',
+    created_at         TEXT NOT NULL,
+    updated_at         TEXT NOT NULL,
+    started_at         TEXT,
+    finished_at        TEXT,
+    -- 任务指纹（docs/26 §五）：同指纹重复登记返回已有任务。
+    UNIQUE (source_kind, entity_id, target_revision_id, body_sha256,
+            parser_version, embedding_model)
+);
+CREATE INDEX IF NOT EXISTS idx_daily_recall_index_jobs_claim
+    ON daily_recall_index_jobs (status, next_retry_at, created_at);
+CREATE INDEX IF NOT EXISTS idx_daily_recall_index_jobs_entity
+    ON daily_recall_index_jobs (persona_id, source_kind, entity_id);
+
+-- 段落派生索引。revision_id 按来源指向 daily_memory_revisions 或
+-- daily_topic_digest_revisions（SQLite 无法对多态外键加 REFERENCES，
+-- 由 source_kind CHECK + 写入方保证）。重建以"代次"为单位：新代次段落
+-- 全部落库并核验后，同事务把旧代次整体 superseded（原子切换）。
+CREATE TABLE IF NOT EXISTS daily_recall_passages (
+    id              TEXT PRIMARY KEY,
+    persona_id      TEXT NOT NULL,
+    source_kind     TEXT NOT NULL CHECK (source_kind IN ('batch', 'topic_digest')),
+    memory_id       TEXT,
+    topic_id        TEXT,
+    digest_id       TEXT,
+    entity_id       TEXT NOT NULL,
+    revision_id     TEXT NOT NULL,
+    paragraph_no    INTEGER NOT NULL CHECK (paragraph_no >= 1),
+    char_start      INTEGER NOT NULL CHECK (char_start >= 0),
+    char_end        INTEGER NOT NULL CHECK (char_end >= char_start),
+    parser_version  TEXT NOT NULL,
+    generation      INTEGER NOT NULL CHECK (generation >= 1),
+    body_sha256     TEXT NOT NULL CHECK (length(body_sha256) = 64),
+    passage_sha256  TEXT NOT NULL CHECK (length(passage_sha256) = 64),
+    content         TEXT NOT NULL,
+    state           TEXT NOT NULL DEFAULT 'active'
+                    CHECK (state IN ('active', 'superseded')),
+    created_at      TEXT NOT NULL,
+    UNIQUE (revision_id, parser_version, generation, paragraph_no),
+    CHECK ((source_kind = 'batch' AND memory_id IS NOT NULL
+            AND topic_id IS NULL AND digest_id IS NULL)
+        OR (source_kind = 'topic_digest' AND topic_id IS NOT NULL
+            AND digest_id IS NOT NULL AND memory_id IS NULL))
+);
+CREATE INDEX IF NOT EXISTS idx_daily_recall_passages_entity
+    ON daily_recall_passages (persona_id, source_kind, entity_id, state);
+CREATE INDEX IF NOT EXISTS idx_daily_recall_passages_passage_sha
+    ON daily_recall_passages (passage_sha256);
+
+-- 段落向量。同段落内容换版本后 passage_id 会变；向量复用走
+-- passage_sha256 + model 的内容寻址（见 daily_recall_index._compute_vectors）。
+CREATE TABLE IF NOT EXISTS daily_recall_passage_embeddings (
+    passage_id      TEXT NOT NULL
+                    REFERENCES daily_recall_passages (id) ON DELETE RESTRICT,
+    model           TEXT NOT NULL,
+    dimensions      INTEGER NOT NULL CHECK (dimensions > 0),
+    vector_json     TEXT NOT NULL CHECK (json_valid(vector_json)),
+    passage_sha256  TEXT NOT NULL CHECK (length(passage_sha256) = 64),
+    created_at      TEXT NOT NULL,
+    PRIMARY KEY (passage_id, model)
+);
+
+-- 同轮预留与观测（docs/26 §四4）：**不保存也不执行全局冷却**——同一记忆
+-- 后续轮次仍可召回，这里只防同一轮并发重复注入。旧表的 cooldown 列不迁移。
+CREATE TABLE IF NOT EXISTS daily_recall_state (
+    persona_id       TEXT NOT NULL,
+    source_kind      TEXT NOT NULL CHECK (source_kind IN ('batch', 'topic_digest')),
+    entity_id        TEXT NOT NULL,
+    revision_id      TEXT NOT NULL,
+    reserved_turn_id TEXT,
+    reserved_until   TEXT,
+    last_recalled_at TEXT,
+    recall_count     INTEGER NOT NULL DEFAULT 0 CHECK (recall_count >= 0),
+    updated_at       TEXT NOT NULL,
+    PRIMARY KEY (persona_id, source_kind, entity_id),
+    CHECK (reserved_until IS NULL OR reserved_turn_id IS NOT NULL)
+);
+CREATE INDEX IF NOT EXISTS idx_daily_recall_state_reservation
+    ON daily_recall_state (persona_id, reserved_until)
+    WHERE reserved_turn_id IS NOT NULL;

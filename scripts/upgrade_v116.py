@@ -7,7 +7,7 @@ daily_turn_context_items）加配套索引，不改任何旧表、不动任何�
 
 用法（只指向备份副本验证后，再指真实库）::
 
-    /opt/aevora/backend/.venv/bin/python scripts/upgrade_v116.py <库路径>
+    /opt/Aevora/backend/.venv/bin/python scripts/upgrade_v116.py <库路径>
 
 升级前请先备份库文件（含 -wal / -shm）。
 """

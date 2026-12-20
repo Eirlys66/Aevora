@@ -16,43 +16,15 @@ from .clock import utcnow_iso
 
 
 class EventType:
-    """首版事件类型白名单。新增类型必须同步更新前端类型定义与文档。"""
+    """现役写入事件类型白名单。
+
+    2026-12-20 旧提单运行代码清理后，仅保留修理区仍在写入的事件常量；
+    read_events / latest_seq 不按本枚举过滤，继续完整兼容读取历史事件行。
+    """
 
     PROJECT_CREATED = "project.created"
     PROJECT_UPDATED = "project.updated"
-
     TASK_CREATED = "task.created"
-    TASK_PHASE_CHANGED = "task.phase_changed"
-
-    MESSAGE_CREATED = "message.created"
-
-    PROPOSAL_CREATED = "proposal.created"
-    PROPOSAL_CONFIRMED = "proposal.confirmed"
-    PROPOSAL_SUPERSEDED = "proposal.superseded"
-
-    AUTHORIZATION_GRANTED = "authorization.granted"
-    AUTHORIZATION_INVALIDATED = "authorization.invalidated"
-    DEFAULT_CONSENT_DAILY_ACK = "authorization.default_consent_daily_ack"
-
-    JOB_ENQUEUED = "job.enqueued"
-    JOB_LEASED = "job.leased"
-    JOB_STATUS_CHANGED = "job.status_changed"
-    JOB_CANCEL_REQUESTED = "job.cancel_requested"
-    JOB_PROCESS_STARTED = "job.process.started"
-    JOB_PROCESS_OUTPUT = "job.process.output"
-    JOB_PROCESS_FINISHED = "job.process.finished"
-    JOB_RECOVERY_REPORT = "job.recovery_report"
-    JOB_HEARTBEAT_LOST = "job.heartbeat_lost"
-    JOB_ARTIFACT_REGISTERED = "job.artifact_registered"
-    JOB_ARTIFACT_SKIPPED = "job.artifact_skipped"
-
-    # 核实通道（v5）。分开两个类型而不是复用 job.status_changed：
-    # 前者只是"状态变了"，这里还要说清"是谁、凭什么、改判了第几次"。
-    # 一次核实只产生**一条**事件：首条是 recorded，改判是 revised，两者都带 from_status。
-    JOB_VERIFICATION_RECORDED = "job.verification_recorded"
-    JOB_VERIFICATION_REVISED = "job.verification_revised"
-
-    ARTIFACT_CREATED = "artifact.created"
 
     @classmethod
     def all(cls) -> Iterable[str]:

@@ -1,53 +1,99 @@
 @font-face {
   font-family: AevoraUISans;
-  src: url('/ui/sans.ttf?v=ec4a7a1bfd0e') format('truetype');
+  src: url('/ui/sans.ttf?v=6874d4750b9a') format('truetype');
   font-weight: 400;
   font-display: swap;
+}
+/* Small local supplement; keep the original subset and its metrics intact. */
+@font-face {
+  font-family: AevoraUISans;
+  src: url('/ui/sampling-sans.ttf?v=c218b0b40307') format('truetype');
+  font-weight: 400;
+  font-display: swap;
+  unicode-range: U+501F, U+627F, U+6E29;
+}
+
+/* 2026-12-13 温室花房与列车主题文案补字；现有子集与字宽保持不变。 */
+@font-face {
+  font-family: AevoraUISans;
+  src: url('/ui/extra-sans.ttf?v=41f85704a95a') format('truetype');
+  font-weight: 400;
+  font-display: swap;
+  unicode-range: U+4E03,U+5012,U+51A0,U+51B7,U+5374,U+53A2,U+53E4,U+5524,U+5BA4,U+5E2D,U+5E8A,U+654F,U+6696,U+67B6,U+682A,U+683D,U+6FC0,U+73BB,U+7483,U+76AE,U+76C6,U+7EB8,U+7EFF,U+7F8A,U+80B2,U+8131,U+82D7,U+9075,U+94DC,U+9EC4,U+9F20;
 }
 
 @font-face {
   font-family: AevoraUISerif;
-  src: url('/ui/serif.ttf?v=a4a30713e57d') format('truetype');
+  src: url('/ui/extra-serif.ttf?v=3ebadf2e537e') format('truetype');
+  font-weight: 400;
+  font-display: swap;
+  unicode-range: U+4E03,U+5012,U+51A0,U+51B7,U+5374,U+53A2,U+53E4,U+5524,U+5BA4,U+5E2D,U+5E8A,U+654F,U+6696,U+67B6,U+682A,U+683D,U+6FC0,U+73BB,U+7483,U+76AE,U+76C6,U+7EB8,U+7EFF,U+7F8A,U+80B2,U+8131,U+82D7,U+9075,U+94DC,U+9EC4,U+9F20;
+}
+
+@font-face {
+  font-family: AevoraUISerif;
+  src: url('/ui/serif.ttf?v=ec97a34daa2d') format('truetype');
   font-weight: 400;
   font-display: swap;
 }
 
-/* Shared tokens also drive legacy surfaces; illustrated covers keep their own palette. */
+/* Domain names and memory status labels; existing glyphs and metrics stay intact. */
+@font-face {
+  font-family: AevoraUISans;
+  src: url('/ui/memory-sans.ttf?v=d69d3f4a017d') format('truetype');
+  font-weight: 400;
+  font-display: swap;
+  unicode-range: U+4E50, U+4EB2, U+4F11, U+5065, U+5174, U+53CB, U+552F, U+5A31, U+5B66, U+5BB6, U+5C45, U+5EB7, U+5F7B, U+5F7C, U+5FF5, U+62BD, U+649E, U+65C5, U+670B, U+672B, U+6897, U+6B8B, U+6C14, U+6C34, U+6CE2, U+6D89, U+6E83, U+6EF4, U+7231, U+73A9, U+7410, U+767D, U+767E, U+7720, U+7761, U+7814, U+793E, U+79D8, U+7A76, U+7CB9, U+7EAA, U+7ED5, U+8D56, U+8DA3, U+903B, U+9063, U+95FB, U+97F3, U+98DF, U+996E;
+}
+
+@font-face {
+  font-family: AevoraUISerif;
+  src: url('/ui/memory-serif.ttf?v=cfc3e6d5b969') format('truetype');
+  font-weight: 400;
+  font-display: swap;
+  unicode-range: U+4E50, U+4EB2, U+4F11, U+5065, U+5174, U+53CB, U+552F, U+5A31, U+5B66, U+5BB6, U+5C45, U+5EB7, U+5F7B, U+5F7C, U+5FF5, U+62BD, U+649E, U+65C5, U+670B, U+672B, U+6897, U+6B8B, U+6C14, U+6C34, U+6CE2, U+6D89, U+6E83, U+6EF4, U+7231, U+73A9, U+7410, U+767D, U+767E, U+7720, U+7761, U+7814, U+793E, U+79D8, U+7A76, U+7CB9, U+7EAA, U+7ED5, U+8D56, U+8DA3, U+903B, U+9063, U+95FB, U+97F3, U+98DF, U+996E;
+}
+
+/* Unified vintage train carriage palette (warm parchment × carriage pine green × antique brass). */
 :root {
-  --ui-base: #f2edf5;
-  --ui-panel: #fbf8fa;
-  --ui-field: #f2edf4;
-  --ui-ink: #51495f;
-  --ui-muted: #74657f;
-  --ui-quiet: #75667f;
-  --ui-primary: #79658c;
-  --ui-primary-ink: #fff;
-  --ui-primary-hover: #6c587e;
-  --ui-line: #d2c6dc;
-  --ui-edge: #ffffffd9;
-  --ui-gold: #b9a17b;
-  --ui-focus: #8c779f;
-  --ui-symbol-bg: #e6ddeb;
-  --ui-symbol: #9e87b0;
-  --ui-success: #526c5e;
-  --ui-success-bg: #e7eee8;
-  --ui-error: #945268;
-  --ui-error-bg: #f3e4e9;
-  --ui-shadow: 0 18px 64px -20px #78618440;
-  --ui-backdrop: #332e4369;
+  --train-green: #244638;
+  --train-paper: #f4efe3;
+  --train-brass: #a28243;
+  --train-ink: #233a31;
+  --ui-base: #f4efe3;
+  --ui-panel: #fcf8ee;
+  --ui-field: #f4efe3;
+  --ui-ink: #233a31;
+  --ui-muted: #5b6559;
+  --ui-quiet: #666b5d;
+  --ui-primary: #315442;
+  --ui-primary-ink: #fffaf0;
+  --ui-primary-hover: #244638;
+  --ui-line: #c7bc9e;
+  --ui-edge: #d8ccb0d9;
+  --ui-gold: #a28243;
+  --ui-focus: #55755d;
+  --ui-symbol-bg: #e7e7d7;
+  --ui-symbol: #887344;
+  --ui-success: #2f5e42;
+  --ui-success-bg: #e2eee5;
+  --ui-error: #934542;
+  --ui-error-bg: #f6e6e4;
+  --ui-shadow: 0 18px 64px -20px #24463838;
+  --ui-backdrop: #233a3169;
   --ui-serif: AevoraUISerif, 'Songti SC', 'Noto Serif CJK SC', serif;
   --ui-scheme: light;
-  --ui-panel-alt: #e9e2ef;
-  --ui-line-soft: #e1d8e7;
-  --ui-selection: #e5dbea;
-  --ui-info: #66567e;
-  --ui-info-bg: #eae3f0;
-  --ui-success-line: #b8cbbc;
-  --ui-warning: #806b47;
-  --ui-warning-bg: #f1e9da;
-  --ui-warning-line: #d7c6a7;
-  --ui-error-line: #d2adb9;
-  --ui-high: #945268;
+  --ui-panel-alt: #ece5d5;
+  --ui-line-soft: #dfd6be;
+  --ui-selection: #e1e8dc;
+  --ui-info: #395c4e;
+  --ui-info-bg: #e3ece6;
+  --ui-success-line: #a7c5b1;
+  --ui-warning: #806230;
+  --ui-warning-bg: #f4ead6;
+  --ui-warning-line: #d4bc8c;
+  --ui-error-line: #d7aaa6;
+  --ui-high: #934542;
   color-scheme: light;
 }
 
@@ -61,39 +107,43 @@
 }
 
 :root[data-aevora-theme='dark'] {
-  --ui-base: #1b1d30;
-  --ui-panel: #292a40;
-  --ui-field: #222436;
-  --ui-ink: #eee8f0;
-  --ui-muted: #b6adc4;
-  --ui-quiet: #a59ab5;
-  --ui-primary: #b9a4ce;
-  --ui-primary-ink: #282236;
-  --ui-primary-hover: #c8b5da;
-  --ui-line: #b7a5d02e;
-  --ui-edge: #e4d4f12e;
-  --ui-gold: #c5b18f;
-  --ui-focus: #c3abd7;
-  --ui-symbol-bg: #3b364c;
-  --ui-symbol: #c7b1da;
-  --ui-success: #abc9b8;
-  --ui-success-bg: #34473f;
-  --ui-error: #deb0bf;
-  --ui-error-bg: #503a49;
-  --ui-shadow: 0 18px 64px -20px #0f102066;
-  --ui-backdrop: #0d0e1b99;
+  --train-green: #93b89c;
+  --train-paper: #161d19;
+  --train-brass: #d2b274;
+  --train-ink: #f0eadc;
+  --ui-base: #161d19;
+  --ui-panel: #1f2923;
+  --ui-field: #1a231e;
+  --ui-ink: #f0eadc;
+  --ui-muted: #b0b8a8;
+  --ui-quiet: #8f9a89;
+  --ui-primary: #93b89c;
+  --ui-primary-ink: #15211a;
+  --ui-primary-hover: #a7cab0;
+  --ui-line: #c5b68e2e;
+  --ui-edge: #d8c39433;
+  --ui-gold: #d2b274;
+  --ui-focus: #a3c4aa;
+  --ui-symbol-bg: #2a342c;
+  --ui-symbol: #d2b274;
+  --ui-success: #9ec8ad;
+  --ui-success-bg: #253b2e;
+  --ui-error: #e2a49f;
+  --ui-error-bg: #442827;
+  --ui-shadow: 0 18px 64px -20px #090e0b80;
+  --ui-backdrop: #0b100da6;
   --ui-scheme: dark;
-  --ui-panel-alt: #323047;
-  --ui-line-soft: #b7a5d01c;
-  --ui-selection: #40394f;
-  --ui-info: #c5b5df;
-  --ui-info-bg: #373149;
-  --ui-success-line: #5a7d69;
-  --ui-warning: #d6c19a;
-  --ui-warning-bg: #494435;
-  --ui-warning-line: #87775b;
-  --ui-error-line: #896473;
-  --ui-high: #deb0bf;
+  --ui-panel-alt: #27332c;
+  --ui-line-soft: #c5b68e1a;
+  --ui-selection: #2c3c33;
+  --ui-info: #a5c7b5;
+  --ui-info-bg: #24372f;
+  --ui-success-line: #4d755d;
+  --ui-warning: #dec28a;
+  --ui-warning-bg: #3e3522;
+  --ui-warning-line: #856d42;
+  --ui-error-line: #8d5552;
+  --ui-high: #e2a49f;
   color-scheme: dark;
 }
 
@@ -118,7 +168,7 @@
 .aevora-dialog[open] { display: flex; flex-direction: column; }
 .aevora-dialog::backdrop { background: var(--ui-backdrop); }
 .aevora-dialog-heading { position: relative; isolation: isolate; flex: none; padding: 27px 28px 20px; border-bottom: 1px solid var(--ui-line); }
-.aevora-dialog-atmosphere { position: absolute; inset: 0; z-index: -1; pointer-events: none; background: linear-gradient(100deg, #fbf8fac4, #f2edf540), url('/daily-home/background.webp') center 20% / cover; opacity: .45; }
+.aevora-dialog-atmosphere { position: absolute; inset: 0; z-index: -1; pointer-events: none; background: linear-gradient(100deg, #fcf8eec4, #f4efe340), url('/daily-home/background.webp') center 20% / cover; opacity: .45; }
 [data-aevora-theme='dark'] .aevora-dialog-atmosphere { opacity: .10; filter: grayscale(1); }
 .aevora-heading-row { display: flex; align-items: center; gap: 13px; }
 .aevora-heading-symbol { flex: none; color: var(--ui-gold); font: 33px Georgia, serif; line-height: 1; }
@@ -129,7 +179,7 @@
 .aevora-icon-button { display: grid; place-items: center; width: 44px; height: 44px; flex: none; padding: 10px; border: 1px solid var(--ui-line); border-radius: 50%; background: var(--ui-panel); color: var(--ui-muted); transition: background .18s, border-color .18s; }
 .aevora-icon-button svg, .aevora-select-wrap svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; }
 .aevora-dialog-content { flex: 1; min-height: 0; padding: 22px 28px 25px; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--ui-line) transparent; }
-.aevora-panel { border: 1px solid var(--ui-edge); border-radius: 22px; background: var(--ui-panel); box-shadow: 0 5px 18px -14px #62507135, inset 0 1px 0 #ffffff0a; }
+.aevora-panel { border: 1px solid var(--ui-edge); border-radius: 22px; background: var(--ui-panel); box-shadow: 0 5px 18px -14px #2446382b, inset 0 1px 0 #ffffff0a; }
 .aevora-field { display: flex; flex-direction: column; gap: 8px; min-width: 0; color: var(--ui-ink); font-size: 13px; }
 .aevora-field :where(input, select) { width: 100%; min-width: 0; height: 44px; padding: 0 12px; border: 1px solid var(--ui-line); border-radius: 11px; background: var(--ui-field); color: var(--ui-ink); font-size: 14px; transition: border-color .18s, background .18s; }
 .aevora-field input::placeholder { color: var(--ui-quiet); opacity: 1; }

@@ -5,6 +5,8 @@ without a frozen revision are explicitly current associations, never old evidenc
 """
 from __future__ import annotations
 
+from . import daily_memory_store
+
 import json
 import hashlib
 from datetime import datetime, timedelta, timezone
@@ -13,22 +15,19 @@ import sqlite3
 from contextlib import contextmanager
 
 from ..config import Settings
-from ..errors import Conflict, InvalidRequest, NotFound
-from . import daily_memories
+from ..errors import Conflict, InvalidRequest, NotFound, ServiceUnavailable
+from . import daily_emotion_cards, daily_self_awareness
 
 # Fixed identifiers only; no user input is interpolated as SQL identifiers.
 SPECS = {
     'batch': ('daily_distillations', None, None),
-    'memory': ('daily_memories', 'daily_memory_revisions', 'memory_id'),
     'card': ('daily_emotion_cards', 'daily_emotion_card_revisions', 'card_id'),
     'topic': ('daily_topics', 'daily_topic_digest_revisions', 'topic_id'),
     'cognition': ('daily_self_awareness', 'daily_self_awareness_revisions', 'self_awareness_id'),
     'core': ('daily_core_memories', 'daily_core_memory_revisions', 'core_memory_id'),
-    'material': ('daily_material_pool', None, None),
-    'run': ('daily_topic_synthesis_runs', None, None),
 }
-LABELS = {'batch': '整理批次', 'memory': '批次记忆', 'card': '心语卡', 'topic': '主题摘要',
-          'cognition': '认知', 'core': '核心记忆', 'material': '材料与归属', 'run': '主题处理记录'}
+LABELS = {'batch': '整理批次', 'card': '心语卡', 'topic': '主题摘要',
+          'cognition': '认知', 'core': '核心记忆'}
 
 
 @contextmanager
@@ -57,16 +56,21 @@ def _head(conn, persona, kind, ident):
     return dict(row)
 
 
-def listing(settings, persona, kind, *, offset=0, limit=25, query='', conversation=None, status='', since='', until=''):
+def listing(settings, persona, kind, *, offset=0, limit=25, query='', conversation=None, status='', since='', until='', domain_id=None):
     if kind not in SPECS:
         raise NotFound('没有这个记忆阶段')
     with reading(settings) as conn:
         _persona(conn, persona)
         table = SPECS[kind][0]
-        title = 'e.name' if kind == 'topic' else ('c.title' if kind == 'batch' else ('m.title' if kind == 'material' else ("'主题处理记录'" if kind == 'run' else 'e.title')))
-        joins = ' LEFT JOIN daily_conversations c ON c.id=e.conversation_id' if kind == 'batch' else (' LEFT JOIN daily_memories m ON m.id=e.memory_id' if kind == 'material' else '')
+        title = 'e.name' if kind == 'topic' else ('e.conversation_id' if kind == 'batch' else 'e.title')
         where, args = ['e.persona_id=?'], [persona]
-        if kind in ('memory', 'card', 'cognition', 'core'):
+        if domain_id:
+            if kind != 'topic':
+                raise InvalidRequest('此域筛选仅适用于主题摘要')
+            if not conn.execute('SELECT 1 FROM daily_domains WHERE id=? AND persona_id=?', (domain_id, persona)).fetchone():
+                raise NotFound('域不属于当前人格')
+            where.append('e.domain_id=?'); args.append(domain_id)
+        if kind in ('card', 'cognition', 'core'):
             where.append("e.status NOT IN ('deleted','delete_pending')")
         if query:
             where.append(f"{title} LIKE ? ESCAPE '\\'")
@@ -76,13 +80,11 @@ def listing(settings, persona, kind, *, offset=0, limit=25, query='', conversati
                 raise NotFound('会话不属于当前人格')
             if kind == 'batch':
                 where.append('e.conversation_id=?'); args.append(conversation)
-            elif kind == 'memory':
-                where.append('EXISTS(SELECT 1 FROM daily_distillations d WHERE d.t1_memory_id=e.id AND d.conversation_id=?)'); args.append(conversation)
             else:
-                raise InvalidRequest('会话筛选仅适用于整理批次和批次记忆')
-        stamp = 'e.started_at' if kind == 'run' else ('e.registered_at' if kind == 'material' else 'e.created_at')
+                raise InvalidRequest('会话筛选仅适用于整理批次')
+        stamp = 'e.created_at'
         if status:
-            where.append('e.state=?' if kind == 'material' else 'e.status=?')
+            where.append('e.status=?')
             args.append(status)
         for day, end in [(since, False), (until, True)]:
             if not day:
@@ -95,12 +97,12 @@ def listing(settings, persona, kind, *, offset=0, limit=25, query='', conversati
                 raise InvalidRequest('创建日期格式无效') from None
             where.append(f"julianday({stamp}) {'<' if end else '>='} julianday(?)")
             args.append(moment.astimezone(timezone.utc).isoformat())
-        sql = f' FROM {table} e{joins} WHERE ' + ' AND '.join(where)
+        sql = f' FROM {table} e WHERE ' + ' AND '.join(where)
         total = conn.execute('SELECT COUNT(*)' + sql, args).fetchone()[0]
         rows = conn.execute(f'SELECT e.*, {title} AS display_title{sql} ORDER BY {stamp} DESC,e.id DESC LIMIT ? OFFSET ?', (*args, limit, offset)).fetchall()
         items = [{'kind': kind, 'id': r['id'], 'title': r['display_title'] or LABELS[kind],
                   'status': r['status'] if 'status' in r.keys() else r['state'],
-                  'created_at': r['started_at'] if kind == 'run' else (r['registered_at'] if kind == 'material' else r['created_at']),
+                  'created_at': r['created_at'],
                   'revision_id': r['current_revision_id'] if 'current_revision_id' in r.keys() else None}
                  for r in rows]
         return {'items': items, 'total': total, 'offset': offset, 'has_more': offset + len(items) < total}
@@ -111,8 +113,12 @@ def overview(settings, persona):
         _persona(conn, persona)
         counts = {}
         for kind, (table, _, _) in SPECS.items():
-            where = " AND status NOT IN ('deleted','delete_pending')" if kind in ('memory', 'card', 'cognition', 'core') else ''
+            where = " AND status NOT IN ('deleted','delete_pending')" if kind in ('card', 'cognition', 'core') else ''
             counts[kind] = conn.execute(f'SELECT COUNT(*) FROM {table} WHERE persona_id=?{where}', (persona,)).fetchone()[0]
+        counts['atomic'] = conn.execute(
+            "SELECT COUNT(*) FROM daily_atomic_memories WHERE persona_id=? AND status<>'deleted'",
+            (persona,),
+        ).fetchone()[0]
         return {'counts': counts}
 
 
@@ -134,15 +140,19 @@ def revisions(settings, persona, kind, ident, *, offset=0):
         _, table, parent = SPECS[kind]
         if table is None:
             return {'items': [], 'has_more': False}
-        rows = conn.execute(f"SELECT id,title,revision_no,state,created_at FROM {table} WHERE {parent}=? AND persona_id=? AND state IN ('current','superseded') ORDER BY revision_no DESC LIMIT 31 OFFSET ?", (ident, persona, offset)).fetchall()
+        rows = conn.execute(f"SELECT id,title,revision_no,state,created_at,edit_actor FROM {table} WHERE {parent}=? AND persona_id=? AND state IN ('current','superseded') ORDER BY revision_no DESC LIMIT 31 OFFSET ?", (ident, persona, offset)).fetchall()
         return {'items': [dict(r) for r in rows[:30]], 'has_more': len(rows) > 30}
 
 
-def detail(settings, persona, kind, ident, *, revision=None, link_offset=0, expected_sha256=None):
+def detail(settings, persona, kind, ident, *, revision=None, link_offset=0, expected_sha256=None, offset_chars=0):
+    if kind == 'import_source':
+        return _import_source_detail(settings, persona, ident, offset_chars)
     with reading(settings) as conn:
         _persona(conn, persona)
         if kind in ('user', 'assistant'):
             return _message(conn, persona, kind, ident, expected_sha256)
+        if kind == 'atomic':
+            return _atomic_detail(conn, persona, ident, revision)
         head = _head(conn, persona, kind, ident)
         result = {'kind': kind, 'id': ident, 'title': head.get('title', head.get('name', LABELS[kind])),
                   'status': head.get('status', head.get('state', '')), 'body': '', 'edit_body': '',
@@ -160,18 +170,21 @@ def detail(settings, persona, kind, ident, *, revision=None, link_offset=0, expe
                 if row is None:
                     raise NotFound('该记录的正式版本不存在')
                 # File validation is shared with existing read paths; no repairs.
-                body = daily_memories._read_revision_file(settings, row)
+                body = daily_memory_store._read_revision_file(settings, row)
+                result['edit_actor'] = row['edit_actor']
                 result.update(body=body, revision_id=row['id'], revision_no=row['revision_no'], title=row['title'],
                               revision_state=row['state'], edit_body=body.removeprefix(f"# {row['title']}\n\n").rstrip('\n'))
-                result['editable'] = selected == current and head.get('status') == 'active' and kind in ('memory', 'card', 'cognition', 'core', 'topic')
+                if kind in ('card', 'cognition'):
+                    result['body'] = result['edit_body'] = daily_memory_store.markdown_body(body, row['title'])
+                result['editable'] = selected == current and head.get('status') == 'active' and kind in ('card', 'cognition', 'core', 'topic')
                 if selected != current:
                     result['notes'].append('正在查看历史版本；编辑请先回到当前版本。')
             elif revision:
                 raise NotFound('该记录尚无正式版本')
         if result['revision_id']:
             actor = None
-            if kind in ('memory', 'card'):
-                field = 'memory_revision_id' if kind == 'memory' else 'card_revision_id'
+            if kind == 'card':
+                field = 'card_revision_id'
                 actor = conn.execute(f"SELECT 1 FROM daily_memory_events WHERE persona_id=? AND {field}=? AND json_extract(payload,'$.edit_actor')='owner' LIMIT 1", (persona, result['revision_id'])).fetchone()
             elif kind == 'cognition':
                 actor = conn.execute("SELECT 1 FROM daily_self_awareness_events WHERE persona_id=? AND revision_id=? AND json_extract(payload,'$.edit_actor')='owner' LIMIT 1", (persona, result['revision_id'])).fetchone()
@@ -179,91 +192,68 @@ def detail(settings, persona, kind, ident, *, revision=None, link_offset=0, expe
                 actor = conn.execute("SELECT 1 FROM daily_core_memory_events WHERE persona_id=? AND json_extract(payload,'$.revision_id')=? AND json_extract(payload,'$.edit_actor')='owner' LIMIT 1", (persona, result['revision_id'])).fetchone()
             elif kind == 'topic':
                 actor = row['model_role'] == 'owner'
-            if actor:
+            if actor and not result.get('edit_actor'):
+                result['edit_actor'] = 'owner'
+            if result.get('edit_actor') == 'owner':
                 result['notes'].append('本版为人工修订，保留原版本及来源；未自动重写下游。')
+            elif result.get('edit_actor') in ('assistant', 'nightly'):
+                result['notes'].append('本版由' + {'assistant': '助手', 'nightly': '后台整理'}[result['edit_actor']] + '写入；保留版本与来源。')
         if kind == 'batch':
             result['title'] = '整理批次 · ' + head['created_at']
-            result['body'] = head.get('result_body') or ''
-            result['notes'] += [f"处理 {head['message_count']} 条消息；触发方式：" + {'existing_auto':'对话积累触发','idle_auto':'空闲触发','manual':'手动整理','recovery':'恢复处理'}.get(head['trigger_source'], '未记录'),
-                                '这里显示批次当时暂存的产物；正式记忆的后续修订见关联批次记忆。']
-            if head.get('error_code'): result['notes'].append('错误：' + head['error_code'])
-            if head.get('t1_memory_id'): links.append(_link('memory', head['t1_memory_id'], '查看批次记忆', '当前产物（可能已有修订）'))
+            result['conversation_id'] = head['conversation_id']
+            result['notes'].append(f"处理 {head['message_count']} 条消息；触发方式：" + {'existing_auto':'对话积累触发','idle_auto':'空闲触发','manual':'手动整理','recovery':'恢复处理'}.get(head['trigger_source'], '未记录'))
+            if head.get('error_code'):
+                result['notes'].append('错误：' + head['error_code'])
+            if head.get('output_kind') == 'atomic':
+                _atomic_batch_outputs(conn, persona, head, result)
+            else:
+                result['notes'].append('旧版产物已停用；保留批次冻结原文供历史查看。')
             scope = _json(head.get('scope_json'), {})
-            source_messages = scope.get('messages') if isinstance(scope, dict) else None
-            if not isinstance(source_messages, list):
+            messages = scope.get('messages') if isinstance(scope, dict) else None
+            if not isinstance(messages, list):
                 result['notes'].append('批次来源记录缺失或损坏，无法确认历史输入。')
-                source_messages = []
-            for item in source_messages:
+                messages = []
+            for item in messages:
                 if not isinstance(item, dict) or not item.get('message_id'):
                     result['notes'].append('部分来源记录不完整，未补造来源。')
                     continue
                 if item.get('kind') in ('user', 'assistant'):
                     link = _link(item['kind'], item['message_id'], '原始用户消息' if item['kind'] == 'user' else '原始助手回复', '批次冻结来源')
-                    link['expected_sha256'] = item.get('content_sha256'); links.append(link)
+                    link['expected_sha256'] = item.get('content_sha256')
+                    links.append(link)
                     if not link['expected_sha256']:
                         result['notes'].append('旧来源未保存正文哈希，只能查看保留原文，无法核实当时输入。')
             result['notes'].append('来源消息按批次保存的哈希核验；不把当前正文当作已核实的历史输入。')
-        elif kind in ('memory', 'card') and result['revision_id']:
-            for source in daily_memories._revision_sources(conn, kind, result['revision_id']):
+        elif kind == 'card' and result['revision_id']:
+            for source in daily_emotion_cards._revision_sources(conn, 'card', result['revision_id']):
                 links.append(_link(source['kind'], source['id'], '用户原话' if source['kind'] == 'user' else '助手回复', '本版直接来源'))
-            if kind == 'memory':
-                if head.get('memory_kind') != 'batch':
-                    result['notes'].append('这是独立创建的一般记忆，不是对话批次整理的产物。')
-                for row in conn.execute('SELECT id,revision_id FROM daily_material_pool WHERE memory_id=? AND persona_id=? ORDER BY registered_at DESC LIMIT 501', (ident, persona)):
-                    links.append(_link('material', row['id'], '材料与归属', '该版本的材料' if row['revision_id'] == result['revision_id'] else '其他版本的材料'))
-                for row in conn.execute('SELECT id FROM daily_distillations WHERE t1_memory_id=? AND persona_id=? ORDER BY created_at DESC LIMIT 501', (ident, persona)):
-                    links.append(_link('batch', row['id'], '来源整理批次', '批次关联'))
-                for row in conn.execute('SELECT card_id FROM daily_memory_emotion_cards WHERE memory_id=? AND persona_id=? LIMIT 501', (ident, persona)):
-                    links.append(_link('card', row[0], '关联心语卡', '当前关联，非历史版本快照'))
-                for row in conn.execute('SELECT DISTINCT self_awareness_id FROM daily_self_awareness_t2_sources WHERE memory_id=? AND persona_id=? LIMIT 501', (ident, persona)):
-                    links.append(_link('cognition', row[0], '引用这份记忆的认知', '记忆级关联，未冻结T1版本'))
-            else:
-                for row in conn.execute('SELECT memory_id FROM daily_memory_emotion_cards WHERE card_id=? AND persona_id=? LIMIT 501', (ident, persona)):
-                    links.append(_link('memory', row[0], '挂靠的批次记忆', '当前挂靠'))
-                for row in conn.execute('SELECT topic_id FROM daily_topic_emotion_cards WHERE card_id=? AND persona_id=? LIMIT 501', (ident, persona)):
-                    links.append(_link('topic', row[0], '挂靠的主题', '当前挂靠'))
+            for row in conn.execute('SELECT atomic_memory_id FROM daily_atomic_memory_emotion_cards WHERE card_id=? AND persona_id=? LIMIT 501', (ident, persona)):
+                links.append(_link('atomic', row[0], '挂靠的原子记忆', '当前挂靠'))
+            for row in conn.execute('SELECT topic_id FROM daily_topic_emotion_cards WHERE card_id=? AND persona_id=? LIMIT 501', (ident, persona)):
+                links.append(_link('topic', row[0], '挂靠的主题', '当前挂靠'))
         elif kind == 'topic':
+            if head.get('nightly_locked'):
+                result['notes'].append('外部记忆主题：永久排除夜间整理，修订不会解除锁定。')
             if result['revision_id']:
-                for row in conn.execute('SELECT s.*,p.memory_id FROM daily_topic_digest_sources s JOIN daily_material_pool p ON p.id=s.material_id AND p.persona_id=s.persona_id WHERE s.revision_id=? AND s.persona_id=? ORDER BY s.created_at,s.id LIMIT 501', (result['revision_id'], persona)):
+                from . import daily_memory_imports
+                for source in daily_memory_imports.file_sources(conn, persona, result['revision_id']):
+                    links.append(_link('import_source', source['id'], source['file_path'], '冻结文件证据 · ' + source['source_time'] + ' · ' + source['source_label']))
+                for row in conn.execute('SELECT atomic_memory_id,atomic_revision_id,disposition,carried_from_revision_id FROM daily_topic_digest_atomic_sources WHERE digest_revision_id=? AND persona_id=? ORDER BY created_at,id LIMIT 501', (result['revision_id'], persona)):
                     relation = '沿革来源' if row['carried_from_revision_id'] else '本版直接来源'
-                    links.append(_link('memory', row['memory_id'], '引用段落 ' + row['cited_paragraphs'], relation, row['material_revision_id']))
-            for row in conn.execute('SELECT id,status FROM daily_topic_synthesis_runs WHERE topic_id=? AND persona_id=? ORDER BY started_at DESC,id DESC LIMIT 501', (ident, persona)):
-                links.append(_link('run', row['id'], '主题处理记录 · ' + row['status'], '建档／更新过程'))
-            result['notes'].append('主题摘要汇总相关材料，与一批对话生成的批次记忆不同。直接来源与沿革来源分开标记。')
-        elif kind == 'material':
-            result['title'] = '材料与归属'
-            links.append(_link('memory', head['memory_id'], '材料对应的批次记忆版本', '冻结材料版本', head['revision_id']))
-            for row in conn.execute('SELECT j.*,t.name FROM daily_material_judgements j LEFT JOIN daily_topics t ON t.id=j.topic_id AND t.persona_id=j.persona_id WHERE j.material_id=? AND j.persona_id=? ORDER BY j.decision_no DESC,j.id LIMIT 501', (ident, persona)):
-                result['records'].append({'title': ('当前' if row['is_current'] else '历史') + '判定 · ' + {'assign':'归入已有主题','propose':'归入候选主题','defer':'暂缓','no_need':'无需长期整理','reject':'明确否决'}.get(row['judgement'],row['judgement']), 'text': f"段落 {row['paragraph_refs']}；{row['reason']}"})
-                if row['topic_id']: links.append(_link('topic', row['topic_id'], row['name'], '归属目标'))
-            for row in conn.execute('SELECT * FROM daily_material_dispositions WHERE material_id=? AND persona_id=? ORDER BY closed_at DESC LIMIT 501', (ident, persona)):
-                result['records'].append({'title': '处理结果 · ' + {'absorbed':'已吸收','synthesized':'已综合','considered':'已考虑但未引用','no_change':'无需更新','released_expired':'到期释放','rejected':'已否决'}.get(row['outcome'],row['outcome']), 'text': row['reason']})
-        elif kind == 'run':
-            result['title'] = ('主题建档' if head['kind'] == 'create' else '主题更新') + ' · ' + head['started_at']
-            result['body'] = head.get('artifact_body') or ''
-            result['notes'] += [f"模型：{head['model_name'] or '未记录'}；内置提示词标记：{head['prompt_version'] or '未记录'}（不代表人工正文版本）",
-                                f"结论：{head.get('artifact_decision') or '尚无结论'}；{head.get('reason') or ''}"]
-            if head.get('error'): result['notes'].append('错误：' + head['error'])
-            snapshot = _json(head.get('input_snapshot'), {})
-            members = snapshot.get('materials', []) if isinstance(snapshot, dict) else []
-            for member in members[:500] if isinstance(members, list) else []:
-                if not isinstance(member, dict) or not member.get('memory_id') or not member.get('revision_id'):
-                    continue
-                # Ownership of each selected target is rechecked on traversal.
-                links.append(_link('memory', member['memory_id'], '综合输入 · 段落 ' + str(member.get('paragraph_refs', member.get('paragraphs', []))), '本次冻结材料', member['revision_id']))
-            links.append(_link('topic', head['topic_id'], '所属主题', '当前主题'))
-            if head.get('base_revision_id'): links.append(_link('topic', head['topic_id'], '更新前的摘要版本', '本次冻结基准', head['base_revision_id']))
-            if head.get('result_digest_revision_id'): links.append(_link('topic', head['topic_id'], '本次发布的摘要版本', '处理结果', head['result_digest_revision_id']))
-            for row in conn.execute('SELECT i.*,p.memory_id FROM daily_topic_coverage_items i JOIN daily_topic_coverage_checks c ON c.id=i.check_id JOIN daily_material_pool p ON p.id=i.material_id WHERE c.run_id=? AND c.persona_id=? AND p.persona_id=? ORDER BY i.id LIMIT 501', (ident, persona, persona)):
-                result['records'].append({'title': '覆盖检查 · ' + {'covered':'已有摘要已覆盖','new':'新增信息','unclear':'无法确定'}.get(row['verdict'],row['verdict']), 'text': row['reason'] + '；依据：' + row['basis']})
-                links.append(_link('memory', row['memory_id'], '覆盖检查材料', '本次材料版本', row['revision_id']))
+                    links.append(_link('atomic', row['atomic_memory_id'], '引用原子记忆' if row['disposition'] == 'cited' else '已覆盖原子记忆', relation, row['atomic_revision_id']))
+            for row in conn.execute('SELECT id,status,base_digest_revision_id FROM daily_nightly_plan_items WHERE target_topic_id=? AND persona_id=? ORDER BY created_at DESC,id LIMIT 100', (ident, persona)):
+                result['records'].append({'title': '夜间处理 · ' + row['status'], 'text': '计划 ' + row['id']})
+                if row['base_digest_revision_id']:
+                    links.append(_link('topic', ident, '夜间冻结的基准版本', '本次冻结基准', row['base_digest_revision_id']))
+            result['notes'].append('主题摘要按原子来源保留直接引用与沿革来源。')
         elif kind == 'cognition' and result['revision_id']:
-            for row in conn.execute('SELECT memory_id FROM daily_self_awareness_t2_sources WHERE revision_id=? AND persona_id=? ORDER BY source_no LIMIT 501', (result['revision_id'], persona)):
-                links.append(_link('memory', row[0], '引用的记忆', '记忆级关联，历史T1版本未冻结'))
             for row in conn.execute('SELECT source_user_message_id FROM daily_self_awareness_chat_sources WHERE revision_id=? AND persona_id=? LIMIT 501', (result['revision_id'], persona)):
                 links.append(_link('user', row[0], '用户原话', '本版对话来源'))
-            for row in conn.execute('SELECT card_id,card_revision_id FROM daily_self_awareness_card_sources WHERE revision_id=? AND persona_id=? ORDER BY source_no LIMIT 501', (result['revision_id'], persona)):
-                links.append(_link('card', row[0], '来源反思卡', '本版冻结卡片版本', row[1]))
+            cards, predecessors = daily_self_awareness.revision_sources(conn, persona, ident, result['revision_id'])
+            for source in cards:
+                links.append(_link('card', source['card_id'], source['title'], '本版冻结反思卡版本', source['card_revision_id']))
+            for source in predecessors:
+                links.append(_link('cognition', source['id'], source['title'], '合并／修订所用的冻结前身版本', source['revision_id']))
             for row in conn.execute('SELECT core_memory_id FROM daily_core_memory_t3_links WHERE t3_id=? AND persona_id=? LIMIT 501', (ident, persona)):
                 links.append(_link('core', row[0], '关联核心记忆', '当前关联'))
         elif kind == 'core':
@@ -271,8 +261,8 @@ def detail(settings, persona, kind, ident, *, revision=None, link_offset=0, expe
                 links.append(_link('cognition', row[0], '关联认知', '当前关联，非本版冻结来源'))
             result['notes'].append('常驻状态：' + {'resident':'常驻','pending_review':'等待常驻评估','nonresident':'按需读取'}.get(head['residency_state'], '未识别'))
         # Expose index status, not a second search or speculative usage claim.
-        if kind in ('memory', 'topic'):
-            source = 'batch' if kind == 'memory' else 'topic_digest'
+        if kind == 'topic':
+            source = 'topic_digest'
             index_entity = ident
             if kind == 'topic':
                 index_head = conn.execute('SELECT id FROM daily_topic_digests WHERE topic_id=? AND persona_id=?', (ident, persona)).fetchone()
@@ -281,7 +271,7 @@ def detail(settings, persona, kind, ident, *, revision=None, link_offset=0, expe
                 result['records'].append({'title': '索引 · ' + {'pending':'等待构建','running':'构建中','retry':'等待重试','succeeded':'已就绪','superseded':'旧版本','failed':'失败'}.get(row['status'],row['status']), 'text': '版本 ' + row['target_revision_id'] + ('；' + row['last_error'] if row['last_error'] else '')})
             for usage in conn.execute(
                 "SELECT DISTINCT m.id FROM daily_turn_context_items i JOIN daily_turns t ON t.id=i.turn_id "
-                "JOIN daily_conversations c ON c.id=t.conversation_id JOIN daily_messages m ON m.id=t.assistant_message_id "
+                "JOIN daily_conversations c ON c.id=t.conversation_id JOIN daily_visible_replies m ON m.id=t.assistant_message_id "
                 "WHERE i.kind='recalled_memory' AND i.source_kind=? AND i.entity_id=? AND i.revision_id=? "
                 "AND c.persona_id=? AND t.status='completed' AND i.attempt_id=(SELECT a.id FROM daily_turn_attempts a "
                 "WHERE a.turn_id=t.id AND a.status='completed' ORDER BY a.attempt_no DESC LIMIT 1) "
@@ -296,14 +286,124 @@ def detail(settings, persona, kind, ident, *, revision=None, link_offset=0, expe
         result['links_has_more'] = link_offset + 50 < total
         result['records_truncated'] = len(result['records']) > 100
         result['records'] = result['records'][:100]
-        if total >= 501:
+        if total >= 501 and not (kind == 'batch' and head.get('output_kind') == 'atomic'):
             result['notes'].append('关联数量较多；各类关联最多读取501条，可从阶段列表继续查找。')
         result['history'] = revisions(settings, persona, kind, ident) if revision_table else {'items': [], 'has_more': False}
         return result
 
 
+def _atomic_batch_outputs(conn, persona, head, result):
+    """Project frozen batch outputs, never substitute a later manual revision."""
+    result['notes'].append('这是原子记忆批次，可生成多条或合法生成 0 条；正文展示本批初始版本，不随后续修订改写。已删除条目不再展示正文。')
+    if head['status'] != 'succeeded':
+        items = _json(head.get('staged_items_json'), None)
+        if isinstance(items, list):
+            result['notes'].append(f'暂存 {len(items)} 条，尚未正式提交；不代表已保存为原子记忆。')
+            result['body'] = '\n\n'.join(
+                f"### 暂存条目 {index + 1}\n\n{item['content']}"
+                for index, item in enumerate(items)
+                if isinstance(item, dict) and isinstance(item.get('content'), str)
+            )
+        else:
+            result['notes'].append('尚无可读取的暂存产物。')
+        return
+
+    rows = conn.execute(
+        "SELECT a.id,a.item_ordinal,a.status,a.current_revision_id,"
+        "r.id AS initial_revision_id,r.content,r.content_sha256 "
+        "FROM daily_atomic_memories a LEFT JOIN daily_atomic_memory_revisions r "
+        "ON r.atomic_memory_id=a.id AND r.persona_id=a.persona_id AND r.revision_no=1 "
+        "AND r.state IN ('current','superseded') "
+        "WHERE a.batch_id=? AND a.persona_id=? ORDER BY a.item_ordinal,a.id",
+        (head['id'], persona),
+    ).fetchall()
+    count = head.get('atomic_count')
+    if count == 0 and head.get('is_empty_ok') and not rows:
+        result['body'] = '本批整理成功，合法产出 0 条原子记忆。'
+        result['notes'].append('本批没有可保存的记忆条目，来源仍按已整理推进；这不是整理失败。')
+        return
+    result['notes'].append(f"本批正式产出：{count if count is not None else '未记录'} 条；现存关联 {len(rows)} 条，其中已删除 {sum(row['status'] == 'deleted' for row in rows)} 条。")
+    if count != len(rows) or (not rows and not head.get('is_empty_ok')):
+        result['notes'].append('产出计数与关联记录不完整或不一致；不将缺失产物解释为合法 0 条，不在读取时修复。')
+    bodies = []
+    for row in rows:
+        number = row['item_ordinal'] + 1 if row['item_ordinal'] is not None else '（序号未记录）'
+        if row['status'] == 'deleted':
+            bodies.append(f'### 原子记忆 {number}\n\n该条目已删除。')
+            continue
+        if not row['initial_revision_id'] or hashlib.sha256(row['content'].encode()).hexdigest() != row['content_sha256']:
+            bodies.append(f'### 原子记忆 {number}\n\n初始版本缺失或正文校验失败，无法核实当时产物。')
+            continue
+        bodies.append(f"### 原子记忆 {number} · 初始版本\n\n{row['content']}")
+        relation = '本批原始产物；后续已有修订' if row['current_revision_id'] != row['initial_revision_id'] else '本批原始产物'
+        result['links'].append(_link('atomic', row['id'], f'原子记忆 {number} · 查看初始版本', relation, row['initial_revision_id']))
+    result['body'] = '\n\n'.join(bodies)
+
+
+def _atomic_detail(conn, persona, ident, revision=None):
+    """原子记忆详情：正文直接取自 revision 的 content 列（不走摘要文件）。"""
+    row = conn.execute(
+        "SELECT id, persona_id, domain_id, current_revision_id, spoken_at, topic_id, "
+        "triage_status, absorbed_in_revision, created_at, updated_at "
+        "FROM daily_atomic_memories WHERE id=? AND persona_id=? AND status<>'deleted'",
+        (ident, persona),
+    ).fetchone()
+    if row is None:
+        raise NotFound('原子记忆不存在或不属于当前人格')
+    current = str(row['current_revision_id']) if row['current_revision_id'] else None
+    selected = revision or current
+    body = ''
+    rev_row = None
+    if selected:
+        rev_row = conn.execute(
+            "SELECT id, atomic_memory_id, revision_no, state, content, content_sha256, "
+            "event_date, event_date_precision, epistemic_status, created_at "
+            "FROM daily_atomic_memory_revisions "
+            "WHERE id=? AND atomic_memory_id=? AND persona_id=? AND state IN ('current','superseded')",
+            (selected, ident, persona),
+        ).fetchone()
+        if rev_row is None:
+            raise NotFound('该原子记忆的版本不存在')
+        body = rev_row['content']
+        if hashlib.sha256(body.encode()).hexdigest() != rev_row['content_sha256']:
+            raise ServiceUnavailable('原子记忆正文校验失败；已保留现场')
+    result = {
+        'kind': 'atomic', 'id': ident, 'title': '原子记忆', 'status': 'saved',
+        'body': body, 'edit_body': body, 'revision_id': selected, 'editable': False,
+        'notes': [], 'links': [], 'records': [],
+    }
+    if rev_row:
+        result.update(revision_no=rev_row['revision_no'], revision_state=rev_row['state'])
+    if selected != current:
+        result['notes'].append('正在查看历史版本；编辑请先回到当前版本。')
+    result['records'].append({
+        'title': '处置状态 · ' + {'pending': '待分配', 'assigned': '已归入主题',
+                                  'standalone': '独立保留'}.get(row['triage_status'], row['triage_status']),
+        'text': '说话时间 ' + str(row['spoken_at'] or '未知'),
+    })
+    # 关联所属主题（若有）。
+    if row['topic_id']:
+        topic = conn.execute(
+            "SELECT name FROM daily_topics WHERE id=? AND persona_id=?", (row['topic_id'], persona)
+        ).fetchone()
+        if topic:
+            result['links'].append(_link('topic', row['topic_id'], topic['name'], '归属主题'))
+    if selected:
+        for source in conn.execute(
+            'SELECT source_user_message_id,source_assistant_message_id,source_content_sha256 '
+            'FROM daily_atomic_memory_sources WHERE atomic_memory_id=? AND revision_id=? AND persona_id=? ORDER BY ordinal',
+            (ident,selected,persona)):
+            source_kind = 'user' if source['source_user_message_id'] else 'assistant'
+            source_id = source['source_user_message_id'] or source['source_assistant_message_id']
+            link = _link(source_kind, source_id, '用户原话' if source_kind=='user' else '助手回复', '本版冻结来源')
+            link['expected_sha256'] = source['source_content_sha256']
+            result['links'].append(link)
+    result['history'] = {'items': [], 'has_more': False}
+    return result
+
+
 def _message(conn, persona, kind, ident, expected_sha256=None):
-    table = 'daily_source_messages' if kind == 'user' else 'daily_messages'
+    table = 'daily_visible_inputs' if kind == 'user' else 'daily_visible_replies'
     row = conn.execute(f'SELECT m.* FROM {table} m JOIN daily_conversations c ON c.id=m.conversation_id WHERE m.id=? AND c.persona_id=?', (ident, persona)).fetchone()
     if row is None: raise NotFound('来源消息不存在或不属于当前人格')
     if expected_sha256 and hashlib.sha256(row['content'].encode()).hexdigest() != expected_sha256:
@@ -312,3 +412,15 @@ def _message(conn, persona, kind, ident, expected_sha256=None):
             'body': row['content'], 'edit_body': '', 'editable': False, 'revision_id': None,
             'notes': ['原始来源保留原文，不直接覆写。'] + (['已核对批次冻结的正文哈希。'] if expected_sha256 else []), 'links': [], 'records': [],
             'conversation_id': row['conversation_id'], 'history': {'items': [], 'has_more': False}}
+
+
+def _import_source_detail(settings, persona, ident, offset_chars):
+    from . import daily_memory_imports
+    source = daily_memory_imports.read_evidence(settings, persona, ident, offset_chars=offset_chars)
+    return {'kind': 'import_source', 'id': ident, 'title': source['path'], 'status': 'saved',
+            'body': source['body'], 'edit_body': source['body'], 'editable': False,
+            'revision_id': None, 'notes': [f"原记忆时间：{source['source_time']}；来源：{source['source_label']}",
+            '冻结原文件 SHA-256：' + source['sha256'], f"字符 {offset_chars}–{source['next_offset_chars']} / {source['body_chars']}（只读证据）"],
+            'links': [], 'records': [], 'history': {'items': [], 'has_more': False},
+            'source_offset_chars': offset_chars, 'source_next_offset_chars': source['next_offset_chars'],
+            'source_has_more': source['truncated']}

@@ -1,7 +1,9 @@
+import { useTheme } from "../ui/useTheme";
 import { ReactNode, useCallback, useEffect, useRef, useState, type PointerEvent } from "react";
 import * as api from "../api";
 import type { DailyHomeBindings, DailyHomeCard, DailyPersona } from "../api";
 import "./DailyHome.css";
+import "./TrainPersonaHome.css";
 
 export const DAILY_CARDS: { key: DailyHomeCard; name: string; english: string; motif: string; emblem: string }[] = [
   { key: "soren", name: "鸯青", english: "Soren", motif: "雪花莲 · 守护", emblem: "soren-snowdrop.webp" },
@@ -51,18 +53,21 @@ function releaseHomeControls(event: PointerEvent<HTMLElement>) {
 }
 
 export function DailyHomeShell({ children, album = false, paused = false }: { children: ReactNode; album?: boolean; paused?: boolean }) {
+  const [theme] = useTheme();
+  const isTrain = !album;
+  const trainThemeClass = theme === "dark" ? "daily-train-dark" : "daily-train-light";
   const [hidden, setHidden] = useState(document.hidden);
   useEffect(() => { const sync = () => setHidden(document.hidden); document.addEventListener("visibilitychange", sync); return () => document.removeEventListener("visibilitychange", sync); }, []);
-  return <main className={album ? "daily-home daily-home-is-album" : "daily-home"} data-paused={hidden || paused ? "true" : "false"}
+  return <main className={album ? "daily-home daily-home-is-album" : `daily-home daily-train ${trainThemeClass}`} data-paused={hidden || paused ? "true" : "false"}
     onPointerDownCapture={pressHomeControl} onPointerUpCapture={releaseHomeControls}
     onPointerCancelCapture={releaseHomeControls} onPointerLeave={releaseHomeControls}
     onLostPointerCapture={releaseHomeControls}>
-    <div className="daily-home-atmosphere" aria-hidden="true"><i /><i /><i /><i /><span /></div>
+    {!isTrain && <div className="daily-home-atmosphere" aria-hidden="true"><i /><i /><i /><i /><span /></div>}
     <div className="daily-home-content">
       <header className="daily-home-heading">
         <a className="daily-home-back" href={album ? "#/daily" : "#/home"} aria-label={album ? "返回日常区" : "返回欢迎页"}><HomeArrow back /></a>
-        <h1>{album ? "相册" : "日常区"}</h1><p lang="en">{album ? "Album" : "Daily"}</p>
-        <img src="/daily-home/header-divider.svg" alt="" width="240" height="40" />
+        <h1>{album ? "相册" : "日常区"}</h1>{!isTrain && <><p lang="en">{album ? "Album" : "Daily"}</p>
+        <img src="/daily-home/header-divider.svg" alt="" width="240" height="40" /></>}
       </header>{children}<footer className="daily-home-footer" aria-hidden="true"><span />✧<span /></footer>
     </div>
   </main>;

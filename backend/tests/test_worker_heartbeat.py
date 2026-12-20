@@ -37,11 +37,11 @@ def test_missing_file_is_reported_as_not_running(settings, beat_file):
 
 
 def test_fresh_beat_is_running(settings, beat_file):
-    worker_heartbeat.beat(settings, loops={"material_judge": True, "topic_digest": True})
+    worker_heartbeat.beat(settings, loops={"recall_index": True, "nightly_consolidation": True})
     state = worker_heartbeat.read(settings)
     assert state["seen"] is True
     assert state["running"] is True
-    assert state["loops"] == {"material_judge": True, "topic_digest": True}
+    assert state["loops"] == {"recall_index": True, "nightly_consolidation": True}
     assert state["age_seconds"] is not None and state["age_seconds"] >= 0
     assert state["pid"] and state["pid"] > 0
 
@@ -49,7 +49,7 @@ def test_fresh_beat_is_running(settings, beat_file):
 def test_stale_beat_is_not_running(settings, beat_file):
     beat_file.write_text(
         json.dumps({"version": 1, "at": _iso(240), "pid": 999, "running": True,
-                    "loops": {"topic_digest": True}}),
+                    "loops": {"nightly_consolidation": True}}),
         encoding="utf-8",
     )
     state = worker_heartbeat.read(settings)
@@ -60,7 +60,7 @@ def test_stale_beat_is_not_running(settings, beat_file):
 
 
 def test_clean_stop_is_not_running(settings, beat_file):
-    worker_heartbeat.beat(settings, loops={"topic_digest": True}, running=False)
+    worker_heartbeat.beat(settings, loops={"nightly_consolidation": True}, running=False)
     state = worker_heartbeat.read(settings)
     assert state["seen"] is True
     assert state["running"] is False
@@ -77,7 +77,7 @@ def test_corrupt_file_is_not_evidence(settings, beat_file):
 def test_future_stamp_is_not_evidence(settings, beat_file):
     beat_file.write_text(
         json.dumps({"version": 1, "at": _iso(-600), "pid": 999, "running": True,
-                    "loops": {"topic_digest": True}}),
+                    "loops": {"nightly_consolidation": True}}),
         encoding="utf-8",
     )
     state = worker_heartbeat.read(settings)
@@ -85,16 +85,16 @@ def test_future_stamp_is_not_evidence(settings, beat_file):
 
 
 def test_loops_are_reported_as_written(settings, beat_file):
-    """进程在跑但没开综合循环：页面必须能说出这一点，不能含混成"已启用"。"""
-    worker_heartbeat.beat(settings, loops={"material_judge": True, "topic_digest": False})
+    """进程在跑但没开夜间巩固：页面必须能说出这一点，不能含混成"已启用"。"""
+    worker_heartbeat.beat(settings, loops={"recall_index": True, "nightly_consolidation": False})
     state = worker_heartbeat.read(settings)
     assert state["running"] is True
-    assert state["loops"]["topic_digest"] is False
+    assert state["loops"]["nightly_consolidation"] is False
 
 
 def test_heartbeat_thread_writes_then_clears(settings, beat_file):
     thread = worker_heartbeat.Heartbeat(
-        settings, loops={"material_judge": False, "topic_digest": True}, interval=60.0,
+        settings, loops={"recall_index": False, "nightly_consolidation": True}, interval=60.0,
     )
     thread.start()
     assert thread.is_alive()
@@ -108,6 +108,6 @@ def test_heartbeat_thread_writes_then_clears(settings, beat_file):
 
 
 def test_beat_is_atomic_and_leaves_no_temp_file(settings, beat_file):
-    worker_heartbeat.beat(settings, loops={"topic_digest": True})
+    worker_heartbeat.beat(settings, loops={"nightly_consolidation": True})
     leftovers = [p.name for p in Path(beat_file).parent.iterdir() if p.name.startswith(".worker-heartbeat")]
     assert leftovers == []

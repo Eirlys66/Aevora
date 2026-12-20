@@ -1,7 +1,7 @@
 /**
  * 日常区图片相册（方案 §10 最低功能）。
  *
- * 分页缩略图、放大原图、用户上传/模型生成筛选、会话筛选、时间、回到来源消息。
+ * 分页缩略图、放大原图、按发送方筛选、会话筛选、时间、回到来源消息。
  * 只查询日常区图片，不聚合工作区产物或其他区域的资源。
  *
  * 缩略图与原图经 fetch(blob) 中转（`<img>` 无法携带 Authorization 头），
@@ -116,8 +116,8 @@ export default function AlbumPanel({ personaId, conversations, onError, onJumpTo
           aria-label="来源筛选"
         >
           <option value="">全部来源</option>
-          <option value="user_upload">我上传的</option>
-          <option value="model_generated">模型生成的</option>
+          <option value="user_upload">我发的</option>
+          <option value="model_generated">人格发的</option>
         </select>
         <select
           className="daily-select"
@@ -136,18 +136,18 @@ export default function AlbumPanel({ personaId, conversations, onError, onJumpTo
       </div>
 
       {loading ? <p className="daily-muted">加载中…</p>
-        : items.length === 0 ? <p className="daily-muted daily-empty-list">相册还是空的。上传图片或等模型生成图片后会出现在这里。</p>
+        : items.length === 0 ? <p className="daily-muted daily-empty-list">相册还是空的。聊天中发送的图片会出现在这里。</p>
         : <div className="daily-album-grid">
           {items.map((item) => (
-            <figure key={item.id} className="daily-album-cell" onClick={() => setLightbox(item)}>
+            <figure key={item.binding_id ?? item.id} className="daily-album-cell" onClick={() => setLightbox(item)}>
               {thumbUrls[item.id]
                 ? <img src={thumbUrls[item.id]} alt={item.original_filename ?? "图片"} loading="lazy" />
                 : <div className="daily-album-placeholder">…</div>}
               <figcaption>
                 <span className={`daily-album-origin ${item.origin}`}>
-                  {item.origin === "model_generated" ? "生成" : "上传"}
+                  {item.assistant_message_id ? "人格" : "我"}
                 </span>
-                <time>{new Date(item.created_at).toLocaleString()}</time>
+                <time>{new Date(item.sent_at ?? item.created_at).toLocaleString()}</time>
               </figcaption>
             </figure>
           ))}
@@ -166,12 +166,14 @@ export default function AlbumPanel({ personaId, conversations, onError, onJumpTo
       >
         <div className="daily-album-lightbox">
           <header>
-            <span>{lightbox.origin === "model_generated" ? "模型生成" : "我上传的"} · {new Date(lightbox.created_at).toLocaleString()}</span>
+            <span>{lightbox.assistant_message_id ? "人格发的" : "我发的"} · {new Date(lightbox.sent_at ?? lightbox.created_at).toLocaleString()}</span>
             <button className="daily-icon-btn" onClick={() => setLightbox(null)}>×</button>
           </header>
           {lightboxUrl
             ? <img src={lightboxUrl} alt={lightbox.original_filename ?? "图片"} />
             : <p className="daily-muted">原图加载中…</p>}
+          {lightbox.caption && <div style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}
+            aria-label="随图原文">{lightbox.caption}</div>}
           <footer>
             <small className="daily-muted">
               {lightbox.original_filename ? `${lightbox.original_filename} · ` : ""}

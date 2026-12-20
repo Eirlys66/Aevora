@@ -18,13 +18,16 @@ import pytest
 from app.errors import InvalidRequest
 from app.services import daily_executor, daily_tool_schema
 
+import exec_harness
+
 
 @pytest.fixture()
 def exec_env(settings, tmp_path, monkeypatch):
-    """把执行根目录指到临时目录，并打开执行器开关。"""
+    """把执行根目录指到临时目录，打开开关，并把 fs 请求接到沙箱实现。"""
     monkeypatch.setenv("AEVORA_EXEC_ENABLED", "1")
     monkeypatch.setattr(daily_executor, "ENV_ROOT", tmp_path / "env")
-    env = daily_executor.ensure_environment("persona_test", "conversation_test")
+    exec_harness.install(monkeypatch)
+    env = daily_executor.ensure_persona_workspace("persona_test")
     return settings, "persona_test", "conversation_test", env
 
 
@@ -53,18 +56,64 @@ def test_disabled_executor_refuses_calls(settings, tmp_path, monkeypatch):
 
 # ── 环境目录 ─────────────────────────────────────────────────────
 
-def test_environment_is_created_with_group_write(exec_env):
+def test_workspace_is_created_with_group_write(exec_env):
     _, _, _, env = exec_env
     assert env.is_dir()
+    assert env.name == daily_executor.WORKSPACE_NAME
     if os.name == "posix":
         mode = env.stat().st_mode & 0o7777
         assert mode == 0o2770, f"应为 setgid + 770，实际 {oct(mode)}"
 
 
-def test_environment_rejects_bad_identifiers():
+def test_workspace_rejects_bad_persona_identifier():
     for bad in ("../x", "a/b", "", "a b", "x" * 65):
         with pytest.raises(InvalidRequest):
-            daily_executor.environment_path(bad, "conversation_test")
+            daily_executor.workspace_path(bad)
+
+
+def test_workspace_is_shared_across_conversations(exec_env):
+    """换会话仍是同一份文件与同一目录：持久工作区的核心承诺。"""
+    settings, persona, _conv, workspace = exec_env
+    daily_executor.call(settings, persona, "conversation_one", "write_file",
+                        {"path": "scripts/build.sh", "content": "echo hi\n"})
+    seen = daily_executor.call(settings, persona, "conversation_two",
+                               "read_file", {"path": "scripts/build.sh"})
+    assert "echo hi" in seen["content"]
+    assert (workspace / "scripts/build.sh").is_file()
+
+
+def test_mcp_environment_is_separate_from_workspace(exec_env):
+    """stdio 包目录与工作区互不可见，不再复用会话目录。"""
+    _, persona, _, workspace = exec_env
+    mcp = daily_executor.ensure_mcp_environment(persona, "pkg_demo")
+    assert mcp != workspace
+    assert mcp.name == "tool-pkg_demo"
+    assert not mcp.is_relative_to(workspace)
+    assert not workspace.is_relative_to(mcp)
+    if os.name == "posix":
+        assert mcp.stat().st_mode & 0o7777 == 0o2770
+
+
+def test_mcp_environment_sanitizes_package_identifier(exec_env):
+    _, persona, _, _ = exec_env
+    path = daily_executor.mcp_environment_path(persona, "../odd/pkg id")
+    assert path.parent.name == persona
+    assert path.name.startswith("tool-")
+    assert "/" not in path.name
+    with pytest.raises(InvalidRequest):
+        daily_executor.mcp_environment_path(persona, "")
+
+
+def test_legacy_conversation_directory_is_left_alone(exec_env):
+    """旧版本按会话建的目录不迁移、不合并，也不被新代码读写。"""
+    settings, persona, conv, workspace = exec_env
+    legacy = workspace.parent / "conversation_legacy"
+    legacy.mkdir()
+    (legacy / "old.txt").write_text("old", encoding="utf-8")
+    daily_executor.call(settings, persona, conv, "write_file",
+                        {"path": "new.txt", "content": "new"})
+    assert (legacy / "old.txt").read_text(encoding="utf-8") == "old"
+    assert not (workspace / "old.txt").exists()
 
 
 # ── 路径边界 ─────────────────────────────────────────────────────
@@ -98,11 +147,12 @@ def test_every_tool_schema_is_supported():
         daily_tool_schema.check_supported(daily_executor.schema_of(name))
 
 
-def test_definitions_cover_eight_tools():
+def test_definitions_cover_every_tool():
     definitions = daily_executor.tool_definitions()
     names = [item["function"]["name"] for item in definitions]
     assert names == list(daily_executor.EXEC_TOOL_NAMES)
-    assert len(names) == 8
+    # 八个执行类工具 + 一个只读主机查询；加工具就要同步改这里，避免悄悄进上下文。
+    assert len(names) == 9
     for item in definitions:
         assert item["type"] == "function"
         assert item["function"]["parameters"]["type"] == "object"
@@ -153,7 +203,7 @@ def test_read_rejects_binary(exec_env):
 
 
 def test_list_dir_and_glob(exec_env):
-    settings, persona, conv, _ = exec_env
+    settings, persona, conv, env = exec_env
     daily_executor.call(settings, persona, conv, "write_file",
                         {"path": "pkg/main.py", "content": "print(1)\n"})
     daily_executor.call(settings, persona, conv, "write_file",
@@ -163,7 +213,8 @@ def test_list_dir_and_glob(exec_env):
     assert {entry["name"] for entry in listing["entries"]} == {"main.py", "readme.md"}
 
     found = daily_executor.call(settings, persona, conv, "glob", {"pattern": "**/*.py"})
-    assert "pkg/main.py" in found["matches"]
+    # 路径按宿主机原样返回：模型拿到的是可以直接再传给别的工具的真实位置。
+    assert str(env / "pkg" / "main.py") in found["matches"]
 
 
 def test_grep_finds_lines_and_limits(exec_env):

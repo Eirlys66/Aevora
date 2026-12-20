@@ -14,13 +14,18 @@
 
 from __future__ import annotations
 
+from app.services import daily_chat_context
+from app.services import daily_distillation
+from app.services import token_count
+
+from app.services import daily_tool_definitions
+
 import asyncio
 import json
 from types import SimpleNamespace
 
 import pytest
 
-from app.services import daily as daily_svc
 from app.services import daily_recall_context as drc
 from app.services import daily_recall_rank as drk
 
@@ -30,7 +35,7 @@ from app.services import daily_recall_rank as drk
 # ─────────────────────────────────────────────────────────────
 
 
-def _cand(entity, para, content, score=0.9, kind="batch", rev="rev1"):
+def _cand(entity, para, content, score=0.9, kind="atomic_memory", rev="rev1"):
     return {"key": (kind, entity, rev, para),
             "source": {"source_kind": kind, "entity_id": entity,
                        "revision_id": rev, "title": "今日经历"},
@@ -39,7 +44,7 @@ def _cand(entity, para, content, score=0.9, kind="batch", rev="rev1"):
 
 
 def _hit(entity, para, content, score=0.9):
-    return {"source": {"source_kind": "batch", "entity_id": entity,
+    return {"source": {"source_kind": "atomic_memory", "entity_id": entity,
                        "revision_id": "rev1", "title": "今日经历"},
             "paragraph_no": para, "content": content, "score": score}
 
@@ -52,7 +57,7 @@ def _hit(entity, para, content, score=0.9):
 def test_same_batch_different_paragraphs_survive_pre_rerank():
     """杭州出差与成都旅行各有一句"最后我还是取消了"——两件事，都要进精排。"""
     hits = [_hit("m1", 2, "最后我还是取消了。"), _hit("m1", 4, "最后我还是取消了。")]
-    fused = drk.rrf_merge(hits, [])
+    fused = drk.rrf_merge_paths({"keyword": hits, "vector": []})
     pool, dropped = drk._rerank_pool(fused, {"keyword": hits, "vector": []})
     assert [(c["source"]["entity_id"], c["paragraph_no"]) for c in pool] == [
         ("m1", 2), ("m1", 4)]
@@ -82,10 +87,10 @@ def test_rerank_sees_position_and_neighbours(monkeypatch):
         for no, text in blocks.items()])
     hits = [_hit("m1", 2, blocks[2]), _hit("m1", 4, blocks[4])]
     retrieval = {"keyword": hits, "vector": [], "mode": "keyword_only",
-                 "sources": [{"source_kind": "batch", "entity_id": "m1",
+                 "sources": [{"source_kind": "atomic_memory", "entity_id": "m1",
                               "revision_id": "rev1", "title": "今日经历",
                               "body": "整篇正文"}]}
-    pool, _ = drk._rerank_pool(drk.rrf_merge(hits, []), retrieval)
+    pool, _ = drk._rerank_pool(drk.rrf_merge_paths({"keyword": hits, "vector": []}), retrieval)
     assert [c["paragraph_no"] for c in pool] == [2, 4]
     assert pool[0]["context_before"] == "周六去露营。"
     assert pool[0]["context_after"] == "成都旅行改期。"
@@ -120,17 +125,17 @@ def _persona():
 def test_recall_allowance_does_not_overflow_actual_request(monkeypatch):
     persona = _persona()
     history = [{"role": "user", "content": "请回忆之前的事情"}]
-    tools = daily_svc._MEMORY_TOOLS + daily_svc._EXTERNAL_TOOLS
-    baseline = daily_svc._payload_tokens(
-        daily_svc._openai_messages(persona, history, memory_tools=True), tools)
-    profile = {"max_input_tokens": daily_svc.token_count.with_margin(baseline + 500) + daily_svc.CONTEXT_OUTPUT_RESERVE_TOKENS}
-    monkeypatch.setattr(daily_svc, "get_chat_profile", lambda *a, **k: profile)
+    tools = daily_tool_definitions.resident_builtin_tools() + daily_tool_definitions.EXTERNAL_TOOLS
+    baseline = daily_chat_context._payload_tokens(
+        daily_chat_context._openai_messages(persona, history, memory_tools=True), tools)
+    profile = {"max_input_tokens": token_count.with_margin(baseline + 500) + daily_chat_context.CONTEXT_OUTPUT_RESERVE_TOKENS}
+    monkeypatch.setattr(daily_chat_context, "get_chat_profile", lambda *a, **k: profile)
 
-    allowed = daily_svc._recall_max_chars(SimpleNamespace(), persona, history, "")
+    allowed = daily_chat_context._recall_max_chars(SimpleNamespace(), persona, history, "")
     assert 0 < allowed <= 500, allowed
-    messages = daily_svc._openai_messages(
+    messages = daily_chat_context._openai_messages(
         persona, history, memory_tools=True, recall_context="忆" * allowed)
-    assert daily_svc._payload_tokens(messages, tools) <= baseline + 500
+    assert daily_chat_context._payload_tokens(messages, tools) <= baseline + 500
 
 
 def test_recall_allowance_subtracts_external_tool_context(monkeypatch):
@@ -138,45 +143,45 @@ def test_recall_allowance_subtracts_external_tool_context(monkeypatch):
     persona = _persona()
     history = [{"role": "user", "content": "请回忆之前的事情"}]
     external = "工具说明" * 40
-    tools = daily_svc._MEMORY_TOOLS + daily_svc._EXTERNAL_TOOLS
-    baseline = daily_svc._payload_tokens(
-        daily_svc._openai_messages(
+    tools = daily_tool_definitions.resident_builtin_tools() + daily_tool_definitions.EXTERNAL_TOOLS
+    baseline = daily_chat_context._payload_tokens(
+        daily_chat_context._openai_messages(
             persona, history, memory_tools=True, external_tool_context=external), tools)
-    profile = {"max_input_tokens": daily_svc.token_count.with_margin(baseline + 300) + daily_svc.CONTEXT_OUTPUT_RESERVE_TOKENS}
-    monkeypatch.setattr(daily_svc, "get_chat_profile", lambda *a, **k: profile)
+    profile = {"max_input_tokens": token_count.with_margin(baseline + 300) + daily_chat_context.CONTEXT_OUTPUT_RESERVE_TOKENS}
+    monkeypatch.setattr(daily_chat_context, "get_chat_profile", lambda *a, **k: profile)
 
-    allowed = daily_svc._recall_max_chars(
+    allowed = daily_chat_context._recall_max_chars(
         SimpleNamespace(), persona, history, "", external_tool_context=external)
     assert 0 < allowed <= 300, allowed
-    messages = daily_svc._openai_messages(
+    messages = daily_chat_context._openai_messages(
         persona, history, memory_tools=True, recall_context="忆" * allowed,
         external_tool_context=external)
-    assert daily_svc._payload_tokens(messages, tools) <= baseline + 300
+    assert daily_chat_context._payload_tokens(messages, tools) <= baseline + 300
 
 
 def test_recall_allowance_is_zero_when_no_room(monkeypatch):
     persona = _persona()
     history = [{"role": "user", "content": "请回忆之前的事情"}]
-    tools = daily_svc._MEMORY_TOOLS + daily_svc._EXTERNAL_TOOLS
-    baseline = daily_svc._payload_tokens(
-        daily_svc._openai_messages(persona, history, memory_tools=True), tools)
-    monkeypatch.setattr(daily_svc, "get_chat_profile",
+    tools = daily_tool_definitions.resident_builtin_tools() + daily_tool_definitions.EXTERNAL_TOOLS
+    baseline = daily_chat_context._payload_tokens(
+        daily_chat_context._openai_messages(persona, history, memory_tools=True), tools)
+    monkeypatch.setattr(daily_chat_context, "get_chat_profile",
                         lambda *a, **k: {"max_input_tokens":
-                                         daily_svc.token_count.with_margin(baseline) + daily_svc.CONTEXT_OUTPUT_RESERVE_TOKENS})
-    assert daily_svc._recall_max_chars(SimpleNamespace(), persona, history, "") == 0
+                                         token_count.with_margin(baseline) + daily_chat_context.CONTEXT_OUTPUT_RESERVE_TOKENS})
+    assert daily_chat_context._recall_max_chars(SimpleNamespace(), persona, history, "") == 0
 
 
 def test_context_budget_counts_tool_definitions():
     """两处必须同一口径：核账过的量与召回算余量用的量是同一个数。"""
     persona = _persona()
     history = [{"role": "user", "content": "你好"}]
-    actual = daily_svc._first_request_tokens(persona, history)
-    budget = daily_svc.token_count.with_margin(actual) + daily_svc.CONTEXT_OUTPUT_RESERVE_TOKENS
+    actual = daily_chat_context._first_request_tokens(persona, history)
+    budget = token_count.with_margin(actual) + daily_chat_context.CONTEXT_OUTPUT_RESERVE_TOKENS
 
-    daily_svc._assert_context_within_budget({"max_input_tokens": budget},
+    daily_chat_context._assert_context_within_budget({"max_input_tokens": budget},
                                             persona, history, "")
-    with pytest.raises(daily_svc.daily_distillation.DistillationRequired):
-        daily_svc._assert_context_within_budget({"max_input_tokens": budget - 1},
+    with pytest.raises(daily_distillation.DistillationRequired):
+        daily_chat_context._assert_context_within_budget({"max_input_tokens": budget - 1},
                                                 persona, history, "")
 
 

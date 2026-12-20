@@ -13,13 +13,23 @@
 
 from __future__ import annotations
 
+from app.services import daily_chat_context
+
 import asyncio
 import json
 from types import SimpleNamespace
 
+import pytest
+from cleanup_fixtures import without_legacy_tables
+
+@pytest.fixture(autouse=True)
+def current_schema(client, settings):
+    without_legacy_tables(settings)
+
+
+from app.services import daily_model_io
 from app.db import connect
-from app.services import daily as daily_svc
-from app.services import daily_memories
+from recall_fixtures import make_digest, revise_digest
 from app.services import daily_recall_context as drc
 from app.services import daily_recall_engine as dre
 from app.services import daily_recall_rank as drk
@@ -30,7 +40,7 @@ from app.services import daily_recall_rank as drk
 # ─────────────────────────────────────────────────────────────
 
 
-def _hit(entity, content, title="旅行计划", *, score=0.9, kind="batch"):
+def _hit(entity, content, title="旅行计划", *, score=0.9, kind="topic_digest"):
     return {"source": {"source_kind": kind, "entity_id": entity,
                        "revision_id": f"rev-{entity}", "title": title},
             "paragraph_no": 2, "content": content, "score": score}
@@ -74,7 +84,7 @@ def test_same_sentence_in_two_sources_both_reach_rerank():
                     _hit("m2", "最后我还是取消了。", "成都旅行")],
         "vector": [], "mode": "keyword_only",
     }
-    fused = drk.rrf_merge(retrieval["keyword"], retrieval["vector"])
+    fused = drk.rrf_merge_paths({"keyword": retrieval["keyword"], "vector": retrieval["vector"]})
     pool, dropped = drk._rerank_pool(fused, retrieval)
     assert len(pool) == 2, [c["source"]["title"] for c in pool]
     assert dropped == []
@@ -90,7 +100,7 @@ def test_rerank_pool_keeps_same_text_inside_one_source():
     }
     for index, hit in enumerate(retrieval["keyword"]):
         hit["paragraph_no"] = index + 1
-    fused = drk.rrf_merge(retrieval["keyword"], retrieval["vector"])
+    fused = drk.rrf_merge_paths({"keyword": retrieval["keyword"], "vector": retrieval["vector"]})
     pool, dropped = drk._rerank_pool(fused, retrieval)
     assert [(c["source"]["entity_id"], c["paragraph_no"]) for c in pool] == [
         ("m1", 1), ("m1", 2), ("m2", 3)]
@@ -106,14 +116,14 @@ def test_negligible_vector_match_is_not_injected_as_fallback():
     """只剩向量路且精排不可用：0.00001 的相似度不能因为"排第一"就注入。"""
     retrieval = {"keyword": [], "vector": [_hit("m1", "午饭吃面", score=0.00001)],
                  "mode": "keyword+vector"}
-    fused = drk.rrf_merge(retrieval["keyword"], retrieval["vector"])
+    fused = drk.rrf_merge_paths({"keyword": retrieval["keyword"], "vector": retrieval["vector"]})
     assert drk.conservative_fallback(SimpleNamespace(), fused, retrieval) == []
 
 
 def test_single_path_fallback_follows_native_channel_score():
     retrieval = {"keyword": [], "vector": [_hit("m1", "午饭吃面", score=0.42)],
                  "mode": "keyword+vector"}
-    fused = drk.rrf_merge(retrieval["keyword"], retrieval["vector"])
+    fused = drk.rrf_merge_paths({"keyword": retrieval["keyword"], "vector": retrieval["vector"]})
     # 门槛 0.8：0.42 不够，不注入
     assert drk.conservative_fallback(
         SimpleNamespace(recall_fallback_min_vector_score=0.8), fused, retrieval) == []
@@ -124,7 +134,7 @@ def test_single_path_fallback_follows_native_channel_score():
     # 关键词路用自己的分数，不借用向量门槛
     keyword = {"keyword": [_hit("m1", "文华苑 定金")], "vector": [], "mode": "keyword_only"}
     keyword["keyword"][0]["score"] = 0.9
-    fused = drk.rrf_merge(keyword["keyword"], keyword["vector"])
+    fused = drk.rrf_merge_paths({"keyword": keyword["keyword"], "vector": keyword["vector"]})
     assert drk.conservative_fallback(
         SimpleNamespace(recall_fallback_min_vector_score=0.5), fused, keyword) == []
     assert drk.conservative_fallback(
@@ -136,7 +146,7 @@ def test_single_path_fallback_follows_native_channel_score():
 # ─────────────────────────────────────────────────────────────
 
 
-def test_fallback_rerank_uses_its_own_threshold(monkeypatch):
+def test_fallback_rerank_uses_its_own_threshold(client, settings, monkeypatch):
     """主模型阈值 0.9 调用失败；备用模型阈值 0.5、给 0.7 → 该留下。"""
     profiles = {"reranker": {"model": "primary", "threshold": 0.9},
                 "memory_processing": {"model": "fallback", "threshold": 0.5}}
@@ -151,7 +161,7 @@ def test_fallback_rerank_uses_its_own_threshold(monkeypatch):
 
     retrieval = {"keyword": [_hit("m1", "去杭州")], "vector": [], "mode": "keyword_only"}
     result = asyncio.run(drk.rank(
-        request, SimpleNamespace(), message="杭州", retrieval=retrieval))
+        request, settings, message="杭州", retrieval=retrieval))
     assert result["rerank_mode"] == "memory_processing_fallback"
     assert result["rerank_threshold"] == 0.5, result["rerank_threshold"]
     assert len(result["selected"]) == 1, "0.7 过不了主模型的 0.9，但要过备用模型的 0.5"
@@ -199,32 +209,27 @@ def test_chat_turn_runs_recall_v2_end_to_end(client, settings, monkeypatch):
         captured.append(messages)
         return {"content": "收到。", "tool_calls": []}
 
-    monkeypatch.setattr(daily_svc, "_request_model", fake_model)
+    monkeypatch.setattr(daily_model_io, "_request_model", fake_model)
     persona = _persona(client)
     conversation = _conversation(client, persona["id"])
 
     seed = _turn(client, conversation["id"], "先记一句来源消息", "recall-v2-seed")
     assert seed.status_code == 200, seed.text
     user_message, assistant_message = seed.json()["messages"]
-    memory = daily_memories.create_memory(
-        settings, persona["id"], "搬家执行与待办", T1_BODY,
-        [{"kind": "user", "id": user_message["id"]},
-         {"kind": "assistant", "id": assistant_message["id"]}],
-        "recall-v2-memory", memory_kind="batch",
-    )
+    memory = make_digest(settings, persona["id"], "搬家执行与待办", T1_BODY)
 
     asked = _turn(client, conversation["id"], "文华苑的定金交了多少？", "recall-v2-ask")
     assert asked.status_code == 200, asked.text
     system_text = "\n".join(
         row["content"] for row in captured[-1] if row["role"] == "system")
     assert "签约文华苑，定金交了三成。" in system_text, "召回的段落必须真的进了上下文"
-    assert "以下是依据本轮消息召回的非常驻记忆段落" in system_text
+    assert "· 这次想起来的相关经历与结论" in system_text
 
     events = client.get(
         f"/api/daily/conversations/{conversation['id']}/events").json()["events"]
     completed = [e for e in events if e["type"] == "daily.memory_recall.completed"]
     assert completed, [e["type"] for e in events]
-    assert completed[-1]["payload"]["engine"] == "v2"
+    assert completed[-1]["payload"]["engine"] == "v3"
     assert completed[-1]["payload"]["injected_units"] == 1
     assert completed[-1]["payload"]["rerank_mode"] == "reranker"
 
@@ -232,11 +237,9 @@ def test_chat_turn_runs_recall_v2_end_to_end(client, settings, monkeypatch):
     try:
         state = conn.execute(
             "SELECT last_recalled_at,recall_count,reserved_turn_id FROM daily_recall_state "
-            "WHERE persona_id=? AND source_kind='batch' AND entity_id=?",
+            "WHERE persona_id=? AND source_kind='topic_digest' AND entity_id=?",
             (persona["id"], memory["id"]),
         ).fetchone()
-        legacy = conn.execute(
-            "SELECT COUNT(*) AS n FROM daily_memory_recall_state").fetchone()["n"]
         cooldown_columns = {
             row["name"] for row in conn.execute(
                 "PRAGMA table_info(daily_recall_state)").fetchall()}
@@ -245,24 +248,7 @@ def test_chat_turn_runs_recall_v2_end_to_end(client, settings, monkeypatch):
     assert state is not None, "收尾必须在 daily_recall_state 记观测"
     assert state["recall_count"] == 1 and state["last_recalled_at"]
     assert state["reserved_turn_id"] is None, "回复成功后预留要清掉"
-    assert legacy == 0, "v2 不写旧预留/冷却表"
     assert "cooldown_until" not in cooldown_columns, "v2 状态表没有冷却字段"
-
-
-def test_engine_switch_keeps_v1_reachable(settings, monkeypatch):
-    """回退开关还在：切到 v1 就走旧链，不会串到 v2 的装配。"""
-    calls: list[str] = []
-
-    async def fake_prepare(*_args, **_kwargs):
-        calls.append("v1")
-        return {"context": "", "reserved": [], "scores": {}}
-
-    monkeypatch.setattr(dre, "engine_name", lambda _settings: "v1")
-    monkeypatch.setattr(dre.daily_recall, "prepare", fake_prepare)
-    prepared = asyncio.run(dre.prepare(
-        settings, "persona", "conversation", "turn", "消息", lambda *a, **k: {}))
-    assert calls == ["v1"]
-    assert prepared["engine"] == "v1"
 
 
 # ─────────────────────────────────────────────────────────────
@@ -275,6 +261,6 @@ def test_recall_budget_shrinks_with_remaining_capacity(client, settings):
     persona = {"ai_persona": "简洁", "user_persona": "", "prompt_enabled": False,
                "system_prompt": ""}
     short = [{"role": "user", "content": "短"}]
-    assert 0 < daily_svc._recall_max_chars(settings, persona, short, "") <= drc.MAX_CONTEXT_CHARS
+    assert 0 < daily_chat_context._recall_max_chars(settings, persona, short, "") <= drc.MAX_CONTEXT_CHARS
     huge = [{"role": "user", "content": "字" * 400_000}]
-    assert daily_svc._recall_max_chars(settings, persona, huge, "") == 0
+    assert daily_chat_context._recall_max_chars(settings, persona, huge, "") == 0

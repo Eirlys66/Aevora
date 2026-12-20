@@ -31,126 +31,6 @@ class TaskCreate(BaseModel):
 
 
 # ───────────────────────────── 消息 ─────────────────────────────
-class MessageCreate(BaseModel):
-    content: str = Field(min_length=1, max_length=20000)
-
-    # 公共接口**只接受 user**。首版没有身份认证，若允许客户端自选角色，
-    # 传 role="assistant" 就能绕过每日确认（只有 user 消息才触发确认）。
-    # assistant / system 消息由服务端内部写入（messages.create_internal_message），
-    # 不经过这个模型。保留字段是为了让传 role="user" 的老客户端不报错。
-    role: Literal["user"] = "user"
-
-    attachments: list[str] = Field(default_factory=list)
-
-    # 每日首次确认的凭据：前端弹窗确认后，把服务端返回的授权行 id 带回来。
-    # 不带 → 服务端返回 409 requires_daily_ack；带了但无效 → 403。
-    daily_ack_authorization_id: str | None = None
-
-
-class DiscussionReplyRequest(BaseModel):
-    """让模型就当前讨论回一句。
-
-    只有一个旋钮，且**不允许**客户端指定模型、系统提示或上下文条数以外的
-    任何东西：讨论回复不该成为"借工作区配置调任意模型"的入口。
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    message_limit: int = Field(default=20, ge=1, le=50)
-
-
-# ───────────────────────────── 提案 ─────────────────────────────
-class ProposalCreate(BaseModel):
-    goal: str = Field(min_length=1, max_length=8000)
-    scope: str = Field(default="", max_length=8000)
-    command_argv: list[str] = Field(default_factory=list, max_length=64)
-    capabilities: list[str] = Field(default_factory=list)
-    done_criteria: str = Field(default="", max_length=4000)
-    risk_notes: str = Field(default="", max_length=4000)
-
-    @field_validator("command_argv")
-    @classmethod
-    def validate_command_argv(cls, value: list[str]) -> list[str]:
-        if not value:
-            return []
-        if any(not part or "\x00" in part or len(part) > 4096 for part in value):
-            raise ValueError("command_argv 每个参数必须非空、无 NUL 且不超过 4096 字符")
-        if sum(len(part.encode("utf-8")) for part in value) > 16384:
-            raise ValueError("command_argv 总长度不得超过 16 KiB")
-        return value
-
-
-class ProposalDraftRequest(BaseModel):
-    """起草请求。
-
-    **只允许调一个参数：取多少条讨论消息。**
-
-    刻意不接收自由文本"额外指示"，也不接收文件路径或工具列表——模型能看到的
-    信息面必须由服务端固定（任务目标 + 完成条件 + 最近讨论），否则"只读任务信息"
-    这条边界就形同虚设，也会给 prompt 注入留一个直接入口。
-
-    也**不接收** goal / capabilities 之类的预填：草稿是模型独立产出，
-    预填会让"这份草稿到底是谁写的"变得说不清。
-    """
-
-    # 未知字段直接 422，不静默忽略。两个理由：
-    # 1. 可诊断：把 ``message_limit`` 拼成 ``limit`` 时不报错、直接按 20 跑，
-    #    用户只会觉得"我设的 5 条为什么没生效"，现场却毫无线索；
-    # 2. 边界可验证：上面那句"不接收预填字段"原先靠"多传也没人读"成立，
-    #    有了 forbid 才是服务端真的拒。
-    model_config = ConfigDict(extra="forbid")
-
-    message_limit: int = Field(default=20, ge=1, le=50)
-
-
-# ─────────────────────── 起草模型配置（工作区）───────────────────────
-class DrafterConfigUpdate(BaseModel):
-    """工作区起草模型的界面配置。
-
-    ``api_key`` 留空表示"沿用已保存的那把"，不是"清空"——清空要显式传
-    ``clear_credential: true``。这样"只换模型名、不重填密钥"才走得通，
-    也避免一次手滑把密钥抹掉。
-
-    未知字段一律拒：这个模型直接落盘成凭证文件，多一个字段就多一种
-    "不知道自己存了什么"的可能。
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    base_url: str = Field(min_length=1, max_length=500)
-    # 允许暂空：界面要能"先把地址和密钥存下来，再拉模型列表挑选"。
-    # 地址与模型两者齐备才算生效，见 drafter_profile.effective()。
-    model: str = Field(default="", max_length=200)
-    api_key: str = Field(default="", max_length=1000)
-    timeout_seconds: int = Field(default=60, ge=5, le=180)
-    clear_credential: bool = False
-
-
-# ───────────────────────────── 核实 ─────────────────────────────
-class VerificationCreate(BaseModel):
-    """一条核实结论。
-
-    ``verdict`` 三档就是全部语义：ok→succeeded / not_ok→failed / void→cancelled。
-    不接受自由文本状态——那会让前端各自发明一套说法。
-
-    ``note`` 在模型层先 strip 再查长度，Service 层会再查一遍，数据库还有 CHECK：
-    三层都查是故意的，因为入口不止路由一个（脚本也能直接调服务层）。
-    """
-
-    verdict: Literal["ok", "not_ok", "void"]
-    note: str = Field(default="", max_length=4000)
-    evidence: list[dict[str, str]] = Field(default_factory=list, max_length=50)
-
-    @field_validator("note")
-    @classmethod
-    def _strip_note(cls, value: str) -> str:
-        text = value.strip()
-        if len(text) < 4:
-            raise ValueError("核实备注去掉首尾空白后至少 4 个字符；空备注等于没有核实")
-        return text
-
-
-# ───────────────────────────── 事件流 ─────────────────────────────
 class EventPage(BaseModel):
     events: list[dict]
     next_cursor: int
@@ -159,23 +39,11 @@ class EventPage(BaseModel):
 
 # ───────────────────────────── 日常区 ─────────────────────────────
 class DailyPersonaCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     home_card: Literal["soren", "astar"] | None = None
     label: str = Field(min_length=1, max_length=120)
     ai_persona: str = Field(default="", max_length=12000)
-    user_persona: str = Field(default="", max_length=12000)
-    ai_persona_sections: dict[str, str] = Field(default_factory=dict)
-    user_persona_sections: dict[str, str] = Field(default_factory=dict)
-    ai_persona_resident: dict[str, bool] = Field(default_factory=dict)
-    user_persona_resident: dict[str, bool] = Field(default_factory=dict)
-    system_prompt: str = Field(default="", max_length=12000)
-    prompt_enabled: bool = True
-
-    @field_validator("ai_persona_sections", "user_persona_sections")
-    @classmethod
-    def validate_sections(cls, value: dict[str, str]) -> dict[str, str]:
-        if sum(len(text) for text in value.values()) > 12000 or any(len(key) > 80 for key in value):
-            raise ValueError("世界书分节总长度不得超过 12000 个字符")
-        return value
+    user_persona: str = Field(default="", max_length=6000)
 
 
 class DailyHomeCardBind(BaseModel):
@@ -183,22 +51,41 @@ class DailyHomeCardBind(BaseModel):
 
 
 class DailyPersonaUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     label: str | None = Field(default=None, min_length=1, max_length=120)
     ai_persona: str | None = Field(default=None, max_length=12000)
-    user_persona: str | None = Field(default=None, max_length=12000)
-    ai_persona_sections: dict[str, str] | None = None
-    user_persona_sections: dict[str, str] | None = None
-    ai_persona_resident: dict[str, bool] | None = None
-    user_persona_resident: dict[str, bool] | None = None
-    system_prompt: str | None = Field(default=None, max_length=12000)
-    prompt_enabled: bool | None = None
+    user_persona: str | None = Field(default=None, max_length=6000)
+    expected_revision: int = Field(ge=1)
 
-    @field_validator("ai_persona_sections", "user_persona_sections")
-    @classmethod
-    def validate_sections(cls, value: dict[str, str] | None) -> dict[str, str] | None:
-        if value is not None and (sum(len(text) for text in value.values()) > 12000 or any(len(key) > 80 for key in value)):
-            raise ValueError("世界书分节总长度不得超过 12000 个字符")
-        return value
+
+class DailyPersonaCoreUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    label: str | None = Field(default=None, min_length=1, max_length=120)
+    ai_persona: str | None = Field(default=None, max_length=12000)
+    user_persona: str | None = Field(default=None, max_length=6000)
+    expected_revision: int = Field(ge=1)
+
+
+class DailyWorldbookBlockCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    title: str = Field(min_length=1, max_length=80)
+    content: str = Field(min_length=1, max_length=5000)
+    mode: Literal["active", "on_demand", "disabled"] = "active"
+    idempotency_key: str | None = Field(default=None, max_length=120)
+
+
+class DailyWorldbookBlockUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    title: str | None = Field(default=None, min_length=1, max_length=80)
+    content: str | None = Field(default=None, min_length=1, max_length=5000)
+    mode: Literal["active", "on_demand", "disabled"] | None = None
+    expected_revision: int = Field(ge=1)
+
+
+class DailyWorldbookBlockMove(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    direction: Literal["up", "down"]
+    expected_revision: int = Field(ge=1)
 
 
 class DailyConversationCreate(BaseModel):
@@ -209,6 +96,11 @@ class DailyConversationCreate(BaseModel):
     # 空闲模式参数；不传用默认值（20 分钟 / 10 条）。
     distill_idle_minutes: int | None = Field(default=None, ge=10, le=50)
     distill_idle_min_messages: int | None = Field(default=None, ge=5, le=100)
+
+
+class DailyConversationRename(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    title: str = Field(min_length=1, max_length=200)
 
 
 class DailyConversationSettingsUpdate(BaseModel):
@@ -241,7 +133,14 @@ class DailyDistillationRun(BaseModel):
     intent: str = Field(default="auto", pattern="^(auto|manual)$")
 
 
+class DailyMessageRef(BaseModel):
+    id: str = Field(min_length=1, max_length=128)
+    role: Literal["user", "assistant"]
+    fingerprint: str = Field(pattern="^[0-9a-f]{64}$")
+
+
 class DailyTurnCreate(BaseModel):
+    quote: DailyMessageRef | None = None
     # 纯附件消息允许 content 为空串；文字、附件不能同时为空（服务层校验）。
     content: str = Field(default="", max_length=20000)
     idempotency_key: str = Field(min_length=8, max_length=128)
@@ -251,6 +150,12 @@ class DailyTurnCreate(BaseModel):
     asset_ids: list[str] = Field(default_factory=list)
     # @主题：用户显式选择的主题 ID；重复项在服务层拒绝，数量上限 5。
     topic_ids: list[str] = Field(default_factory=list)
+
+
+class DailyMessageAction(DailyTurnCreate):
+    turn_id: str = Field(min_length=1, max_length=128)
+    turn_version: str = Field(pattern="^[0-9a-f]{64}$")
+    action: Literal["retry", "regenerate", "edit_resend"]
 
 
 class DailyToolPackageCreate(BaseModel):
@@ -357,13 +262,12 @@ class DailyDomainUpdate(BaseModel):
 
 
 class DailySelfAwarenessCreate(BaseModel):
-    """创建一条由至少两个 T2 来源支撑的 T3 自我觉察。"""
+    """人工创建一条 curated 渠道的 T3 自我觉察。"""
 
     model_config = ConfigDict(extra="forbid")
 
     title: str = Field(min_length=1, max_length=200)
     body: str = Field(min_length=1, max_length=100_000)
-    source_memory_ids: list[str] = Field(min_length=2, max_length=100)
     idempotency_key: str = Field(min_length=8, max_length=128)
 
 
@@ -372,7 +276,6 @@ class DailySelfAwarenessRevision(BaseModel):
 
     title: str = Field(min_length=1, max_length=200)
     body: str = Field(min_length=1, max_length=100_000)
-    add_memory_ids: list[str] = Field(default_factory=list, max_length=100)
     expected_revision_id: str = Field(min_length=1, max_length=128)
     idempotency_key: str = Field(min_length=8, max_length=128)
 
@@ -435,6 +338,9 @@ class DailyCoreMemoryT3Links(BaseModel):
 
 
 class ModelProfileUpdate(BaseModel):
+    temperature: float | None = Field(default=None, ge=0, le=2, allow_inf_nan=False, strict=True)
+    reasoning_effort: str | None = Field(default=None, max_length=16)
+    background_reasoning_effort: str | None = Field(default=None, max_length=16)
     model_config = ConfigDict(extra="forbid")
 
     account_id: str | None = Field(default=None, max_length=100)
@@ -452,3 +358,27 @@ class ModelProfileUpdate(BaseModel):
     # 可选精排阈值（0–1，目前仅 reranker 消费）；None 表示清除，清除后
     # 消费方回退代码常量。阈值跟档案走：换模型时一起改。
     threshold: float | None = Field(default=None, ge=0.0, le=1.0)
+    # 精排协议（仅 reranker 消费）：chat = 复用聊天模型打分，api = 专用
+    # /v1/rerank 接口。**必须在这里声明**——本模型 extra="forbid"，少一个
+    # 字段前端就整条请求 422，界面上的开关根本存不下去（审计 P1-2）。
+    protocol: str | None = Field(default=None, max_length=16)
+
+
+class SearchApiUpdate(BaseModel):
+    """搜索 API 配置。
+
+    刻意不进 ``ModelProfileUpdate``：那个模型带 ``base_url`` 必填、模型名、
+    工作窗口与硬墙，全部属于"对话模型"的概念。搜索来源单独配置。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Literal["deepseek", "hybrid", "alternative"] = "deepseek"
+    source: Literal["tavily", "searxng"] = "tavily"
+    tavily_key: str | None = Field(default=None, max_length=2000)
+    clear_tavily: bool = False
+    searxng_url: str = Field(default="", max_length=500)
+    base_url: str = Field(default="", max_length=500)
+    api_key: str | None = Field(default=None, max_length=2000)
+    clear_credential: bool = False
+    count: int | None = Field(default=None, ge=1, le=50)

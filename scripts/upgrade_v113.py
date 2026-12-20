@@ -12,7 +12,7 @@ v112 及以前没有名单，历史轮次只能从 ``daily_cognition_review_item
 
 用法（只指向隔离库，别指线上）::
 
-    /opt/aevora/backend/.venv/bin/python scripts/upgrade_v113.py <库路径>
+    /opt/Aevora/backend/.venv/bin/python scripts/upgrade_v113.py <库路径>
 
 升级前请先备份库文件（含 -wal / -shm）。
 """
