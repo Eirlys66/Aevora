@@ -68,7 +68,9 @@ def aggregate_requests(
     known_cache_count = sum(1 for r in requests if r["cached_tokens"] is not None)
     complete = all_prompt and known_cache_count == len(requests)
     prompt = sum(r["prompt_tokens"] for r in requests) if all_prompt else None
-    cached = sum(r["cached_tokens"] for r in requests) if complete else None
+    known_cached = sum(r["cached_tokens"] for r in requests if r["cached_tokens"] is not None) if known_cache_count > 0 else None
+    known_hit_ratio = (known_cached / prompt) if (prompt and known_cached is not None) else None
+    cached = known_cached if complete else None
     uncached = (prompt - cached) if (prompt is not None and cached is not None) else None
     hit_ratio = (cached / prompt) if (prompt and cached is not None) else None
     if complete:
@@ -95,6 +97,9 @@ def aggregate_requests(
         "cached_tokens": cached,
         "uncached_tokens": uncached,
         "hit_ratio": hit_ratio,
+        "known_cached_tokens": known_cached,
+        "known_cache_count": known_cache_count,
+        "known_hit_ratio": known_hit_ratio,
         "complete": complete,
         "cache_status": cache_status,
         "requests": requests,

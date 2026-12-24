@@ -17,6 +17,7 @@ type Props = {
 };
 
 type Tab = "core" | "blocks";
+type ExpandableField = "ai" | "user" | "block" | null;
 
 const MODE_LABELS: Record<WorldbookMode, string> = {
   active: "常驻启用",
@@ -34,6 +35,7 @@ function newIdemKey(): string {
 export default function WorldbookPanel({ personaId, onCoreUpdated, onCloseGuard, onError }: Props) {
   const [tab, setTab] = useState<Tab>("core");
   const [notice, setNotice] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+  const [expandedField, setExpandedField] = useState<ExpandableField>(null);
 
   // ── Core persona state ───────────────────────────────────────
   const [core, setCore] = useState<DailyPersonaCore | null>(null);
@@ -127,6 +129,7 @@ export default function WorldbookPanel({ personaId, onCoreUpdated, onCloseGuard,
     const cSeq = ++coreSeq.current;
     setNotice(null);
     setEditing(null);
+    setExpandedField(null);
     setOffset(0);
     void loadCore(personaId, cSeq);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -152,6 +155,7 @@ export default function WorldbookPanel({ personaId, onCoreUpdated, onCloseGuard,
       setUserDraft(core.user_persona);
     }
     setEditing(null);
+    setExpandedField(null);
     setNotice(null);
     setTab(next);
   }
@@ -195,6 +199,7 @@ export default function WorldbookPanel({ personaId, onCoreUpdated, onCloseGuard,
 
   async function openEditBlock(summary: WorldbookBlockSummary) {
     setNotice(null);
+    setExpandedField(null);
     const seq = blocksSeq.current;
     try {
       const detail = await api.getWorldbookBlock(personaId, summary.id);
@@ -217,6 +222,7 @@ export default function WorldbookPanel({ personaId, onCoreUpdated, onCloseGuard,
 
   function openNewBlock() {
     setNotice(null);
+    setExpandedField(null);
     setEditing({
       isNew: true,
       idempotencyKey: newIdemKey(),
@@ -258,6 +264,7 @@ export default function WorldbookPanel({ personaId, onCoreUpdated, onCloseGuard,
         });
       }
       setEditing(null);
+      setExpandedField(null);
       setNotice({ type: "ok", text: "已保存，下一轮回复生效" });
       await loadBlocks(personaId, modeFilter, offset, blocksSeq.current);
     } catch (err) {
@@ -316,6 +323,7 @@ export default function WorldbookPanel({ personaId, onCoreUpdated, onCloseGuard,
     try {
       await api.deleteWorldbookBlock(personaId, editing.id, editing.revision);
       setEditing(null);
+      setExpandedField(null);
       setNotice({ type: "ok", text: "已删除，下一轮回复生效" });
       const nextOffset = listData && listData.blocks.length === 1 && offset > 0 ? Math.max(0, offset - 20) : offset;
       setOffset(nextOffset);
@@ -328,23 +336,25 @@ export default function WorldbookPanel({ personaId, onCoreUpdated, onCloseGuard,
   }
 
   if (editing) {
+    const blockExpanded = expandedField === "block";
     return (
       <div className="wb-panel">
         <div className="wb-editor-head">
           <button
             type="button"
-            className="wb-btn"
+            className="wb-btn wb-btn--ghost"
             disabled={savingBlock}
             onClick={() => {
               if (confirmDiscardIfNeeded()) {
                 setEditing(null);
+                setExpandedField(null);
                 setNotice(null);
               }
             }}
           >
             取消
           </button>
-          <strong>{editing.isNew ? "新建提示词块" : "编辑提示词块"}</strong>
+          <strong className="wb-editor-title">{editing.isNew ? "新建提示词块" : "编辑提示词块"}</strong>
           <button
             type="button"
             className="wb-btn wb-btn--primary"
@@ -360,55 +370,68 @@ export default function WorldbookPanel({ personaId, onCoreUpdated, onCloseGuard,
         )}
 
         <div className="wb-scroll">
-          <div className="wb-field">
-            <div className="wb-field-head">
-              <label htmlFor="wb-block-title">标题</label>
-              <span className="wb-count">{editing.title.length} / 80</span>
+          <div className="wb-section-card">
+            <div className="wb-field">
+              <div className="wb-field-head">
+                <label htmlFor="wb-block-title">标题</label>
+                <span className="wb-count">{editing.title.length} / 80</span>
+              </div>
+              <input
+                id="wb-block-title"
+                className="wb-input"
+                maxLength={80}
+                value={editing.title}
+                onChange={(e) => setEditing({ ...editing, title: e.target.value })}
+                placeholder="例如：说话习惯与称呼约定"
+              />
             </div>
-            <input
-              id="wb-block-title"
-              className="wb-input"
-              maxLength={80}
-              value={editing.title}
-              onChange={(e) => setEditing({ ...editing, title: e.target.value })}
-              placeholder="例如：说话习惯与称呼约定"
-            />
+
+            <div className="wb-field">
+              <div className="wb-field-head">
+                <label htmlFor="wb-block-mode">生效方式</label>
+              </div>
+              <select
+                id="wb-block-mode"
+                className="wb-select"
+                value={editing.mode}
+                onChange={(e) => setEditing({ ...editing, mode: e.target.value as WorldbookMode })}
+              >
+                <option value="active">常驻启用（每轮自动注入稳定前缀）</option>
+                <option value="on_demand">按需读取（仅模型主动查询目录后读取）</option>
+                <option value="disabled">已停用（不注入、模型不可见）</option>
+              </select>
+            </div>
           </div>
 
-          <div className="wb-field">
-            <div className="wb-field-head">
-              <label htmlFor="wb-block-mode">生效方式</label>
+          <div className="wb-section-card">
+            <div className="wb-field">
+              <div className="wb-field-head">
+                <label htmlFor="wb-block-content">正文</label>
+                <div className="wb-field-tools">
+                  <span className="wb-count">{editing.content.length} / 5000</span>
+                  <button
+                    type="button"
+                    className="wb-expand-btn"
+                    onClick={() => setExpandedField(blockExpanded ? null : "block")}
+                  >
+                    {blockExpanded ? "收起" : "展开阅读"}
+                  </button>
+                </div>
+              </div>
+              <textarea
+                id="wb-block-content"
+                className={`wb-textarea${blockExpanded ? " wb-textarea--expanded" : ""}`}
+                rows={blockExpanded ? 16 : 9}
+                maxLength={5000}
+                value={editing.content}
+                onChange={(e) => setEditing({ ...editing, content: e.target.value })}
+                placeholder="输入补充提示词或背景设定…"
+              />
             </div>
-            <select
-              id="wb-block-mode"
-              className="wb-select"
-              value={editing.mode}
-              onChange={(e) => setEditing({ ...editing, mode: e.target.value as WorldbookMode })}
-            >
-              <option value="active">常驻启用（每轮自动注入稳定前缀）</option>
-              <option value="on_demand">按需读取（仅模型主动查询目录后读取）</option>
-              <option value="disabled">已停用（不注入、模型不可见）</option>
-            </select>
-          </div>
-
-          <div className="wb-field">
-            <div className="wb-field-head">
-              <label htmlFor="wb-block-content">正文</label>
-              <span className="wb-count">{editing.content.length} / 5000</span>
-            </div>
-            <textarea
-              id="wb-block-content"
-              className="wb-textarea"
-              rows={9}
-              maxLength={5000}
-              value={editing.content}
-              onChange={(e) => setEditing({ ...editing, content: e.target.value })}
-              placeholder="输入补充提示词或背景设定…"
-            />
           </div>
 
           {!editing.isNew && (
-            <div>
+            <div className="wb-danger-zone">
               <button
                 type="button"
                 className="wb-btn wb-btn--danger"
@@ -426,26 +449,39 @@ export default function WorldbookPanel({ personaId, onCoreUpdated, onCloseGuard,
 
   return (
     <div className="wb-panel">
-      <div className="wb-tabs" role="tablist" aria-label="世界书分区">
-        <button
-          type="button"
-          role="tab"
-          className="wb-tab"
-          aria-selected={tab === "core"}
-          onClick={() => handleSwitchTab("core")}
-        >
-          核心人格
-        </button>
-        <button
-          type="button"
-          role="tab"
-          className="wb-tab"
-          aria-selected={tab === "blocks"}
-          onClick={() => handleSwitchTab("blocks")}
-        >
-          自定义提示词
-          <span className="wb-badge">{listData?.active_count ?? 0}</span>
-        </button>
+      <div className="wb-top-bar">
+        <div className="wb-tabs" role="tablist" aria-label="世界书分区">
+          <button
+            type="button"
+            role="tab"
+            className="wb-tab"
+            aria-selected={tab === "core"}
+            onClick={() => handleSwitchTab("core")}
+          >
+            核心人格
+          </button>
+          <button
+            type="button"
+            role="tab"
+            className="wb-tab"
+            aria-selected={tab === "blocks"}
+            onClick={() => handleSwitchTab("blocks")}
+          >
+            自定义提示词
+            <span className="wb-badge">{listData?.active_count ?? 0}</span>
+          </button>
+        </div>
+
+        {tab === "blocks" && (
+          <button
+            type="button"
+            className="wb-btn wb-btn--primary wb-new-btn"
+            onClick={openNewBlock}
+          >
+            <span className="wb-new-label-full">+ 新建提示词块</span>
+            <span className="wb-new-label-short">+ 新建</span>
+          </button>
+        )}
       </div>
 
       {notice && (
@@ -455,50 +491,74 @@ export default function WorldbookPanel({ personaId, onCoreUpdated, onCloseGuard,
       {tab === "core" && (
         <>
           <div className="wb-scroll">
-            <div className="wb-field">
-              <div className="wb-field-head">
-                <label htmlFor="wb-core-label">人格名称</label>
-                <span className="wb-count">{labelDraft.length} / 120</span>
+            <div className="wb-section-card">
+              <div className="wb-field">
+                <div className="wb-field-head">
+                  <label htmlFor="wb-core-label">人格名称</label>
+                  <span className="wb-count">{labelDraft.length} / 120</span>
+                </div>
+                <input
+                  id="wb-core-label"
+                  className="wb-input"
+                  maxLength={120}
+                  value={labelDraft}
+                  onChange={(e) => setLabelDraft(e.target.value)}
+                />
               </div>
-              <input
-                id="wb-core-label"
-                className="wb-input"
-                maxLength={120}
-                value={labelDraft}
-                onChange={(e) => setLabelDraft(e.target.value)}
-              />
             </div>
 
-            <div className="wb-field">
-              <div className="wb-field-head">
-                <label htmlFor="wb-core-ai">AI 核心人设</label>
-                <span className="wb-count">{aiDraft.length} / 12000</span>
+            <div className="wb-section-card">
+              <div className="wb-field">
+                <div className="wb-field-head">
+                  <label htmlFor="wb-core-ai">AI 核心人设</label>
+                  <div className="wb-field-tools">
+                    <span className="wb-count">{aiDraft.length} / 12000</span>
+                    <button
+                      type="button"
+                      className="wb-expand-btn"
+                      onClick={() => setExpandedField(expandedField === "ai" ? null : "ai")}
+                    >
+                      {expandedField === "ai" ? "收起" : "展开阅读"}
+                    </button>
+                  </div>
+                </div>
+                <textarea
+                  id="wb-core-ai"
+                  className={`wb-textarea wb-textarea--core${expandedField === "ai" ? " wb-textarea--expanded" : ""}`}
+                  rows={expandedField === "ai" ? 18 : 9}
+                  maxLength={12000}
+                  value={aiDraft}
+                  onChange={(e) => setAiDraft(e.target.value)}
+                  placeholder="描述 TA 的身份、性格、说话方式与关系底色…"
+                />
               </div>
-              <textarea
-                id="wb-core-ai"
-                className="wb-textarea"
-                rows={8}
-                maxLength={12000}
-                value={aiDraft}
-                onChange={(e) => setAiDraft(e.target.value)}
-                placeholder="描述 TA 的身份、性格、说话方式与关系底色…"
-              />
             </div>
 
-            <div className="wb-field">
-              <div className="wb-field-head">
-                <label htmlFor="wb-core-user">用户资料</label>
-                <span className="wb-count">{userDraft.length} / 6000</span>
+            <div className="wb-section-card">
+              <div className="wb-field">
+                <div className="wb-field-head">
+                  <label htmlFor="wb-core-user">用户资料</label>
+                  <div className="wb-field-tools">
+                    <span className="wb-count">{userDraft.length} / 6000</span>
+                    <button
+                      type="button"
+                      className="wb-expand-btn"
+                      onClick={() => setExpandedField(expandedField === "user" ? null : "user")}
+                    >
+                      {expandedField === "user" ? "收起" : "展开阅读"}
+                    </button>
+                  </div>
+                </div>
+                <textarea
+                  id="wb-core-user"
+                  className={`wb-textarea${expandedField === "user" ? " wb-textarea--expanded" : ""}`}
+                  rows={expandedField === "user" ? 14 : 6}
+                  maxLength={6000}
+                  value={userDraft}
+                  onChange={(e) => setUserDraft(e.target.value)}
+                  placeholder="你的称呼、基本背景与相处习惯…"
+                />
               </div>
-              <textarea
-                id="wb-core-user"
-                className="wb-textarea"
-                rows={5}
-                maxLength={6000}
-                value={userDraft}
-                onChange={(e) => setUserDraft(e.target.value)}
-                placeholder="你的称呼、基本背景与相处习惯…"
-              />
             </div>
           </div>
 
@@ -526,7 +586,7 @@ export default function WorldbookPanel({ personaId, onCoreUpdated, onCloseGuard,
       {tab === "blocks" && (
         <>
           <div className="wb-toolbar">
-            <div className="wb-filters">
+            <div className="wb-filters" role="group" aria-label="按生效方式筛选">
               {([
                 ["all", `全部 (${listData?.total_all ?? 0})`],
                 ["active", `常驻启用 (${listData?.active_count ?? 0})`],
@@ -547,9 +607,6 @@ export default function WorldbookPanel({ personaId, onCoreUpdated, onCloseGuard,
                 </button>
               ))}
             </div>
-            <button type="button" className="wb-btn wb-btn--primary" onClick={openNewBlock}>
-              + 新建提示词块
-            </button>
           </div>
 
           <div className="wb-scroll">
@@ -564,7 +621,7 @@ export default function WorldbookPanel({ personaId, onCoreUpdated, onCloseGuard,
             ) : !listData || listData.blocks.length === 0 ? (
               <div className="wb-empty">
                 {listData?.total_all === 0
-                  ? "还没有自定义提示词块，点击右上角「+ 新建提示词块」添加。"
+                  ? "还没有自定义提示词块，点击右上角「+ 新建」添加。"
                   : "当前筛选下没有匹配的条目。"}
               </div>
             ) : (
@@ -572,7 +629,7 @@ export default function WorldbookPanel({ personaId, onCoreUpdated, onCloseGuard,
                 {listData.blocks.map((item) => (
                   <div
                     key={item.id}
-                    className="wb-card"
+                    className={`wb-card wb-card--${item.mode}`}
                     role="button"
                     tabIndex={0}
                     onClick={() => void openEditBlock(item)}
@@ -585,7 +642,12 @@ export default function WorldbookPanel({ personaId, onCoreUpdated, onCloseGuard,
                   >
                     <div className="wb-card-top">
                       <span className="wb-card-title">{item.title}</span>
-                      <span className="wb-count">{item.char_count} 字</span>
+                      <div className="wb-card-meta">
+                        <span className={`wb-mode-tag wb-mode-tag--${item.mode}`}>
+                          {MODE_LABELS[item.mode]}
+                        </span>
+                        <span className="wb-count">{item.char_count} 字</span>
+                      </div>
                     </div>
                     <p className="wb-card-preview">{item.preview}</p>
                     <div

@@ -3,8 +3,9 @@ import type { DailyDistillationStatus, DailyDistillMode } from "../api";
 import { ChatIcon } from "./ChatChrome";
 
 export const MEMORY_MODE_LABELS: Record<DailyDistillMode, string> = { retain: "保留整理", idle: "空闲整理", manual: "手动整理" };
-export default function ChatMemoryStatus({ status, mode, busy, manualBusy, onOrganize, onSettings }: {
-  status: DailyDistillationStatus | null; mode: DailyDistillMode; busy: boolean; manualBusy: boolean; onOrganize: () => void; onSettings: () => void;
+export default function ChatMemoryStatus({ status, mode, busy, manualBusy, statusUnavailable, onRetryStatus, onOrganize, onSettings }: {
+  status: DailyDistillationStatus | null; mode: DailyDistillMode; busy: boolean; manualBusy: boolean;
+  statusUnavailable?: boolean; onRetryStatus?: () => void; onOrganize: () => void; onSettings: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const [elapsed, setElapsed] = useState(0);
@@ -24,7 +25,7 @@ export default function ChatMemoryStatus({ status, mode, busy, manualBusy, onOrg
   const recoverable = status?.latest_batch?.status === "running" && status.distillation_running === false;
   const failed = status?.latest_batch?.status === "failed" || status?.latest_batch?.status === "staged";
   const unavailable = status?.idle_scheduler_enabled === false;
-  let detail = status ? "" : "正在读取整理状态…";
+  let detail = status ? "" : statusUnavailable ? "整理状态暂时未知 · 正在自动重试" : "正在读取整理状态…";
   if (status) {
     if (running) detail = "正在整理记忆…";
     else if (recoverable) detail = "上次整理已中断 · 可恢复";
@@ -47,7 +48,9 @@ export default function ChatMemoryStatus({ status, mode, busy, manualBusy, onOrg
       <span className="chat-memory-top"><strong>{MEMORY_MODE_LABELS[mode]}</strong><small>{percent !== null ? `上下文约 ${percent}%` : capacity?.stale_after_distillation ? "容量待更新" : "容量待测量"}</small></span>
       <span className="chat-memory-bottom"><span>{detail}</span><ChatIcon name="chevron" /></span>
     </button>
-    {mode === "manual" && !open && <button className="chat-memory-quick" disabled={busy || running || !status?.pending_messages} onClick={onOrganize}>整理记忆</button>}
+    {!status && statusUnavailable && !open && onRetryStatus
+      ? <button className="chat-memory-quick chat-memory-retry" onClick={onRetryStatus}>重试</button>
+      : mode === "manual" && !open && <button className="chat-memory-quick" disabled={busy || running || !status?.pending_messages} onClick={onOrganize}>整理记忆</button>}
     {open && <div className="chat-memory-details">
       <dl><div><dt>上次请求估算</dt><dd>{capacity?.estimated_tokens != null ? `${capacity.estimated_tokens.toLocaleString()} tokens` : "暂无有效测量"}</dd></div>
         <div><dt>{mode === "retain" ? "工作窗口" : "输入上限"}</dt><dd>{capacity?.display_limit ? `${capacity.display_limit.toLocaleString()} tokens` : "模型尚未配置或容量不可用"}</dd></div>
@@ -57,8 +60,10 @@ export default function ChatMemoryStatus({ status, mode, busy, manualBusy, onOrg
       <p>{mode === "retain" ? "工作窗口达 50% 时提醒，达 85% 或未整理消息积累到 100 条时，发送前需要整理。整理后按完整回合保留近期原文。" : mode === "idle" ? "回复与工具结束后开始计时；继续聊天会重新计时。数量和空闲时长都达标后，等待后台检查并整理。" : "由你决定何时整理；达到输入上限后，需要先整理再继续。"}</p>
       <p>容量为最近一次请求的估算，包含人设、记忆、工具与媒体等信息，并非当前输入草稿的实时预估。整理后会在下一次请求时更新。</p>
       {status?.latest_batch?.status === "succeeded" && <p>上次整理 {status.latest_batch.message_count} 条{status.latest_batch.remainder_messages ? `，当时尚余 ${status.latest_batch.remainder_messages} 条` : ""}。</p>}
+      {statusUnavailable && <p className="chat-memory-warning">整理状态同步暂不可用，正在后台退避重试，不影响正常聊天。</p>}
       {status?.auto_error && <p className="chat-memory-warning">自动整理暂停：{status.auto_error}</p>}
       <div className="chat-memory-actions"><button className="daily-secondary" onClick={onSettings}>整理设置</button>
+        {statusUnavailable && onRetryStatus && <button className="daily-secondary" onClick={onRetryStatus}>刷新状态</button>}
         <button className="daily-secondary" disabled={busy || running || !status?.pending_messages} onClick={onOrganize}>{running ? "整理中…" : recoverable ? "恢复整理" : failed ? "重试整理" : "整理记忆"}</button></div>
     </div>}
   </section>;

@@ -42,6 +42,8 @@ export const MessageUsage = memo(function MessageUsage({ usage }: { usage: Daily
   }
   if (usage.cached_tokens != null) {
     tooltipParts.push(`缓存 ${formatExactTokens(usage.cached_tokens)} TK`);
+  } else if (usage.cache_status === "partial" && usage.known_cached_tokens != null) {
+    tooltipParts.push(`已报缓存 ${formatExactTokens(usage.known_cached_tokens)} TK（${usage.known_cache_count ?? "?"}/${usage.request_count} 次返回）`);
   }
   if (usage.uncached_tokens != null) {
     tooltipParts.push(`未缓存 ${formatExactTokens(usage.uncached_tokens)} TK`);
@@ -72,6 +74,9 @@ export const MessageUsage = memo(function MessageUsage({ usage }: { usage: Daily
             <span>类型：{usage.is_replacement ? "编辑重发 / 重新生成" : "普通发送"}</span>
             {usage.uncached_tokens != null && (
               <span>未缓存输入：{formatExactTokens(usage.uncached_tokens)} TK</span>
+            )}
+            {usage.cache_status === "partial" && usage.known_cached_tokens != null && (
+              <span>缓存口径：{usage.known_cache_count ?? "?"}/{usage.request_count} 次返回（未返回按缺失计，合计为已报下界）</span>
             )}
             {lastMeasured && <span>时间：{formatTime(lastMeasured)}</span>}
           </div>
@@ -109,8 +114,20 @@ export const MessageUsage = memo(function MessageUsage({ usage }: { usage: Daily
                     <td>合计</td>
                     <td>{usage.request_count} 次请求</td>
                     <td className="is-num">{formatExactTokens(usage.prompt_tokens)}</td>
-                    <td className="is-num">{usage.cached_tokens != null ? formatExactTokens(usage.cached_tokens) : (usage.cache_status === "partial" ? "部分缺失" : "未提供")}</td>
-                    <td className="is-num">{usage.complete ? formatCellRatio(usage.cached_tokens, usage.hit_ratio) : (usage.cache_status === "partial" ? "部分缺失" : "未提供")}</td>
+                    <td className="is-num">
+                      {usage.cached_tokens != null
+                        ? formatExactTokens(usage.cached_tokens)
+                        : usage.cache_status === "partial" && usage.known_cached_tokens != null
+                          ? `已报 ${formatExactTokens(usage.known_cached_tokens)}`
+                          : usage.cache_status === "partial" ? "部分缺失" : "未提供"}
+                    </td>
+                    <td className="is-num">
+                      {usage.complete
+                        ? formatCellRatio(usage.cached_tokens, usage.hit_ratio)
+                        : usage.cache_status === "partial" && typeof usage.known_hit_ratio === "number"
+                          ? (usage.known_hit_ratio === 0 ? "≥0%" : `≥${(usage.known_hit_ratio * 100).toFixed(1)}%`)
+                          : usage.cache_status === "partial" ? "部分缺失" : "未提供"}
+                    </td>
                   </tr>
                 </tfoot>
               )}

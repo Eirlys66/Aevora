@@ -79,6 +79,22 @@ test("multi-request compact formatting and partial missing status", () => {
     "末次输入 12.0k  ·  累计 22.0k  ·  部分数据缺失  ·  2 次请求",
   );
 
+  assert.equal(
+    formatSummaryLine({
+      is_replacement: false,
+      request_count: 3,
+      last_prompt_tokens: 33907,
+      prompt_tokens: 68058,
+      cached_tokens: null,
+      hit_ratio: null,
+      known_cached_tokens: 47140,
+      known_hit_ratio: 47140 / 68058,
+      complete: false,
+      cache_status: "partial",
+    }),
+    "末次输入 33.9k  ·  累计 68.1k  ·  缓存 ≥69.3%  ·  3 次请求",
+  );
+
   assert.equal(formatPhaseLabel("after_tools", ["list_memories", "list_todos"], 2), "读取工具结果后");
   assert.equal(formatPhaseLabel(null, [], 2), "请求 #2");
   assert.equal(formatCellRatio(null, null), "未提供");

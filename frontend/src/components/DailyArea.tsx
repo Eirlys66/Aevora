@@ -73,6 +73,8 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
   const [settingsRefreshFailure, setSettingsRefreshFailure] = useState<string | null>(null);
   const [settingsRefreshing, setSettingsRefreshing] = useState(false);
   const [distillStatus, setDistillStatus] = useState<DailyDistillationStatus | null>(null);
+  const [distillPollUnavailable, setDistillPollUnavailable] = useState(false);
+  const distillRetryRef = useRef<(() => void) | null>(null);
   const toolWarnings = distillStatus?.tool_warnings ?? [];
   const [manualBusy, setManualBusy] = useState(false);
   const [distillRefreshFailure, setDistillRefreshFailure] = useState<string | null>(null);
@@ -255,6 +257,7 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
     chatSubscription.current?.abort();
     setLiveStream(null); setBusy(false); setReconnecting(false); setSubmission(null);
     setDistillStatus(null);
+    setDistillPollUnavailable(false);
     if (!conversationId) { setMessages([]); setContextNotice(null); pendingRef.current = null; return; }
     const subscription = new AbortController();
     chatSubscription.current = subscription;
@@ -350,14 +353,23 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
     // 恢复只捡回草稿与状态，**不自动发送**；发不发、什么时候发由用户决定。
     let cancelled = false;
     let pollTimer: number | undefined;
+    let consecutiveFailures = 0;
+    let lastSawRunning = false;
+    let hasLoadedOnce = false;
     const poll = async (sawRunning: boolean): Promise<void> => {
       let interval = 10_000;
       let running = false;
       try {
-        if (document.hidden || manualScope.current.running) return;
+        if (document.hidden || manualScope.current.running) {
+          running = sawRunning;
+          return;
+        }
         const readVersion = distillationReadVersion.current;
         const status = await api.getDailyDistillationStatus(conversationId);
         if (cancelled || activeConversationRef.current !== conversationId || readVersion !== distillationReadVersion.current) return;
+        consecutiveFailures = 0;
+        hasLoadedOnce = true;
+        setDistillPollUnavailable(false);
         setDistillStatus(status);
         const batch = status.latest_batch;
         if (batch?.status === "running" && status.distillation_running !== false) {
@@ -377,14 +389,40 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
           return;
         }
         if (sawRunning) setDistillNotice("记忆已整理完成，可以继续发送");
-      } catch { /* 状态查询失败不打扰聊天 */ }
+      } catch {
+        // 状态查询失败不打扰聊天，但保留运行态并按退避自动重试；连续失败或首次失败提示状态未知
+        consecutiveFailures += 1;
+        running = sawRunning;
+        const baseInterval = sawRunning ? DISTILL_POLL_INTERVAL_MS : 10_000;
+        interval = Math.min(30_000, baseInterval * Math.min(4, 2 ** (consecutiveFailures - 1)));
+        if (!cancelled && activeConversationRef.current === conversationId && (!hasLoadedOnce || consecutiveFailures >= 2)) {
+          setDistillPollUnavailable(true);
+        }
+      }
       finally {
+        lastSawRunning = running;
         if (!cancelled) pollTimer = window.setTimeout(() => void poll(running), interval);
       }
     };
+    const triggerImmediatePoll = () => {
+      if (cancelled) return;
+      if (pollTimer !== undefined) {
+        window.clearTimeout(pollTimer);
+        pollTimer = undefined;
+      }
+      consecutiveFailures = 0;
+      void poll(lastSawRunning);
+    };
+    distillRetryRef.current = triggerImmediatePoll;
+    const onVisibilityChange = () => {
+      if (!document.hidden && (consecutiveFailures > 0 || lastSawRunning)) triggerImmediatePoll();
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
     void poll(false);
     return () => {
       cancelled = true;
+      distillRetryRef.current = null;
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       if (pollTimer !== undefined) window.clearTimeout(pollTimer);
       subscription.abort();
     };
@@ -997,6 +1035,7 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
           <button className="chat-icon-button" aria-label="关闭会话，返回日常区" onClick={onBack}><ChatIcon name="close" /></button>
         </header>
         {conversationId && <ChatMemoryStatus key={`memory:${conversationId}`} status={distillStatus} mode={savedMode} busy={busy} manualBusy={manualBusy}
+          statusUnavailable={distillPollUnavailable} onRetryStatus={() => distillRetryRef.current?.()}
           onOrganize={() => void manualDistill()} onSettings={() => setSettingsPage("memory")} />}
         {contextNotice && savedMode !== "retain" && <div className="daily-distill-notice" role="status">上下文已超过建议工作窗口的 70%，可适时整理；顶栏百分比按总输入上限计算，详情见上方整理条。</div>}
         {distillNotice && <div className="daily-distill-notice" role="status" aria-live="polite">

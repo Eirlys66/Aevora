@@ -81,6 +81,9 @@ def test_aggregate_uses_weighted_sum_and_detects_partial_missing():
     assert partial["cache_status"] == "partial"
     assert partial["cached_tokens"] is None
     assert partial["hit_ratio"] is None
+    assert partial["known_cached_tokens"] == 800
+    assert partial["known_cache_count"] == 1
+    assert partial["known_hit_ratio"] == 800 / 3000
     assert partial["prompt_tokens"] == 3000
 
 

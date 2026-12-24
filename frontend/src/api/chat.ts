@@ -83,6 +83,9 @@ export interface DailyMessageUsage {
   cached_tokens: number | null;
   uncached_tokens: number | null;
   hit_ratio: number | null;
+  known_cached_tokens?: number | null;
+  known_cache_count?: number;
+  known_hit_ratio?: number | null;
   complete: boolean;
   cache_status?: "known" | "partial" | "missing" | "unknown";
   requests: DailyMessageUsageRequest[];

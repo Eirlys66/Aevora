@@ -1,4 +1,5 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
+import { request } from "../api/client";
 import PersonaWakeSettings from "./PersonaWakeSettings";
 import { useTheme } from "../ui/useTheme";
 import ThemeSwitch from "../ui/ThemeSwitch";
@@ -19,6 +20,21 @@ export default function ChatSettings({ onClose, onModels, onTools, conversationN
   onClose: () => void; onModels: () => void; onTools: () => void; conversationName: string; modeName: string; memoryControls: ReactNode; initialPage?: Page;
 }) {
   const [page, setPage] = useState<Page>(initialPage);
+  const [buildInfo, setBuildInfo] = useState<{ commit: string; schema: string } | null>(null);
+  useEffect(() => {
+    if (page !== "about" || buildInfo) return;
+    let alive = true;
+    request<{ build_commit?: string; database?: { schema_version?: string | null } }>("/health")
+      .then((res) => {
+        if (!alive) return;
+        setBuildInfo({
+          commit: res.build_commit || "unknown",
+          schema: res.database?.schema_version ? `v${res.database.schema_version}` : "",
+        });
+      })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [page, buildInfo]);
   const [preferences, update] = useChatPreferences();
   const [theme, setTheme] = useTheme();
   const change = <K extends keyof ChatPreferences>(key: K, value: ChatPreferences[K]) => update({ [key]: value });
@@ -60,7 +76,7 @@ export default function ChatSettings({ onClose, onModels, onTools, conversationN
       {page === "send" && <><section className="chat-setting-group"><h3>电脑端发送方式</h3><Choices label="电脑端发送方式" value={preferences.sendMode} options={[["enter", "Enter 发送"], ["modified", "Ctrl / ⌘ + Enter"]]} onChange={(value) => change("sendMode", value)} /></section><p className="chat-setting-note">Enter 发送时，可用 Shift + Enter 换行。手机与平板触屏端回车换行，点击发送按钮发送。</p><p className="chat-setting-note">未发送文字草稿按会话保存在当前浏览器标签页，会话切换、页面刷新或返回日常区后可以恢复。关闭标签页后不保证保留；尚未上传的附件不会自动保存。</p></>}
       {page === "memory" && memoryControls}
       {page === "autonomy" && <PersonaWakeSettings />}
-      {page === "about" && <div className="chat-about"><h3>Aevora</h3><p>让过去有归处，让未来有可能。</p><p className="chat-setting-note">外观与聊天偏好保存在当前设备；记忆整理设置随当前会话保存。</p></div>}
+      {page === "about" && <div className="chat-about"><h3>Aevora</h3><p>让过去有归处，让未来有可能。</p><p className="chat-setting-note">外观与聊天偏好保存在当前设备；记忆整理设置随当前会话保存。</p>{buildInfo && <p className="chat-setting-note">运行版本：{buildInfo.commit}{buildInfo.schema ? ` · 数据库 ${buildInfo.schema}` : ""}</p>}</div>}
     </div>
   </ChatOverlay>;
 }

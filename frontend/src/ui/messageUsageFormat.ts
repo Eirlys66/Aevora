@@ -15,8 +15,12 @@ export function formatHitRatio(
   hitRatio: number | null | undefined,
   cacheStatus?: string,
   complete?: boolean,
+  knownHitRatio?: number | null,
 ): string {
   if (cacheStatus === "partial" || (complete === false && hitRatio == null && cacheStatus !== "missing" && cacheStatus !== "unknown")) {
+    if (typeof knownHitRatio === "number" && Number.isFinite(knownHitRatio) && knownHitRatio >= 0 && knownHitRatio <= 1) {
+      return knownHitRatio === 0 ? "缓存 ≥0%" : `缓存 ≥${(knownHitRatio * 100).toFixed(1)}%`;
+    }
     return "部分数据缺失";
   }
   if (cacheStatus === "missing") return "缓存未提供";
@@ -55,12 +59,14 @@ export function formatSummaryLine(usage: {
   prompt_tokens: number | null;
   cached_tokens: number | null;
   hit_ratio: number | null;
+  known_cached_tokens?: number | null;
+  known_hit_ratio?: number | null;
   complete: boolean;
   cache_status?: string;
 }): string {
   const parts: string[] = [];
   if (usage.is_replacement) parts.push("重新生成");
-  const cacheStr = formatHitRatio(usage.hit_ratio, usage.cache_status, usage.complete);
+  const cacheStr = formatHitRatio(usage.hit_ratio, usage.cache_status, usage.complete, usage.known_hit_ratio);
   if (usage.request_count > 1) {
     parts.push(`末次输入 ${formatCompactTokens(usage.last_prompt_tokens)}`);
     parts.push(`累计 ${formatCompactTokens(usage.prompt_tokens)}`);
