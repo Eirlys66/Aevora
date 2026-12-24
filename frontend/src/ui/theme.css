@@ -29,6 +29,22 @@
   font-display: swap;
   unicode-range: U+4E03,U+5012,U+51A0,U+51B7,U+5374,U+53A2,U+53E4,U+5524,U+5BA4,U+5E2D,U+5E8A,U+654F,U+6696,U+67B6,U+682A,U+683D,U+6FC0,U+73BB,U+7483,U+76AE,U+76C6,U+7EB8,U+7EFF,U+7F8A,U+80B2,U+8131,U+82D7,U+9075,U+94DC,U+9EC4,U+9F20;
 }
+@font-face {
+  font-family: AevoraUISans;
+  src: url('/ui/atomic-sans.ttf?v=efcf7501bb1b') format('truetype');
+  font-weight: 400;
+  font-display: swap;
+  unicode-range: U+516D, U+5468;
+}
+
+@font-face {
+  font-family: AevoraUISerif;
+  src: url('/ui/atomic-serif.ttf?v=bc4412aa1cab') format('truetype');
+  font-weight: 400;
+  font-display: swap;
+  unicode-range: U+516D, U+5468;
+}
+
 
 @font-face {
   font-family: AevoraUISerif;

@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as api from "../api";
 import type { AtomicMemoryItem, AtomicMemoryRevision, DailyDomain } from "../api";
+import "./AtomicMemoryPanel.css";
 
 const EPISTEMIC_LABELS: Record<string, string> = {
   confirmed: "已确认",
@@ -28,18 +29,78 @@ const PRECISION_LABELS: Record<string, string> = {
   unknown: "时间不详",
 };
 
+const WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+
+const DOMAIN_COLOR_KEYS = new Set(["bond", "work", "life", "mood", "play", "social"]);
+const DOMAIN_NAME_TO_KEY: Record<string, string> = {
+  彼此关系: "bond",
+  工作与项目: "work",
+  生活与健康: "life",
+  心境与自我: "mood",
+  兴趣与玩乐: "play",
+  人际与社交: "social",
+};
+
+function domainToneKey(systemKey?: string | null, domainName?: string): string {
+  if (systemKey && DOMAIN_COLOR_KEYS.has(systemKey)) return systemKey;
+  if (domainName && DOMAIN_NAME_TO_KEY[domainName]) return DOMAIN_NAME_TO_KEY[domainName];
+  return "custom";
+}
+
+function parseSpokenDate(iso?: string | null): Date | null {
+  if (!iso) return null;
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function formatDateGroupKey(item: AtomicMemoryItem): { key: string; label: string } {
+  const d = parseSpokenDate(item.spoken_at) ?? parseSpokenDate(item.created_at);
+  if (!d) return { key: "unknown", label: "日期未知" };
+  const year = d.getFullYear();
+  const month = d.getMonth() + 1;
+  const day = d.getDate();
+  const wk = WEEKDAYS[d.getDay()];
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const key = `${year}-${pad(month)}-${pad(day)}`;
+  const nowYear = new Date().getFullYear();
+  const label = year === nowYear ? `${month}月${day}日 · ${wk}` : `${year}年${month}月${day}日 · ${wk}`;
+  return { key, label };
+}
+
+function formatTimeHHMM(iso?: string | null): string {
+  const d = parseSpokenDate(iso);
+  if (!d) return "";
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+function epistemicTone(status: string): string {
+  if (status === "confirmed") return "confirmed";
+  if (status === "suggestion") return "suggestion";
+  if (status === "speculation") return "speculation";
+  return "reported";
+}
+
+function triageTone(status: string): string {
+  if (status === "pending") return "pending";
+  if (status === "assigned") return "assigned";
+  return "standalone";
+}
+
+function looksExpandable(text: string): boolean {
+  return text.length > 96 || text.includes("\n");
+}
+
 type Props = {
   personaId: string;
   domainId?: string;
-  onCloseGuard?: (guard:()=>boolean)=>void;
+  onCloseGuard?: (guard: () => boolean) => void;
   onError: (text: string | null) => void;
   onChanged?: () => void;
 };
 
 export default function AtomicMemoryPanel({ personaId, domainId: controlledDomainId, onCloseGuard, onError, onChanged }: Props) {
   const [domains, setDomains] = useState<DailyDomain[]>([]);
-  const [localDomainId, setDomainId] = useState("");
-  const domainId = controlledDomainId ?? localDomainId;
+  const [domainId, setDomainId] = useState(controlledDomainId ?? "");
   const [triageFilter, setTriageFilter] = useState("");
   const [cognitionFilter, setCognitionFilter] = useState("");
   const [search, setSearch] = useState("");
@@ -48,6 +109,7 @@ export default function AtomicMemoryPanel({ personaId, domainId: controlledDomai
   const [items, setItems] = useState<AtomicMemoryItem[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
 
   const [selectedId, setSelectedId] = useState("");
   const [detail, setDetail] = useState<AtomicMemoryItem | null>(null);
@@ -61,23 +123,55 @@ export default function AtomicMemoryPanel({ personaId, domainId: controlledDomai
   const listGeneration = useRef(0);
   const activePersona = useRef(personaId);
   activePersona.current = personaId;
+  const sourcesRef = useRef<HTMLDetailsElement | null>(null);
+  const pendingFocusSources = useRef(false);
   const [editPrecision, setEditPrecision] = useState<"day" | "month" | "year" | "range" | "unknown">("unknown");
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState("");
-  const leaveState = useRef({saving:false,dirty:false});
-  leaveState.current={saving,dirty:!!(editing&&detail&&(editContent!==detail.content||editDomainId!==detail.domain_id||editDate!==(detail.event_date??"")||editDateEnd!==(detail.event_date_end??"")||editPrecision!==detail.event_date_precision))};
-  useEffect(()=>{
-    onCloseGuard?.(()=>!leaveState.current.saving&&(!leaveState.current.dirty||window.confirm('放弃尚未保存的原子记忆修订？')));
-    return()=>onCloseGuard?.(()=>true);
-  },[onCloseGuard]);
+  const leaveState = useRef({ saving: false, dirty: false });
+  leaveState.current = {
+    saving,
+    dirty: !!(
+      editing &&
+      detail &&
+      (editContent !== detail.content ||
+        editDomainId !== detail.domain_id ||
+        editDate !== (detail.event_date ?? "") ||
+        editDateEnd !== (detail.event_date_end ?? "") ||
+        editPrecision !== detail.event_date_precision)
+    ),
+  };
+
+  useEffect(() => {
+    onCloseGuard?.(() => !leaveState.current.saving && (!leaveState.current.dirty || window.confirm("放弃尚未保存的原子记忆修订？")));
+    return () => onCloseGuard?.(() => true);
+  }, [onCloseGuard]);
+
+  useEffect(() => {
+    if (controlledDomainId !== undefined) {
+      setDomainId(controlledDomainId);
+    }
+  }, [controlledDomainId]);
 
   useEffect(() => {
     ++detailGeneration.current;
-    setSelectedId(""); setDetail(null); setRevisions([]); setEditing(false); setSaving(false);
-    return () => { ++detailGeneration.current; };
+    setSelectedId("");
+    setDetail(null);
+    setRevisions([]);
+    setEditing(false);
+    setSaving(false);
+    setExpandedIds({});
+    return () => {
+      ++detailGeneration.current;
+    };
   }, [personaId]);
 
-  useEffect(() => {setOffset(0);setSelectedId("");setDetail(null);++detailGeneration.current;}, [domainId]);
+  useEffect(() => {
+    setOffset(0);
+    setSelectedId("");
+    setDetail(null);
+    ++detailGeneration.current;
+  }, [domainId]);
 
   useEffect(() => {
     void api.listDailyDomains(personaId)
@@ -120,12 +214,15 @@ export default function AtomicMemoryPanel({ personaId, domainId: controlledDomai
     return () => c.abort();
   }, [loadList]);
 
-  const openDetail = useCallback(async (id: string) => {
+  const openDetail = useCallback(async (id: string, opts?: { edit?: boolean; focusSources?: boolean }) => {
     const generation = ++detailGeneration.current;
     setSelectedId(id);
-    setDetail(null); setRevisions([]); setSaving(false);
+    setDetail(null);
+    setRevisions([]);
+    setSaving(false);
     setEditing(false);
     setNotice("");
+    pendingFocusSources.current = !!opts?.focusSources;
     try {
       const [d, revs] = await Promise.all([
         api.getAtomicMemoryDetail(personaId, id),
@@ -139,10 +236,21 @@ export default function AtomicMemoryPanel({ personaId, domainId: controlledDomai
       setEditDate(d.event_date ?? "");
       setEditDateEnd(d.event_date_end ?? "");
       setEditPrecision((d.event_date_precision as typeof editPrecision) || "unknown");
+      if (opts?.edit) setEditing(true);
     } catch (err) {
-      if (generation === detailGeneration.current && activePersona.current === personaId) onError(err instanceof Error ? err.message : "读取原子记忆详情失败");
+      if (generation === detailGeneration.current && activePersona.current === personaId) {
+        onError(err instanceof Error ? err.message : "读取原子记忆详情失败");
+      }
     }
   }, [personaId, onError]);
+
+  useEffect(() => {
+    if (detail && pendingFocusSources.current && sourcesRef.current) {
+      pendingFocusSources.current = false;
+      sourcesRef.current.open = true;
+      sourcesRef.current.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  }, [detail]);
 
   async function submitRevision() {
     if (!detail || detail.id !== selectedId || detail.persona_id !== personaId || saving || !editContent.trim()) return;
@@ -168,7 +276,9 @@ export default function AtomicMemoryPanel({ personaId, domainId: controlledDomai
       await loadList();
       if (generation === detailGeneration.current && activePersona.current === personaId) onChanged?.();
     } catch (err) {
-      if (generation === detailGeneration.current && activePersona.current === personaId) onError(err instanceof Error ? err.message : "保存修订失败");
+      if (generation === detailGeneration.current && activePersona.current === personaId) {
+        onError(err instanceof Error ? err.message : "保存修订失败");
+      }
     } finally {
       if (generation === detailGeneration.current && activePersona.current === personaId) setSaving(false);
     }
@@ -186,17 +296,49 @@ export default function AtomicMemoryPanel({ personaId, domainId: controlledDomai
       await loadList();
       if (generation === detailGeneration.current && activePersona.current === personaId) onChanged?.();
     } catch (err) {
-      if (generation === detailGeneration.current && activePersona.current === personaId) onError(err instanceof Error ? err.message : "删除失败");
+      if (generation === detailGeneration.current && activePersona.current === personaId) {
+        onError(err instanceof Error ? err.message : "删除失败");
+      }
     } finally {
       if (generation === detailGeneration.current && activePersona.current === personaId) setSaving(false);
     }
   }
 
+  const publicDomains = useMemo(
+    () => domains.filter((d) => d.status === "active" && d.system_key !== "private"),
+    [domains],
+  );
+
+  const groupedItems = useMemo(() => {
+    const groups: { key: string; label: string; items: AtomicMemoryItem[] }[] = [];
+    const byKey = new Map<string, { key: string; label: string; items: AtomicMemoryItem[] }>();
+    for (const item of items) {
+      const { key, label } = formatDateGroupKey(item);
+      let g = byKey.get(key);
+      if (!g) {
+        g = { key, label, items: [] };
+        byKey.set(key, g);
+        groups.push(g);
+      }
+      g.items.push(item);
+    }
+    return groups;
+  }, [items]);
+
   if (selectedId && detail && detail.id === selectedId && detail.persona_id === personaId) {
     return (
-      <div className="memory-detail">
+      <div className="memory-detail am-detail">
         <div className="memory-detail-head">
-          <button type="button" className="daily-secondary" onClick={() => { ++detailGeneration.current; setSelectedId(""); setDetail(null); setSaving(false); }}>
+          <button
+            type="button"
+            className="daily-secondary"
+            onClick={() => {
+              ++detailGeneration.current;
+              setSelectedId("");
+              setDetail(null);
+              setSaving(false);
+            }}
+          >
             返回列表
           </button>
           <span className="daily-muted">
@@ -214,7 +356,7 @@ export default function AtomicMemoryPanel({ personaId, domainId: controlledDomai
           <div className="daily-form">
             <label>所属域
               <select value={editDomainId} onChange={(e) => setEditDomainId(e.target.value)}>
-                {domains.filter((d) => d.status === "active").map((d) => (
+                {publicDomains.map((d) => (
                   <option key={d.id} value={d.id}>
                     {d.name}{d.system_key ? ` (${d.system_key})` : " (自定义)"}
                   </option>
@@ -266,7 +408,7 @@ export default function AtomicMemoryPanel({ personaId, domainId: controlledDomai
           </div>
         )}
 
-        <details className="memory-existing" open>
+        <details className="memory-existing" ref={sourcesRef} open>
           <summary>来源追溯（{detail.sources.length} 条消息 / {detail.assets.length} 个图片附件）</summary>
           {(detail.source_messages?.length ?? 0) > 0 ? (
             <ul className="memory-list">
@@ -323,66 +465,214 @@ export default function AtomicMemoryPanel({ personaId, domainId: controlledDomai
 
   return (
     <div className="atomic-panel">
-      {controlledDomainId===undefined&&<div className="memory-filters" style={{ flexWrap: "wrap", gap: "8px", marginBottom: "8px" }}>
-        <button
-          type="button"
-          className={domainId === "" ? "daily-primary" : "daily-secondary"}
-          onClick={() => { setDomainId(""); setOffset(0); }}
-        >
-          全部域
-        </button>
-        {domains.filter((d) => d.status === "active").map((d) => (
-          <button
-            key={d.id}
-            type="button"
-            className={domainId === d.id ? "daily-primary" : "daily-secondary"}
-            onClick={() => { setDomainId(d.id); setOffset(0); }}
+      <form
+        className="am-search-bar"
+        onSubmit={(e) => {
+          e.preventDefault();
+          setOffset(0);
+          setQuery(search);
+        }}
+      >
+        <div className="am-search-input-wrap">
+          <svg className="am-search-icon" viewBox="0 0 16 16" aria-hidden="true">
+            <circle cx="7" cy="7" r="4.8" fill="none" stroke="currentColor" strokeWidth="1.4" />
+            <path d="M10.7 10.7 14 14" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+          </svg>
+          <input
+            className="am-search-input"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="搜索正文、线索或实体"
+            maxLength={200}
+          />
+        </div>
+        <div className="am-search-controls">
+          <select
+            className="am-select"
+            aria-label="整理状态"
+            value={triageFilter}
+            onChange={(e) => {
+              setTriageFilter(e.target.value);
+              setOffset(0);
+            }}
           >
-            {d.name}{d.system_key ? ` (${d.system_key})` : ""}
+            <option value="">整理状态</option>
+            <option value="pending">待夜间整理</option>
+            <option value="assigned">已归入主题</option>
+            <option value="standalone">独立碎事</option>
+          </select>
+          <select
+            className="am-select"
+            aria-label="认知内省状态"
+            value={cognitionFilter}
+            onChange={(e) => {
+              setCognitionFilter(e.target.value);
+              setOffset(0);
+            }}
+          >
+            <option value="">认知状态</option>
+            <option value="screened">已入认知内省</option>
+            <option value="linked_t3">已沉淀 T3</option>
+            <option value="unscreened">未经认知内省</option>
+          </select>
+          <button type="submit" className="am-btn am-btn--primary">查找</button>
+          <button type="button" className="am-btn am-btn--icon" aria-label="刷新" title="刷新" onClick={() => void loadList()}>
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M13.2 8a5.2 5.2 0 1 1-1.4-3.5M13.2 3.2v2.4h-2.4" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
           </button>
-        ))}
-      </div>}
-
-      <form className="memory-search" onSubmit={(e) => { e.preventDefault(); setOffset(0); setQuery(search); }}>
-        <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="搜索原子记忆正文、线索或实体" maxLength={200} />
-        <select aria-label="整理状态" value={triageFilter} onChange={(e) => { setTriageFilter(e.target.value); setOffset(0); }}>
-          <option value="">全部整理状态</option>
-          <option value="pending">待夜间整理</option>
-          <option value="assigned">已归入主题</option>
-          <option value="standalone">独立碎事</option>
-        </select>
-        <select aria-label="认知内省状态" value={cognitionFilter} onChange={(e) => { setCognitionFilter(e.target.value); setOffset(0); }}>
-          <option value="">全部认知状态</option>
-          <option value="screened">已入认知内省</option>
-          <option value="linked_t3">已沉淀 T3</option>
-          <option value="unscreened">未经认知内省</option>
-        </select>
-        <button type="submit" className="daily-secondary">查找</button>
-        <button type="button" className="daily-secondary" onClick={() => void loadList()}>刷新</button>
+        </div>
       </form>
 
+      <div className="am-domain-bar" role="group" aria-label="按域筛选">
+        <button
+          type="button"
+          className={`am-domain-pill${domainId === "" ? " is-active" : ""}`}
+          aria-pressed={domainId === ""}
+          onClick={() => {
+            setDomainId("");
+            setOffset(0);
+          }}
+        >
+          全部
+        </button>
+        {publicDomains.map((d) => {
+          const tone = domainToneKey(d.system_key, d.name);
+          const active = domainId === d.id;
+          return (
+            <button
+              key={d.id}
+              type="button"
+              className={`am-domain-pill am-domain--${tone}${active ? " is-active" : ""}`}
+              aria-pressed={active}
+              onClick={() => {
+                setDomainId(d.id);
+                setOffset(0);
+              }}
+            >
+              <span className="am-domain-dot" aria-hidden="true" />
+              <span>{d.name}</span>
+            </button>
+          );
+        })}
+      </div>
+
       {loading ? (
-        <p className="daily-muted">正在读取原子记忆…</p>
+        <p className="am-empty">正在读取原子记忆…</p>
       ) : items.length === 0 ? (
-        <p className="daily-muted">当前筛选下还没有原子记忆。</p>
+        <p className="am-empty">当前筛选下还没有原子记忆。</p>
       ) : (
-        <ul className="memory-list">
-          {items.map((item) => (
-            <li key={item.id}>
-              <button type="button" className="memory-item-btn" onClick={() => void openDetail(item.id)}>
-                <strong>[{item.domain_name}] {item.event_date || PRECISION_LABELS[item.event_date_precision] || "时间不详"}</strong>
-                <span>{item.content}</span>
-                <small className="daily-muted">
-                  {EPISTEMIC_LABELS[item.epistemic_status] ?? item.epistemic_status} · {TRIAGE_LABELS[item.triage_status] ?? item.triage_status}
-                  {item.cognition_introspect_status && COGNITION_LABELS[item.cognition_introspect_status] ? (
-                    <> · <span className="badge">{COGNITION_LABELS[item.cognition_introspect_status]}{(item.cognition_t3_ids?.length ?? 0) > 1 ? ` (${item.cognition_t3_ids!.length})` : ""}</span></>
-                  ) : null}
-                  {" "}· v{item.revision_no}
-                </small>
-              </button>
-            </li>
+        <div className="memory-list am-groups">
+          {groupedItems.map((group) => (
+            <section className="am-date-group" key={group.key}>
+              <div className="am-date-header">
+                <span>{group.label}</span>
+                <span className="am-date-line" aria-hidden="true" />
+              </div>
+              <ul className="am-card-list">
+                {group.items.map((item) => {
+                  const tone = domainToneKey(item.domain_system_key, item.domain_name);
+                  const timeStr = formatTimeHHMM(item.spoken_at);
+                  const isExpanded = !!expandedIds[item.id];
+                  const canExpand = looksExpandable(item.content);
+                  const cues = Array.isArray(item.cues) ? item.cues.slice(0, 3) : [];
+                  return (
+                    <li className="am-card" key={item.id}>
+                      <div className="am-card-top">
+                        <div className="am-card-top-left">
+                          <span className={`am-domain-tag am-domain--${tone}`}>{item.domain_name}</span>
+                          {timeStr && <time className="am-card-time" dateTime={item.spoken_at}>{timeStr}</time>}
+                        </div>
+                        <div className="am-card-top-right">
+                          <span className={`am-status-pill am-epistemic--${epistemicTone(item.epistemic_status)}`}>
+                            {EPISTEMIC_LABELS[item.epistemic_status] ?? item.epistemic_status}
+                          </span>
+                          <span className={`am-status-pill am-triage--${triageTone(item.triage_status)}`}>
+                            {TRIAGE_LABELS[item.triage_status] ?? item.triage_status}
+                          </span>
+                          {item.cognition_introspect_status && COGNITION_LABELS[item.cognition_introspect_status] && (
+                            <span className="am-status-pill am-cognition-pill">
+                              {COGNITION_LABELS[item.cognition_introspect_status]}
+                              {(item.cognition_t3_ids?.length ?? 0) > 1 ? ` (${item.cognition_t3_ids!.length})` : ""}
+                            </span>
+                          )}
+                          <span className="am-version">v{item.revision_no}</span>
+                        </div>
+                      </div>
+
+                      <div className="am-card-middle">
+                        <button
+                          type="button"
+                          className="am-card-body-btn"
+                          onClick={() => void openDetail(item.id)}
+                        >
+                          <p className={`am-card-text${isExpanded ? " is-expanded" : ""}`}>
+                            {item.content}
+                          </p>
+                        </button>
+                        {canExpand && (
+                          <button
+                            type="button"
+                            className="am-expand-btn"
+                            aria-expanded={isExpanded}
+                            onClick={() => setExpandedIds((prev) => ({ ...prev, [item.id]: !prev[item.id] }))}
+                          >
+                            {isExpanded ? "收起" : "展开"}
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="am-card-bottom">
+                        <div className="am-cues">
+                          {cues.map((cue, idx) => (
+                            <span className="am-cue" key={`${item.id}-cue-${idx}`}>#{cue}</span>
+                          ))}
+                        </div>
+                        <div className="am-card-actions">
+                          <button
+                            type="button"
+                            className="am-icon-btn"
+                            aria-label="编辑"
+                            title="编辑"
+                            onClick={() => void openDetail(item.id, { edit: true })}
+                          >
+                            <svg viewBox="0 0 16 16" aria-hidden="true">
+                              <path d="M11.3 2.5a1.5 1.5 0 0 1 2.1 2.1l-7.7 7.7-2.9.8.8-2.9 7.7-7.7Z" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+                            </svg>
+                          </button>
+                          <button
+                            type="button"
+                            className="am-icon-btn"
+                            aria-label="查看来源"
+                            title="查看来源"
+                            onClick={() => void openDetail(item.id, { focusSources: true })}
+                          >
+                            <svg viewBox="0 0 16 16" aria-hidden="true">
+                              <path d="M6.7 9.3a3 3 0 0 0 4.2 0l1.8-1.8a3 3 0 0 0-4.2-4.2L7.5 4.3M9.3 6.7a3 3 0 0 0-4.2 0L3.3 8.5a3 3 0 0 0 4.2 4.2l1-1" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+                            </svg>
+                          </button>
+                          <button
+                            type="button"
+                            className="am-icon-btn"
+                            aria-label="更多"
+                            title="更多详情与修订"
+                            onClick={() => void openDetail(item.id)}
+                          >
+                            <svg viewBox="0 0 16 16" aria-hidden="true">
+                              <circle cx="3.5" cy="8" r="1.15" fill="currentColor" />
+                              <circle cx="8" cy="8" r="1.15" fill="currentColor" />
+                              <circle cx="12.5" cy="8" r="1.15" fill="currentColor" />
+                            </svg>
+                          </button>
+                        </div>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
           ))}
-        </ul>
+        </div>
       )}
 
       {total > 25 && (
