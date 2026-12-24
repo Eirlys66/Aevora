@@ -429,7 +429,66 @@ def insert_batch_atomic_memories_tx(
     return created
 
 
-def _row_to_atomic(conn, row, *, sources=None, assets=None) -> dict[str, Any]:
+def _load_cognition_introspect_map(
+    conn, persona_id: str, rows: list[Any]
+) -> dict[str, dict[str, Any]]:
+    """Batch-load nightly cognition introspect screening & linked T3 status for atomic memories."""
+    if not rows:
+        return {}
+    atomic_ids = [str(r["id"]) for r in rows]
+    rev_by_id = {str(r["id"]): str(r["revision_id"]) for r in rows}
+    placeholders = ",".join("?" for _ in atomic_ids)
+    screened_at_map: dict[str, str] = {}
+    t3_links_map: dict[str, list[tuple[str, str]]] = {aid: [] for aid in atomic_ids}
+    try:
+        for sr in conn.execute(
+            f"SELECT atomic_memory_id, revision_id, screened_at "
+            f"FROM daily_cognition_screened_atoms "
+            f"WHERE persona_id=? AND atomic_memory_id IN ({placeholders})",
+            (persona_id, *atomic_ids),
+        ):
+            aid = str(sr["atomic_memory_id"])
+            if str(sr["revision_id"]) == rev_by_id.get(aid):
+                screened_at_map[aid] = str(sr["screened_at"])
+    except Exception:
+        pass
+    try:
+        for lr in conn.execute(
+            f"SELECT sas.atomic_memory_id, sa.id AS t3_id, sa.title AS t3_title "
+            f"FROM daily_self_awareness_atomic_sources sas "
+            f"JOIN daily_self_awareness sa ON sa.id = sas.self_awareness_id "
+            f"WHERE sa.persona_id=? AND sa.status='active' "
+            f"AND sas.atomic_memory_id IN ({placeholders}) "
+            f"ORDER BY sa.updated_at DESC, sa.id ASC",
+            (persona_id, *atomic_ids),
+        ):
+            aid = str(lr["atomic_memory_id"])
+            pair = (str(lr["t3_id"]), str(lr["t3_title"]))
+            if aid in t3_links_map and pair not in t3_links_map[aid]:
+                t3_links_map[aid].append(pair)
+    except Exception:
+        pass
+
+    result: dict[str, dict[str, Any]] = {}
+    for aid in atomic_ids:
+        links = t3_links_map.get(aid, [])
+        screened_at = screened_at_map.get(aid)
+        if links:
+            status_val = "linked_t3"
+        elif screened_at:
+            status_val = "screened"
+        else:
+            status_val = "unscreened"
+        result[aid] = {
+            "cognition_introspect_status": status_val,
+            "cognition_screened_at": screened_at,
+            "cognition_t3_ids": [p[0] for p in links],
+            "cognition_t3_titles": [p[1] for p in links],
+        }
+    return result
+
+
+def _row_to_atomic(conn, row, *, sources=None, assets=None, cognition: dict[str, Any] | None = None) -> dict[str, Any]:
     atomic_id = str(row["id"])
     rev_id = str(row["revision_id"])
     if sources is None:
@@ -488,6 +547,10 @@ def _row_to_atomic(conn, row, *, sources=None, assets=None) -> dict[str, Any]:
             }
             for a in assets
         ],
+        "cognition_introspect_status": (cognition or {}).get("cognition_introspect_status", "unscreened"),
+        "cognition_screened_at": (cognition or {}).get("cognition_screened_at"),
+        "cognition_t3_ids": (cognition or {}).get("cognition_t3_ids", []),
+        "cognition_t3_titles": (cognition or {}).get("cognition_t3_titles", []),
         "created_at": str(row["created_at"]),
         "updated_at": str(row["updated_at"]),
     }
@@ -534,7 +597,8 @@ def read_atomic_memory(
         row = conn.execute(sql, tuple(params)).fetchone()
         if row is None:
             raise NotFound("原子记忆或指定修订不存在")
-        return _row_to_atomic(conn, row)
+        cog_map = _load_cognition_introspect_map(conn, str(row["persona_id"]), [row])
+        return _row_to_atomic(conn, row, cognition=cog_map.get(str(row["id"])))
     finally:
         conn.close()
 
@@ -546,6 +610,7 @@ def list_atomic_memories(
     domain_id: str | None = None,
     status: str = "active",
     triage_status: str | None = None,
+    cognition_status: str | None = None,
     q: str = "",
     offset: int = 0,
     limit: int = 25,
@@ -563,6 +628,28 @@ def list_atomic_memories(
         if triage_status:
             where.append("m.triage_status=?")
             params.append(triage_status)
+        if cognition_status == "linked_t3":
+            where.append(
+                "EXISTS (SELECT 1 FROM daily_self_awareness_atomic_sources sas "
+                "JOIN daily_self_awareness sa ON sa.id = sas.self_awareness_id "
+                "WHERE sas.atomic_memory_id = m.id AND sa.persona_id = m.persona_id AND sa.status = 'active')"
+            )
+        elif cognition_status == "screened":
+            where.append(
+                "(EXISTS (SELECT 1 FROM daily_cognition_screened_atoms cs "
+                "WHERE cs.persona_id = m.persona_id AND cs.atomic_memory_id = m.id AND cs.revision_id = m.current_revision_id) "
+                "OR EXISTS (SELECT 1 FROM daily_self_awareness_atomic_sources sas "
+                "JOIN daily_self_awareness sa ON sa.id = sas.self_awareness_id "
+                "WHERE sas.atomic_memory_id = m.id AND sa.persona_id = m.persona_id AND sa.status = 'active'))"
+            )
+        elif cognition_status == "unscreened":
+            where.append(
+                "NOT EXISTS (SELECT 1 FROM daily_cognition_screened_atoms cs "
+                "WHERE cs.persona_id = m.persona_id AND cs.atomic_memory_id = m.id AND cs.revision_id = m.current_revision_id) "
+                "AND NOT EXISTS (SELECT 1 FROM daily_self_awareness_atomic_sources sas "
+                "JOIN daily_self_awareness sa ON sa.id = sas.self_awareness_id "
+                "WHERE sas.atomic_memory_id = m.id AND sa.persona_id = m.persona_id AND sa.status = 'active')"
+            )
         query_text = q.strip()
         if query_text:
             where.append("(r.content LIKE ? OR r.cues_json LIKE ? OR r.entities_json LIKE ?)")
@@ -603,9 +690,11 @@ def list_atomic_memories(
                 "ORDER BY id ASC", ids,
             ):
                 assets_by_revision[str(asset["revision_id"])].append(asset)
+        cog_map = _load_cognition_introspect_map(conn, persona_id, rows)
         return {"total": total, "items": [
             _row_to_atomic(conn, r, sources=sources_by_revision[str(r["revision_id"])],
-                           assets=assets_by_revision[str(r["revision_id"])]) for r in rows
+                           assets=assets_by_revision[str(r["revision_id"])],
+                           cognition=cog_map.get(str(r["id"]))) for r in rows
         ]}
     finally:
         conn.close()

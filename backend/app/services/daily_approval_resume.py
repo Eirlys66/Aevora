@@ -306,7 +306,7 @@ async def decide_and_resume(settings, approval_id, approved):
     return result
 
 
-def save_continued_answer(conn, message_id, attempt_id, content, model):
+def save_continued_answer(conn, message_id, attempt_id, content, model, model_role="assistant_primary"):
     """One canonical assistant message; freeze the old pause in its historical timeline."""
     old = conn.execute('SELECT content FROM daily_messages WHERE id=?', (message_id,)).fetchone()
     if old is None:
@@ -316,4 +316,4 @@ def save_continued_answer(conn, message_id, attempt_id, content, model):
         body = old['content'][item['answer_start']:item['answer_end']]
         conn.execute('UPDATE daily_chat_display_segments SET body=?,message_id=NULL,answer_start=0,answer_end=NULL WHERE id=?',
                      (body, item['id']))
-    conn.execute('UPDATE daily_messages SET content=?,model_name=? WHERE id=?', (content, model, message_id))
+    conn.execute('UPDATE daily_messages SET content=?,model_role=?,model_name=? WHERE id=?', (content, model_role, model, message_id))

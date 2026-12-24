@@ -167,6 +167,10 @@ class Settings:
     recall_surface_recent_min_cosine: float = 0.55
     # 常驻层整块预算（token）：规格书 §6.2 上限 1200。
     recall_surface_max_tokens: int = 1200
+    # 背景浮现质量门控 V2（Phase 1：区分正文/线索支持与短句语境双支撑；设为 false 可独立回退至 V1）。
+    recall_surface_filter_v2: bool = False
+    # 背景浮现 V1/V2 在线影子评测开关（仅对照记录，绝不改变实际上下文或召回状态；默认 false）。
+    recall_surface_shadow_v2: bool = False
     # Cue 短线索提名门槛（§6.3 第 2 路）：同样是**原始余弦**实验初值。
     recall_cue_min_cosine: float = 0.55
     # 每周主题回顾分通道相似度门槛（原始余弦 [-1, 1]）：普通重复门槛低一些便于提名，
@@ -182,6 +186,7 @@ class Settings:
     # 单批规划输入预算（字符）。装不下就封批，上一批 done 后再开下一批。
     # 实际取本值与模型 token 窗口的保守字符折算预算中的较小者。
     cognition_review_batch_chars: int = 16000
+    replacement_keep_tools: bool = True
     # 常驻线程多久看一次"是否到期"（秒）。不是整理频率：到期与否由
     # daily_cognition_review_state.next_due_at 决定（每月 1 号）。
     cognition_review_interval_seconds: int = 3600
@@ -330,6 +335,8 @@ def load_settings() -> Settings:
         recall_surface_recent_importance=_float("AEVORA_RECALL_SURFACE_RECENT_IMPORTANCE", 0.9),
         recall_surface_recent_min_cosine=_float("AEVORA_RECALL_SURFACE_RECENT_MIN_COSINE", 0.55),
         recall_surface_max_tokens=_integer("AEVORA_RECALL_SURFACE_MAX_TOKENS", 1200),
+        recall_surface_filter_v2=_boolean("AEVORA_RECALL_SURFACE_FILTER_V2", False),
+        recall_surface_shadow_v2=_boolean("AEVORA_RECALL_SURFACE_SHADOW_V2", False),
         recall_cue_min_cosine=_float("AEVORA_RECALL_CUE_MIN_COSINE", 0.55),
         topic_review_duplicate_min_cosine=_float("AEVORA_TOPIC_REVIEW_DUPLICATE_MIN_COSINE", 0.80),
         topic_review_idle_related_min_cosine=_float("AEVORA_TOPIC_REVIEW_IDLE_RELATED_MIN_COSINE", 0.78),
@@ -338,6 +345,7 @@ def load_settings() -> Settings:
         topic_digest_body_chars=_integer("AEVORA_TOPIC_DIGEST_BODY_CHARS", 8_000),
         cognition_review_enabled=_boolean("AEVORA_COGNITION_REVIEW", False),
         cognition_review_batch_chars=_integer("AEVORA_COGNITION_BATCH_CHARS", 16000),
+        replacement_keep_tools=_boolean("AEVORA_REPLACEMENT_KEEP_TOOLS", True),
         cognition_review_interval_seconds=_integer("AEVORA_COGNITION_INTERVAL_SECONDS", 3600),
         nightly_consolidation_enabled=_boolean("AEVORA_NIGHTLY_CONSOLIDATION", False),
         autonomous_wake_enabled=_boolean("AEVORA_AUTONOMOUS_WAKE", False),

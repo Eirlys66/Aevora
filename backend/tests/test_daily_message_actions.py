@@ -55,7 +55,7 @@ def test_replacement(client, setup, transport, settings):
     op = action(answer)
     send(client, setup, "第一问", "regenerate-1", **op)
     send(client, setup, "第一问", "regenerate-1", **op)
-    assert len(calls) == 2 and not calls[1].get("tools")
+    assert len(calls) == 2 and calls[1].get("tools") == calls[0].get("tools") and calls[1].get("tool_choice") == "none"
     assert "回答1" not in json.dumps(calls[1], ensure_ascii=False)
     send(client, setup, "第一问", "regenerate-2", 409, **op)
     u, a = page(client, setup)
@@ -134,7 +134,7 @@ def test_tools_execute_once_and_change_guard(client, setup, transport, monkeypat
     assert "工具操作" in u["blocked"]
     send(client,setup,"修改内容","guard-001",409,**action(u,"edit_resend"))
     send(client,setup,"看一下","guard-002",**action(a))
-    assert executions == [1] and len(calls)==3 and not calls[-1].get("tools")
+    assert executions == [1] and len(calls)==3 and calls[-1].get("tools") == calls[0].get("tools") and calls[-1].get("tool_choice") == "none"
 
 
 def test_edit_queued_profile_and_attachment(client, setup, transport, settings):
@@ -196,7 +196,7 @@ def test_subscription_only_public_summary(client, setup, monkeypatch, status):
     from app.services import chatgpt_model, daily_turn_run
     original = daily_turn_run.get_chat_profile
     monkeypatch.setattr(daily_turn_run, "get_chat_profile",
-                        lambda settings: dict(original(settings), provider="chatgpt_subscription"))
+                        lambda settings, role="assistant_primary": dict(original(settings, role), provider="chatgpt_subscription"))
 
     async def request(profile, messages, tools, writer, **options):
         writer.thinking("公开摘要")

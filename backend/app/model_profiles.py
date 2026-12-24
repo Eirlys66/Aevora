@@ -13,7 +13,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from .config import Settings
-from . import chatgpt_connections, chatgpt_auth, search_profiles
+from . import chatgpt_connections, chatgpt_auth, model_presets, search_profiles
 from .errors import InvalidRequest, UpstreamFailure
 from .services import model_reasoning, model_sampling
 
@@ -219,7 +219,7 @@ def list_profiles(settings: Settings) -> list[dict[str, Any]]:
             } if role in chatgpt_connections.CHAT_ROLES else None,
             "enabled": bool(profile.get("model") and profile.get("base_url")),
             "used_in_daily_chat": role in {
-                "assistant_primary", "memory_processing", "nightly_processing", "cognition_processing", "user_profile", "embedding", "reranker",
+                "assistant_primary", "assistant_secondary", "memory_processing", "nightly_processing", "cognition_processing", "user_profile", "embedding", "reranker",
             },
             "max_input_tokens": validate_token_limits(profile, retain=role in {"assistant_primary", "assistant_secondary"})[0],
             "hard_input_tokens": validate_token_limits(profile, retain=role in {"assistant_primary", "assistant_secondary"})[1],
@@ -284,9 +284,17 @@ def save_profile(settings: Settings, role: str, payload: dict[str, Any]) -> dict
 
     all_profiles = _read_api(settings)
     old = all_profiles.get(role, {})
-    api_key = str(payload.get("api_key") or "").strip() or str(old.get("api_key") or "")
+    raw_key = str(payload.get("api_key") or "").strip()
+    preset_id = str(payload.get("preset_id") or "").strip()
     if payload.get("clear_credential") is True:
         api_key = ""
+    elif raw_key:
+        api_key = raw_key
+    elif preset_id:
+        preset = model_presets.resolve_preset(settings, preset_id)
+        api_key = str(preset.get("api_key") or "").strip()
+    else:
+        api_key = str(old.get("api_key") or "")
     limits = {key: payload.get(key, old.get(key))
               for key in ("max_input_tokens", "hard_input_tokens")}
     max_input_tokens, hard_input_tokens = validate_token_limits(limits, retain=role in {"assistant_primary", "assistant_secondary"})
@@ -360,6 +368,8 @@ def save_profile(settings: Settings, role: str, payload: dict[str, Any]) -> dict
     entry["window_source"] = window_source
     all_profiles[role] = entry
     _write_private(_path(settings), all_profiles)
+    if base_url and api_key:
+        model_presets.upsert_preset(settings, base_url, api_key)
     chatgpt_connections.deactivate(settings, role)
     result = next(item for item in list_profiles(settings) if item["role"] == role)
     if wall_notice is not None:
@@ -482,3 +492,11 @@ def get_chat_profile(settings: Settings, role: str = "assistant_primary") -> dic
 def _normalized_protocol(profile: dict[str, Any]) -> str:
     value = str(profile.get("protocol") or "chat").strip().lower()
     return value if value in {"chat", "api"} else "chat"
+
+
+def list_api_presets(settings: Settings) -> list[dict[str, Any]]:
+    return model_presets.list_presets(settings, seed_profiles=_read_api(settings))
+
+
+def delete_api_preset(settings: Settings, preset_id: str) -> dict[str, Any]:
+    return model_presets.delete_preset(settings, preset_id)

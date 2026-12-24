@@ -18,7 +18,7 @@ def test_edit_resend_preserves_stable_prefix_and_forbids_tools(client, setup, tr
         body = json.loads(req.content)
         captured.append({
             "messages": body["messages"],
-            "tools": body.get("tools"),
+            "tools": body.get("tools"), "tool_choice": body.get("tool_choice"),
         })
         return response(f"第 {len(captured)} 次回复。")
 
@@ -45,7 +45,7 @@ def test_edit_resend_preserves_stable_prefix_and_forbids_tools(client, setup, tr
     assert edited_t2["messages"][-2]["role"] == "system"
     assert "不执行工具" in str(edited_t2["messages"][-2]["content"])
     # 4. 仍严格禁止工具执行
-    assert edited_t2["tools"] is None
+    assert edited_t2["tools"] == normal_t2["tools"] and edited_t2.get("tool_choice") == "none"
 
 
 def test_daily_usage_latest_isolates_current_attempt(client, settings):

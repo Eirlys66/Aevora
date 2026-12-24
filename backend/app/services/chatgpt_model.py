@@ -64,7 +64,7 @@ def replay_items(items: list) -> list:
     return result
 
 
-def request_payload(profile, messages, tools=None):
+def request_payload(profile, messages, tools=None, *, tool_choice=None):
     inputs = []
     for message in messages:
         role = message.get("role")
@@ -96,6 +96,8 @@ def request_payload(profile, messages, tools=None):
             definitions.append({"type": "function", "name": fn["name"], "description": fn.get("description", ""),
                                 "parameters": fn.get("parameters", {}), "strict": False})
         payload["tools"] = [{"type": "namespace", "name": NAMESPACE, "description": "Aevora 已提供并授权的工具", "tools": definitions}]
+        if tool_choice is not None:
+            payload["tool_choice"] = tool_choice
     return payload
 
 
@@ -134,8 +136,8 @@ def _result(response, profile, tools):
             "_response_items": replay_items(response["output"]), "_response_scope": _scope(profile)}
 
 
-async def request(profile, messages, tools=None, writer=None, *, on_accepted=None):
-    payload = request_payload(profile, messages, tools)
+async def request(profile, messages, tools=None, writer=None, *, on_accepted=None, tool_choice=None):
+    payload = request_payload(profile, messages, tools, tool_choice=tool_choice)
     token = await asyncio.to_thread(chatgpt_auth.access_token, Path(profile["_chatgpt_root"]), profile["account_id"])
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(90, connect=15), follow_redirects=False) as client:
@@ -152,6 +154,10 @@ async def request(profile, messages, tools=None, writer=None, *, on_accepted=Non
                         data = json.loads(raw)
                     except ValueError:
                         data = None
+                    if tools and tool_choice == "none" and response.status_code in {400, 404, 422}:
+                        from . import daily_model_io
+                        if daily_model_io.is_tool_compat_error(response.status_code, raw.decode(errors="replace")):
+                            raise daily_model_io.ToolCallsUnsupported(response.status_code)
                     raise chatgpt_auth.upstream_error(response.status_code, data, response.headers.get("x-request-id"))
                 if on_accepted is not None:
                     on_accepted()

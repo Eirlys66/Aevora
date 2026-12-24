@@ -6,6 +6,7 @@ import MarkdownMessage from "./MarkdownMessage";
 import MessageAssetList from "./MessageAssetList";
 import MessageRecall from "./MessageRecall";
 import MessageTools from "./MessageTools";
+import MessageUsage from "./MessageUsage";
 import MessagePresentation from "./ChatPresentation";
 import { useMessageMenu } from "./MessageActions";
 
@@ -92,6 +93,7 @@ const DailyMessageRow = memo(function DailyMessageRow({
         {message.role === "assistant" && !message.presentation_attempts?.length && (message.tool_call_count ?? 0) > 0 && (
           <MessageTools key={`tools:${message.id}`} conversationId={message.conversation_id} messageId={message.id} count={message.tool_call_count!} />
         )}
+        {message.role === "assistant" && message.usage && <MessageUsage usage={message.usage} />}
         {message.role === "assistant" && <span data-seen-reply={message.id} className="chat-seen-marker" aria-hidden="true" />}
       </div>
     </article>

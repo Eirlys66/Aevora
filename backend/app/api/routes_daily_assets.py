@@ -114,3 +114,15 @@ def list_album(
         conversation_id=conversation_id, origin=origin,
         page=page, page_size=page_size,
     )
+
+
+@router.get("/personas/{persona_id}/image-settings")
+def image_settings(persona_id: str, settings: Settings = Depends(settings_dep)):
+    from ..services.daily_image_settings import settings_view
+    return settings_view(settings, persona_id)
+
+
+@router.put("/personas/{persona_id}/image-settings")
+def update_image_settings(persona_id: str, patch: dict, settings: Settings = Depends(settings_dep)):
+    from ..services.daily_image_settings import settings_view
+    return settings_view(settings, persona_id, patch)

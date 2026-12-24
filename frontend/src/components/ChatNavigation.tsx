@@ -2,18 +2,6 @@ import type { DailyConversation, DailyHomeCard } from "../api";
 import { ChatAvatar, ChatIcon, ChatOverlay } from "./ChatChrome";
 
 export type DailyPanel = "userProfile" | "greenhouse" | "memoryPrompts" | "memoryCenter" | "worldbook" | "models" | "tools" | "domains" | "topicDigest" | "reflectionReview" | "cognitionReview" | "album";
-const entries: { id: DailyPanel; label: string; detail: string }[] = [
-  { id: "userProfile", label: "用户近况", detail: "所有人格共享的近期生活与安排" },
-  { id: "worldbook", label: "世界书", detail: "人格设定与常驻资料" },
-  { id: "album", label: "相册", detail: "回看对话里的图片" },
-  { id: "tools", label: "工具包", detail: "查看工具与连接配置" },
-  { id: "models", label: "模型配置", detail: "日常区共用的模型连接" },
-  { id: "domains", label: "域", detail: "查看与管理主题范围" },
-  { id: "memoryPrompts", label: "记忆提示词", detail: "全局整理要求，查看、修改与回退" },
-  { id: "memoryCenter", label: "记忆总览", detail: "追溯对话如何成为记忆，查看正文与版本" },
-  { id: "topicDigest", label: "主题摘要", detail: "查看逐渐积累的主题" },
-  { id: "greenhouse", label: "温室花房", detail: "反思心语、自我认知与核心记忆的生长车厢" },
-];
 const modeLabels = { retain: "保留整理", idle: "空闲整理", manual: "手动整理" };
 
 export function ConversationDrawer({ name, english, card, conversations, activeId, loading, onSelect, onManage, onCreate, onFunctions, onSettings, onClose }: {
@@ -39,11 +27,4 @@ export function ConversationDrawer({ name, english, card, conversations, activeI
   </ChatOverlay>;
 }
 
-export function ChatFunctionCenter({ onClose, onOpen }: { onClose: () => void; onOpen: (panel: DailyPanel) => void }) {
-  return <ChatOverlay title="功能中心" onClose={onClose}>
-    <header className="chat-page-heading"><button className="chat-icon-button" onClick={onClose} aria-label="返回聊天"><ChatIcon name="back" /></button><h2>功能中心</h2><span /></header>
-    <div className="chat-page-content"><p className="chat-page-intro">对话之外，也在这里慢慢积累。</p><div className="chat-feature-list">
-      {entries.map((entry) => <button key={entry.id} onClick={() => onOpen(entry.id)}><span><strong>{entry.label}</strong><small>{entry.detail}</small></span><ChatIcon name="chevron" /></button>)}
-    </div></div>
-  </ChatOverlay>;
-}
+export { ChatFunctionCenter } from "./ChatFunctionCenter";

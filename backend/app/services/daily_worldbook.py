@@ -48,6 +48,7 @@ def get_core_persona(
     conn, owned = _conn_from(settings_or_conn)
     try:
         row = _require_active_persona(conn, persona_id)
+        from . import daily_personas
         return {
             "id": str(row["id"]),
             "label": str(row["label"]),
@@ -55,6 +56,7 @@ def get_core_persona(
             "user_persona": str(row["user_persona"]),
             "core_revision": int(row["core_revision"]),
             "status": str(row["status"]),
+            "chat_model_role": daily_personas.get_persona_chat_model_role_conn(conn, str(row["id"])),
             "created_at": str(row["created_at"]),
             "updated_at": str(row["updated_at"]),
         }

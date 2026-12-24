@@ -517,3 +517,58 @@ def test_replayed_tool_calls_carry_reasoning_content(client,settings,setup,trans
               if m.get('role')=='assistant' and m.get('tool_calls')]
     assert replayed
     assert all(m.get('reasoning_content')=='需要先列出文件' for m in replayed)
+
+
+def test_stream_tool_calls_without_index_succeeds(client, setup, transport):
+    """Gemini OpenAI-compatible SSE streams may omit index on delta.tool_calls items."""
+    calls = []
+    def handler(req):
+        calls.append(json.loads(req.content))
+        if len(calls) == 1:
+            return stream_response([
+                frame({'tool_calls': [{'id': 'gem-call-1', 'type': 'function',
+                    'extra_content': {'google': {'thought_signature': 'sig-abc'}},
+                    'function': {'name': 'list_memories', 'arguments': '{"limit":1}'}}]}),
+                frame(finish='tool_calls'),
+                b'data: [DONE]\n\n',
+            ])
+        return stream_response([frame({'content': '已兼容无 index 的工具调用'}), frame(finish='stop'), b'data: [DONE]\n\n'])
+    transport(handler)
+    r = client.post(f'/api/daily/conversations/{setup}/turns/start',
+                    json={'content': '查一下记忆', 'idempotency_key': 'gem-noindex-1'})
+    assert r.status_code == 202, r.text
+    st = until(client, setup, r.json()['turn_id'], lambda s: s['state'] in {'completed', 'failed', 'interrupted'})
+    assert st['state'] == 'completed', st
+    assert len(calls) == 2
+
+
+def test_stream_empty_content_after_finish_reason_tolerated(client, setup, transport):
+    """Trailing usage/metadata frame with empty content string after finish_reason must not fail."""
+    def handler(_req):
+        return stream_response([
+            frame({'content': '你好'}),
+            frame(finish='stop'),
+            frame({'content': ''}),
+            b'data: [DONE]\n\n',
+        ])
+    transport(handler)
+    r = client.post(f'/api/daily/conversations/{setup}/turns/start',
+                    json={'content': '测试尾帧', 'idempotency_key': 'gem-empty-tail-1'})
+    assert r.status_code == 202, r.text
+    st = until(client, setup, r.json()['turn_id'], lambda s: s['state'] in {'completed', 'failed', 'interrupted'})
+    assert st['state'] == 'completed', st
+
+
+def test_stream_invalid_non_int_tool_index_still_rejected(client, setup, transport):
+    """Explicit non-integer or out-of-range tool index must still be strictly rejected."""
+    transport(lambda _: stream_response([
+        frame({'tool_calls': [{'index': 'bad', 'id': 'bad-1', 'type': 'function',
+            'function': {'name': 'list_memories', 'arguments': '{}'}}]}),
+        frame(finish='tool_calls'),
+        b'data: [DONE]\n\n',
+    ]))
+    r = client.post(f'/api/daily/conversations/{setup}/turns/start',
+                    json={'content': '测试非法索引', 'idempotency_key': 'gem-bad-idx-1'})
+    assert r.status_code == 202, r.text
+    st = until(client, setup, r.json()['turn_id'], lambda s: s['state'] in {'completed', 'failed', 'interrupted'})
+    assert st['state'] == 'failed', st

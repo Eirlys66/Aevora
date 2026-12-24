@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Query, Response, status
 from ..config import Settings
-from ..schemas import DailyPersonaCreate, DailyPersonaUpdate, DailyPersonaCoreUpdate, DailyHomeCardBind, DailyWorldbookBlockCreate, DailyWorldbookBlockUpdate, DailyWorldbookBlockMove
+from ..schemas import DailyPersonaCreate, DailyPersonaUpdate, DailyPersonaChatModelRoleUpdate, DailyPersonaCoreUpdate, DailyHomeCardBind, DailyWorldbookBlockCreate, DailyWorldbookBlockUpdate, DailyWorldbookBlockMove
 from ..services import daily_personas
 from ..services import daily_home
 from ..services import daily_worldbook
@@ -35,6 +35,15 @@ def create_persona(payload: DailyPersonaCreate, settings: Settings = Depends(set
 @router.patch("/personas/{persona_id}")
 def update_persona(persona_id: str, payload: DailyPersonaUpdate, settings: Settings = Depends(settings_dep)) -> dict:
     return daily_personas.update_persona(settings, persona_id, payload.model_dump(exclude_unset=True))
+
+
+@router.put("/personas/{persona_id}/chat-model-role")
+def set_persona_chat_model_role(
+    persona_id: str,
+    payload: DailyPersonaChatModelRoleUpdate,
+    settings: Settings = Depends(settings_dep),
+) -> dict:
+    return daily_personas.set_persona_chat_model_role(settings, persona_id, payload.chat_model_role)
 
 
 @router.get("/personas/{persona_id}/core")

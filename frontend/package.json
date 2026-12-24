@@ -23,7 +23,9 @@
     "test:browser:prompts": "node tests/browser/check-memory-prompts.cjs",
     "test:browser:starcore": "node tests/browser/check-starcore.cjs",
     "test:browser:notification-activities": "node tests/browser/check-notification-activities.cjs",
-    "test:browser:letters": "node tests/browser/check-private-letters.cjs"
+    "test:browser:letters": "node tests/browser/check-private-letters.cjs",
+    "test:browser:function-center": "node tests/browser/check-function-center.cjs",
+    "test:browser:memory-archive": "node tests/browser/check-memory-archive.cjs"
   },
   "dependencies": {
     "react": "^18.3.1",

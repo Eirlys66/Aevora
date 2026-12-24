@@ -273,6 +273,6 @@ def save(run):
     clear_display(conn, run.turn_id, run.attempt_id)
     aid = turn["assistant_message_id"]
     if aid:
-        conn.execute("UPDATE daily_messages SET content=?,model_name=? WHERE id=?", (run.reply, run.profile["model"], aid))
+        conn.execute("UPDATE daily_messages SET content=?,model_role=?,model_name=? WHERE id=?", (run.reply, getattr(run, "chat_role", "assistant_primary"), run.profile["model"], aid))
         conn.execute("UPDATE starcore_notifications SET read_at=NULL,updated_at=? WHERE message_id=? AND category='reply'",
                      (utcnow_iso(), aid))

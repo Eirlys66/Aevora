@@ -15,6 +15,7 @@ export {
   bindDailyHomeCard,
   createDailyPersona,
   updateDailyPersona,
+  setDailyPersonaChatModelRole,
   getDailyPersonaCore,
   updateDailyPersonaCore,
   listWorldbookBlocks,
@@ -75,7 +76,7 @@ export type {
   DailyDistillMode,
   DailyConversation,
   ConversationDeletionImpact,
-  DailyMessage,
+  DailyMessage, DailyMessageUsage, DailyMessageUsageRequest,
   DailyMessagePage,
   DailyEvent,
   DailyRecallStage,
@@ -110,7 +111,7 @@ export type {
 } from "./api/assets";
 
 export {
-  listModelProfiles,
+  listModelProfiles, deleteModelPreset,
   getReasoningOptions,
   saveModelProfile,
   getSearchApi,
@@ -134,7 +135,7 @@ export {
 
 export type {
   ModelConnectionChoice,
-  DailyModelProfile,
+  DailyModelProfile, DailyModelPreset,
   SearchApiSettings,
   DailyToolPackageTool,
   DailyToolPackageRestriction,

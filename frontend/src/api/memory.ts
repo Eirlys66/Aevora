@@ -321,6 +321,10 @@ export interface AtomicMemoryItem {
   cues: string[];
   entities: string[];
   importance: number;
+  cognition_introspect_status?: "unscreened" | "screened" | "linked_t3";
+  cognition_screened_at?: string | null;
+  cognition_t3_ids?: string[];
+  cognition_t3_titles?: string[];
   edit_origin: string;
   sources: AtomicMemorySourceRef[];
   assets: AtomicMemoryAssetRef[];
@@ -356,13 +360,14 @@ export interface AtomicMemoryRevision {
 
 export const listAtomicMemories = (
   persona: string,
-  params: { domain_id?: string; status?: string; triage_status?: string; q?: string; offset?: number; limit?: number },
+  params: { domain_id?: string; status?: string; triage_status?: string; cognition_status?: string; q?: string; offset?: number; limit?: number },
   signal?: AbortSignal,
 ) => {
   const qs = new URLSearchParams();
   if (params.domain_id) qs.set("domain_id", params.domain_id);
   if (params.status) qs.set("status", params.status);
   if (params.triage_status) qs.set("triage_status", params.triage_status);
+  if (params.cognition_status) qs.set("cognition_status", params.cognition_status);
   if (params.q) qs.set("q", params.q);
   if (params.offset !== undefined) qs.set("offset", String(params.offset));
   if (params.limit !== undefined) qs.set("limit", String(params.limit));

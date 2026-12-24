@@ -81,7 +81,7 @@
   --ui-error-bg: #f6e6e4;
   --ui-shadow: 0 18px 64px -20px #24463838;
   --ui-backdrop: #233a3169;
-  --ui-serif: AevoraUISerif, 'Songti SC', 'Noto Serif CJK SC', serif;
+  --ui-serif: AevoraUISerif, 'Songti SC', 'STSong', 'Noto Serif CJK SC', 'Source Han Serif SC', 'PingFang SC', 'Microsoft YaHei', Georgia, serif;
   --ui-scheme: light;
   --ui-panel-alt: #ece5d5;
   --ui-line-soft: #dfd6be;

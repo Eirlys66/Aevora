@@ -1,12 +1,13 @@
 import { useState, type ComponentProps } from "react";
 import * as api from "../api";
-import type { DailyModelProfile } from "../api";
+import type { DailyModelPreset, DailyModelProfile } from "../api";
 import type DailyModelSettings from "../components/DailyModelSettings";
 import type { ModelDraft, ModelNotice } from "../components/DailyModelSettings";
 
 /** Model configuration state stays mounted with the chat, independently of sends. */
 export function useDailyModelSettings(onError: (message: string | null) => void, onOpen: () => void) {
   const [profiles, setProfiles] = useState<DailyModelProfile[]>([]);
+  const [presets, setPresets] = useState<DailyModelPreset[]>([]);
   const [profileDrafts, setProfileDrafts] = useState<Record<string, ModelDraft>>({});
   const [availableModels, setAvailableModels] = useState<Record<string, string[]>>({});
   const [fetchingModels, setFetchingModels] = useState("");
@@ -17,13 +18,14 @@ export function useDailyModelSettings(onError: (message: string | null) => void,
     try {
       const response = await api.listModelProfiles();
       setProfiles(response.profiles);
+      setPresets(response.presets ?? []);
       setAvailableModels({});
       setModelNotices({});
       setProfileDrafts(Object.fromEntries(response.profiles.map((profile) => [profile.role, {
         temperature: profile.temperature ?? "",
         reasoning_effort: profile.reasoning_effort ?? "default", background_reasoning_effort:profile.background_reasoning_effort??"default",
         provider: profile.provider, account_id: profile.account_id ?? "", model_context_tokens: profile.model_context_tokens ?? "",
-        base_url: profile.base_url, model: profile.model, api_key: "", clear_credential: false,
+        base_url: profile.base_url, model: profile.model, api_key: "", preset_id: "", clear_credential: false,
         max_input_tokens: profile.max_input_tokens ?? "",
         hard_input_tokens: profile.hard_input_tokens ?? "",
         protocol: profile.protocol === "api" ? "api" : "chat",
@@ -52,7 +54,7 @@ export function useDailyModelSettings(onError: (message: string | null) => void,
       reasoning_effort: values.reasoning_effort ?? "default", background_reasoning_effort:values.background_reasoning_effort??"default",
       provider: values.provider || "openai_compatible", base_url: values.provider === "chatgpt_subscription" ? "https://api.openai.com/v1" : values.base_url, model: values.model,
       ...(values.provider === "chatgpt_subscription" ? { account_id: values.account_id, model_context_tokens: parseCapacity(values.model_context_tokens, "模型上下文窗口") } : {}),
-      api_key: values.api_key, clear_credential: values.clear_credential,
+      api_key: values.api_key, ...(values.preset_id && !values.api_key && !values.clear_credential ? { preset_id: values.preset_id } : {}), clear_credential: values.clear_credential,
       max_input_tokens: parseCapacity(values.max_input_tokens, "工作窗口"),
       hard_input_tokens: parseCapacity(values.hard_input_tokens, "输入硬墙"),
       // 只有重排模型有这两项：协议决定走哪条打分路，阈值随协议各自校准。
@@ -75,7 +77,8 @@ export function useDailyModelSettings(onError: (message: string | null) => void,
     try {
       const updated = await api.saveModelProfile(role, profilePayload(values, role));
       setProfiles((items) => items.map((item) => item.role === role ? updated : item));
-      setProfileDrafts((old) => ({ ...old, [role]: { ...old[role], api_key: "", clear_credential: false } }));
+      setProfileDrafts((old) => ({ ...old, [role]: { ...old[role], api_key: "", preset_id: "", clear_credential: false } }));
+      api.listModelProfiles().then((res) => setPresets(res.presets ?? [])).catch(() => {});
       setModelNotices((old) => ({ ...old, [role]: { kind: "success", message: `模型配置已保存。${updated.provider === "chatgpt_subscription" && updated.window_notice ? updated.window_notice : ""}` } }));
     } catch (error) {
       const message = error instanceof Error ? error.message : "保存模型配置失败";
@@ -100,7 +103,8 @@ export function useDailyModelSettings(onError: (message: string | null) => void,
       // 先将连接配置安全保存到服务端；随后由服务端持密钥请求模型列表。
       const updated = await api.saveModelProfile(role, profilePayload(values, role));
       setProfiles((items) => items.map((item) => item.role === role ? updated : item));
-      setProfileDrafts((old) => ({ ...old, [role]: { ...old[role], api_key: "", clear_credential: false } }));
+      setProfileDrafts((old) => ({ ...old, [role]: { ...old[role], api_key: "", preset_id: "", clear_credential: false } }));
+      api.listModelProfiles().then((res) => setPresets(res.presets ?? [])).catch(() => {});
       const models = await api.listAvailableModels(role);
       setAvailableModels((old) => ({ ...old, [role]: models }));
       setModelNotices((old) => ({ ...old, [role]: models.length === 0
@@ -111,9 +115,22 @@ export function useDailyModelSettings(onError: (message: string | null) => void,
     } finally { setFetchingModels(""); }
   }
 
+  async function deletePreset(presetId: string) {
+    try {
+      const res = await api.deleteModelPreset(presetId);
+      setPresets(res.presets ?? []);
+      setProfileDrafts((old) => Object.fromEntries(
+        Object.entries(old).map(([r, d]) => [r, d.preset_id === presetId ? { ...d, preset_id: "" } : d])
+      ));
+    } catch (error) {
+      onError(error instanceof Error ? error.message : "移除已保存连接失败");
+    }
+  }
+
   const modelSettings: Omit<ComponentProps<typeof DailyModelSettings>, "onClose"> = {
-    profiles, drafts: profileDrafts, availableModels, notices: modelNotices,
+    profiles, presets, drafts: profileDrafts, availableModels, notices: modelNotices,
     fetchingRole: fetchingModels, savingRole: savingProfile,
+    onDeletePreset: (presetId) => void deletePreset(presetId),
     onChange: (role, patch) => {
       setProfileDrafts((old) => ({ ...old, [role]: { ...old[role], ...patch } }));
       if (patch.provider !== undefined || patch.account_id !== undefined) setAvailableModels((old) => ({ ...old, [role]: [] }));

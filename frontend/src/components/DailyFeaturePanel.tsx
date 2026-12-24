@@ -43,7 +43,7 @@ const PANEL_TITLES: Record<Exclude<DailyPanel, "models">, string> = {
 
 export default function DailyFeaturePanel({ panel, personaId, conversationId, conversations, promptKey, initialKind, initialSelection, onCoreUpdated, registerMemoryGuard, onModels, onOpenPrompts, jumpToMessage, closePanel, onError }: Props) {
   return <ChatOverlay title={PANEL_TITLES[panel]} onClose={closePanel}>
-        <section className={`daily-modal${panel === "worldbook" ? " daily-modal--worldbook" : ""}`}>
+        <section className={`daily-modal${panel === "worldbook" ? " daily-modal--worldbook" : ["memoryCenter", "topicDigest"].includes(panel) ? " daily-modal--memory" : ""}`}>
           <header><h2>{PANEL_TITLES[panel]}</h2><button className="daily-icon-btn" onClick={closePanel}>×</button></header>
           {panel === "worldbook" && personaId && (
             <WorldbookPanel

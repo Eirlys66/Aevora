@@ -280,7 +280,9 @@ def _first_request_tokens(persona, history, *, recall_context="", external_tool_
 def _recall_max_tokens(settings, persona, history, already_context, external_tool_context="",
                        *, resident_context="", direct_context="", tools=None, mode="retain") -> int:
     try:
-        profile = get_chat_profile(settings)
+        from . import daily_personas
+        chat_role = daily_personas.get_persona_chat_model_role(settings, persona['id'] if persona else None)
+        profile = get_chat_profile(settings, chat_role)
     except Exception:
         return token_count.estimate_tokens("字" * daily_recall_context.MAX_CONTEXT_CHARS)
     used = _first_request_tokens(persona, history, recall_context=already_context,

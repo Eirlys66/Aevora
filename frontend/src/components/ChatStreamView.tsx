@@ -23,9 +23,11 @@ export default function ChatStreamView({ state, reconnecting, avatar, detail = "
     ...presentationTools.map(item=>({name:item.tool_name||'工具调用',status:item.status})),
     ...state.tools.filter(tool=>!presentationTools.some(item=>item.call_id===tool.call_id)),
   ];
+  const drawing = state.state === "tool_running" &&
+    attentionTools.some(tool => tool.name === "generate_and_send_image" && tool.status === "running");
   return <article className="daily-message assistant daily-stream" aria-label="当前回复">
     <div className="daily-avatar">{avatar ?? "✦"}</div><div className="daily-message-body">
-      <div className="daily-muted chat-stream-status" role="status">{reconnecting ? "连接中断，正在恢复…" : state.state === "completed" && state.stop_reason ? (state.stop_reason === "approval" ? "等待确认，暂停说明已保存" : "已停止，暂停说明已保存") : state.state === "generating" && state.display_mode === "buffered" ? "正在生成（兼容模式，完成后显示）…" : state.state === "generating" && !hasAnswer ? "思考中…" : labels[state.state] ?? "处理中…"}</div>
+      <div className="daily-muted chat-stream-status" role="status">{reconnecting ? "连接中断，正在恢复…" : drawing ? "正在生成图片…" : state.state === "completed" && state.stop_reason ? (state.stop_reason === "approval" ? "等待确认，暂停说明已保存" : "已停止，暂停说明已保存") : state.state === "generating" && state.display_mode === "buffered" ? "正在生成（兼容模式，完成后显示）…" : state.state === "generating" && !hasAnswer ? "思考中…" : labels[state.state] ?? "处理中…"}</div>
       {state.error && <p role="alert">{state.error.message}</p>}
       <ToolAttention tools={attentionTools}/>
       {state.presentation && state.presentation.items.length>0 ? <ChatTimeline key={state.attempt_id} scope={{conversation:state.conversation_id,turn:state.turn_id,attempt:state.attempt_id}} page={state.presentation} finished={finished} detail={detail} autoCollapse={autoCollapse}/> : <>

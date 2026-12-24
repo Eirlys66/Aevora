@@ -296,7 +296,7 @@ def _model_description(tool: dict[str, Any]) -> str:
 
 def _binding_of(package: dict[str, Any], tool: dict[str, Any]) -> ToolBinding:
     alias = str(tool.get("alias") or tool["name"])
-    if alias == "send_image" or alias in daily_builtin_tools.RESERVED_NAMES or alias in RESIDENT_TOOL_NAMES:
+    if alias in {"send_image", "list_album", "read_album_item", "generate_and_send_image"} or alias in daily_builtin_tools.RESERVED_NAMES or alias in RESIDENT_TOOL_NAMES:
         # External catalog aliases predate internal grouping. Keep the database
         # identity intact and use a stable qualified name at the model boundary.
         identity = str(package["id"]) + ":" + str(tool["name"])

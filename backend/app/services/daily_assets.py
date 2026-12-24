@@ -588,7 +588,9 @@ def extract_image_description(
         url = load_image_data_uri(settings, asset)
         from ..model_profiles import get_chat_profile  # 局部导入避免环
         from .model_reasoning import for_background
-        profile = for_background(get_chat_profile(settings, "assistant_primary"))
+        from . import daily_personas
+        _chat_role = daily_personas.get_persona_chat_model_role(settings, asset.get("persona_id"))
+        profile = for_background(get_chat_profile(settings, _chat_role))
         messages = [{
             "role": "user",
             "content": [

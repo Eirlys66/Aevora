@@ -54,6 +54,38 @@ export interface DailyMessage {
   message_order?: number;
   tool_call_count?: number;
   presentation_attempts?: ChatPresentationAttempt[];
+  usage?: DailyMessageUsage;
+}
+
+export interface DailyMessageUsageRequest {
+  index: number;
+  phase?: string | null;
+  previous_tools?: string[];
+  prompt_tokens: number | null;
+  cached_tokens: number | null;
+  uncached_tokens?: number | null;
+  hit_ratio: number | null;
+  model?: string | null;
+  reasoning_effort?: string | null;
+  measured_at?: string | null;
+}
+
+export interface DailyMessageUsage {
+  turn_id?: string;
+  attempt_id?: string | null;
+  attempt_no?: number;
+  is_replacement?: boolean;
+  model?: string | null;
+  reasoning_effort?: string | null;
+  request_count: number;
+  last_prompt_tokens: number | null;
+  prompt_tokens: number | null;
+  cached_tokens: number | null;
+  uncached_tokens: number | null;
+  hit_ratio: number | null;
+  complete: boolean;
+  cache_status?: "known" | "partial" | "missing" | "unknown";
+  requests: DailyMessageUsageRequest[];
 }
 
 export interface DailyEvent {

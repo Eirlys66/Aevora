@@ -19,7 +19,7 @@ export function ChatIcon({ name }: { name: "menu" | "close" | "back" | "plus" | 
 
 export function ChatAvatar({ card, label, className = "" }: { card?: DailyHomeCard; label?: string; className?: string }) {
   return <span className={`chat-avatar ${className}`} aria-hidden="true">{card
-    ? <img src={`/daily-home/${card}-character.webp`} alt="" /> : (label?.slice(0, 1) || "✦")}</span>;
+    ? <img src={`/chat/${card}-avatar.webp`} alt="" /> : (label?.slice(0, 1) || "✦")}</span>;
 }
 
 /** One focus scope for the drawer and in-chat pages; restores the invoking control. */

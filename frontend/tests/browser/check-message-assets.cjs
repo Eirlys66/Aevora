@@ -19,7 +19,7 @@ const assert = require('node:assert/strict');
         <Assets personaId={persona} assets={[{asset_id:id,kind:'image',original_filename:name,size_bytes:100}]}/>);
       window.clearAssets=()=>root.render(null);
       window.showAssets();
-    ` }, bundle: true, write: false, jsx: 'automatic', format: 'iife',
+    ` }, bundle: true, write: false, jsx: 'automatic', format: 'iife', loader: { '.css': 'empty' },
   });
   const script = compiled.outputFiles[0].contents;
   const server = http.createServer((req, res) => {
@@ -77,14 +77,41 @@ const assert = require('node:assert/strict');
         sent_at: '2026-12-16T00:00:00Z',
       })),
     }}));
+    let saved;
+    await page.route('**/api/daily/personas/p1/image-settings', route => {
+      if (route.request().method() === 'PUT') saved = route.request().postDataJSON();
+      return route.fulfill({json:{album:false,generate:false,wake:false,provider:'codex',
+        daily_limit:3,base_url:'',model:'',cli_ready:false,has_key:false,...saved,api_key:undefined}});
+    });
     await page.evaluate(() => window.showAlbum());
+    await page.getByText('人格回看与生图').click();
+    await page.getByLabel('允许人格回看自己的相册和随图原文').check();
+    await page.getByLabel('生图来源').selectOption('images');
+    await page.getByLabel('允许人格自主生成并发送图片').check();
+    await page.getByLabel('接口根地址').fill('https://images.example.org/v1');
+    await page.getByLabel('生图模型').fill('test');
+    await page.getByLabel('API 密钥').fill('test-key');
+    await page.getByText('保存图片设置').click();
+    await expect(page.getByText('已保存，下轮生效')).toBeVisible();
+    assert(saved.album && saved.generate && !saved.wake && saved.api_key === 'test-key');
+    await expect(page.getByLabel('API 密钥')).toHaveValue('');
+    await page.getByText('人格回看与生图').click();
     await expect(page.locator('.daily-album-cell')).toHaveCount(2);
     await page.locator('.daily-album-cell').last().click();
-    await expect(page.getByLabel('随图原文')).toHaveText('配文b');
+    await expect(page.getByLabel('随图原文', {exact:true})).toHaveText('配文b');
+    await expect(page.locator('.daily-album-lightbox > header')).toContainText('2 / 2');
+    await page.getByRole('button', { name: '上一张', exact: true }).click();
+    await expect(page.getByLabel('随图原文', {exact:true})).toHaveText('配文a');
+    await expect(page.locator('.daily-album-lightbox > header')).toContainText('1 / 2');
+    await page.getByRole('button', { name: '下一张', exact: true }).click();
+    await expect(page.getByLabel('随图原文', {exact:true})).toHaveText('配文b');
     await page.getByText('回到来源消息').click();
     assert.deepEqual(await page.evaluate(() => window.jump), ['conv','b']);
+    await page.route('**/api/daily/assets/same/content*', route => route.fulfill({ status: 500, body: 'fail' }));
+    await page.locator('.daily-album-cell').first().click();
+    await expect(page.locator('.daily-album-lightbox [role="alert"]')).toContainText('原图加载失败');
     assert.deepEqual(errors, []);
-    console.log('附件浏览器检查 7 组通过：屏外不请求、进入视区加载、刷新复用、人格隔离、卸载回收、观察器清理、同图分次原文及跳转；无页面异常。');
+    console.log('附件浏览器检查 8 组通过：屏外不请求、进入视区加载、刷新复用、人格隔离、卸载回收、观察器清理、图片设置、同图分次原文及跳转；无页面异常。');
   } finally {
     await browser?.close();
     server.closeAllConnections();

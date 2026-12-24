@@ -58,6 +58,11 @@ class DailyPersonaUpdate(BaseModel):
     expected_revision: int = Field(ge=1)
 
 
+class DailyPersonaChatModelRoleUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    chat_model_role: Literal["assistant_primary", "assistant_secondary"]
+
+
 class DailyPersonaCoreUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     label: str | None = Field(default=None, min_length=1, max_length=120)
@@ -348,6 +353,7 @@ class ModelProfileUpdate(BaseModel):
     base_url: str = Field(min_length=1, max_length=500)
     model: str = Field(default="", max_length=200)
     api_key: str | None = Field(default=None, max_length=2000)
+    preset_id: str | None = Field(default=None, max_length=64)
     clear_credential: bool = False
     # 日常区输入工作窗口与硬墙（tokens）。
     max_input_tokens: int | None = Field(default=None, gt=0)

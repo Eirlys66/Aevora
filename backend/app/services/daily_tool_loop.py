@@ -193,6 +193,7 @@ class _MemoryToolRun:
         self.initial_toolset = initial_toolset
         self.outcome = outcome
         self.images = daily_tool_images.TurnImages()
+        self.album_receipts = {}
         self.conn = conn
         self.attempt_id = attempt_id
         self.history_external_seen = history_external_seen
@@ -280,6 +281,7 @@ class _MemoryToolRun:
         self.turn_tool_start = len(self.tool_messages)
         self.detector = daily_tool_budget.LoopDetector()
         self.loop_reason = ""
+        self._last_batch_tools: list[str] = []
 
         self.writer = daily_chat_stream.current()
         self.recall_delivery_recorded = False
@@ -289,8 +291,8 @@ class _MemoryToolRun:
         """准备、请求、执行单批工具，再继续或结束；每次调用独占此状态。"""
         await self.prepare()
         if self.profile.get("_text_replacement"):
-            response = await self._request_fallback(
-                "本次仅重新生成文字回答，不执行工具。不要声称本次已执行操作。", "replacement")
+            response = await self._request_replacement(
+                "本次仅重新生成文字回答，不执行工具。不要声称本次已执行操作。")
             if response.get("_paused") or response.get("tool_calls") or not response.get("content", "").strip():
                 raise RuntimeError("未获得完整文字回复")
             return response["content"]
@@ -323,7 +325,8 @@ class _MemoryToolRun:
                 exposed_tools = await self._prepare_round(round_index + 1)
                 if self.paused_reason:
                     return self._finish_paused(self.paused_reason)
-                response = await self.request_cancellable(self.tool_messages, exposed_tools)
+                req_phase = "after_tools" if self._last_batch_tools else "initial"
+                response = await self.request_cancellable(self.tool_messages, exposed_tools, request_phase=req_phase, previous_tools=self._last_batch_tools)
                 if response.get("_paused"):
                     return self._finish_paused(response["_paused"])
             except daily_model_io.ToolCallsUnsupported as exc:
@@ -381,6 +384,12 @@ class _MemoryToolRun:
             self.toolset = rebuilt
             self.toolset_dirty = False
 
+    def _exposed_tools(self) -> list[dict[str, Any]]:
+        exposed_tools = self.builtin_tools + self.toolset.as_list() + self.profile.get("_album_tools", [])
+        if self.images.shareable:
+            exposed_tools.append(daily_tool_images.SEND_IMAGE)
+        return exposed_tools
+
     async def _prepare_round(self, round_number) -> list[dict[str, Any]] | None:
         await self._refresh_toolset()
         # 一轮模型请求 = 一轮工具循环，计入段预算（搜索/加载也算）。
@@ -388,9 +397,7 @@ class _MemoryToolRun:
         if self.paused_reason:
             return None
         # 内置说明经工具结果追加，原生清单不因查看更多内置能力而改变。
-        exposed_tools = self.builtin_tools + self.toolset.as_list()
-        if self.images.available:
-            exposed_tools.append(daily_tool_images.SEND_IMAGE)
+        exposed_tools = self._exposed_tools()
         # 工具循环每轮都按最终 payload 重新核账：上一轮追加的工具结果会持续
         # 推高上下文，越到后面越容易越过容量。
         try:
@@ -411,7 +418,7 @@ class _MemoryToolRun:
             raise
         return exposed_tools
 
-    async def request_cancellable(self, messages, tools=None) -> dict[str, Any]:
+    async def request_cancellable(self, messages, tools=None, *, tool_choice: str | None = None, request_phase: str | None = None, previous_tools: list[str] | None = None) -> dict[str, Any]:
         """等待请求并轮询取消／段预算；接收事件仅属于本次请求。"""
         if self.writer and self.writer.stop.is_set():
             return {"content":"", "tool_calls":[], "_paused":"interrupted"}
@@ -423,14 +430,26 @@ class _MemoryToolRun:
         try:
             if self.profile.get("provider") == "chatgpt_subscription":
                 from .chatgpt_model import request as subscription_request
-                task = asyncio.create_task(subscription_request(self.profile, messages, tools, self.writer, on_accepted=receipt.set))
+                kw = {"on_accepted": receipt.set}
+                if tool_choice is not None:
+                    kw["tool_choice"] = tool_choice
+                task = asyncio.create_task(subscription_request(self.profile, messages, tools, self.writer, **kw))
             elif self.writer and self.writer.streaming:
                 from .chat_model_stream import request as stream_request
+                kw = {"on_accepted": receipt.set}
+                if tool_choice is not None:
+                    kw["tool_choice"] = tool_choice
                 task = asyncio.create_task(stream_request(self.profile, messages, tools, self.writer,
-                    daily_model_io._parse_dsml_tool_calls, daily_model_io.ToolCallsUnsupported, on_accepted=receipt.set))
+                    daily_model_io._parse_dsml_tool_calls, daily_model_io.ToolCallsUnsupported, **kw))
             else:
-                task = asyncio.create_task(asyncio.to_thread(daily_model_io._request_model, self.profile, messages)
-                    if tools is None else asyncio.to_thread(daily_model_io._request_model, self.profile, messages, tools))
+                if tools is None:
+                    task = asyncio.create_task(asyncio.to_thread(daily_model_io._request_model, self.profile, messages))
+                elif tool_choice is None:
+                    task = asyncio.create_task(asyncio.to_thread(daily_model_io._request_model, self.profile, messages, tools))
+                else:
+                    task = asyncio.create_task(asyncio.to_thread(
+                        daily_model_io._request_model, self.profile, messages, tools, tool_choice=tool_choice
+                    ))
         finally:
             daily_model_io._MODEL_HTTP_RECEIPT.reset(receipt_context)
         confirmed = False
@@ -458,10 +477,19 @@ class _MemoryToolRun:
             response = await task
             self.confirm_recall_delivery()
             from . import daily_usage
-            daily_conversations._record_tool_event(self.settings, self.conversation_id, self.turn_id, "daily.model.usage", {
-                **daily_usage.normalize(response.get("usage")), "attempt_id": self.attempt_id,
-                "model": self.profile["model"], "reasoning_effort": self.profile.get("reasoning_effort", "default"),
-            })
+            usage_payload = {
+                **daily_usage.normalize(response.get("usage")),
+                "attempt_id": self.attempt_id,
+                "model": self.profile["model"],
+                "reasoning_effort": self.profile.get("reasoning_effort", "default"),
+            }
+            if request_phase:
+                usage_payload["phase"] = request_phase
+            if previous_tools:
+                usage_payload["previous_tools"] = list(previous_tools)
+            if self.profile.get("_text_replacement"):
+                usage_payload["is_replacement"] = True
+            daily_conversations._record_tool_event(self.settings, self.conversation_id, self.turn_id, "daily.model.usage", usage_payload)
             if self.writer: self.writer.end_model(response)
             return response
         finally:
@@ -470,24 +498,64 @@ class _MemoryToolRun:
                 try: await task
                 except asyncio.CancelledError: pass
 
-    async def _request_fallback(self, message, phase) -> dict[str, Any]:
-        # 保留稳定系统前缀（index 0）与更早对话历史不变，将文字替换/降级说明插在末尾用户消息前，
-        # 避免破坏供应商 prompt cache 前缀；tools 仍传 None，继续严格禁止文字替换期间执行工具。
-        source = self.tool_messages if phase == "replacement" else self.base_messages
+    def _build_notice_messages(self, source: list[dict[str, Any]], message: str) -> list[dict[str, Any]]:
         messages = list(source)
         notice = {"role": "system", "content": message}
         insert_at = len(messages) - 1 if messages and messages[-1].get("role") == "user" else len(messages)
         messages.insert(insert_at, notice)
+        return messages
+
+    async def _request_replacement(self, message: str) -> dict[str, Any]:
+        """编辑重发：保持系统提示词、历史前缀与工具定义结构一致，通过 tool_choice='none' 禁调工具以改善前缀缓存复用；
+        供应商明确不兼容或配置关闭时，安全回退为纯文字重发；绝不因超时/断流/未知错误盲目重发。
+        """
+        keep_tools = bool(
+            self.profile.get(
+                "_replacement_keep_tools",
+                getattr(self.settings, "replacement_keep_tools", True),
+            )
+        )
+        provider_supports_tools = (
+            self.profile.get("provider") == "chatgpt_subscription"
+            or daily_model_io._TOOL_SUPPORT_CACHE.get(self.profile_key) is not False
+        )
+        exposed_tools = self._exposed_tools() if (keep_tools and provider_supports_tools) else []
+        if not exposed_tools:
+            return await self._request_fallback(message, "replacement")
+        messages = self._build_notice_messages(self.tool_messages, message)
+        daily_chat_context._assert_payload_within_budget(
+            self.profile, messages, exposed_tools, phase="replacement", settings=self.settings
+        )
+        try:
+            return await self.request_cancellable(messages, exposed_tools, tool_choice="none", request_phase="replacement")
+        except daily_model_io.ToolCallsUnsupported as exc:
+            daily_conversations._record_tool_event(
+                self.settings, self.conversation_id, self.turn_id, "daily.memory_tools.unavailable", {
+                    "provider_status": exc.status_code, "phase": "replacement",
+                },
+            )
+            return await self._request_fallback(message, "replacement")
+
+    async def _request_fallback(self, message, phase) -> dict[str, Any]:
+        # 保留稳定系统前缀（index 0）与更早对话历史不变，将文字替换/降级说明插在末尾用户消息前，
+        # 避免破坏供应商 prompt cache 前缀；tools 传 None，严格禁止执行工具。
+        source = self.tool_messages if phase == "replacement" else self.base_messages
+        messages = self._build_notice_messages(source, message)
         daily_chat_context._assert_payload_within_budget(self.profile, messages, None, phase=phase, settings=self.settings)
-        return await self.request_cancellable(messages)
+        return await self.request_cancellable(messages, request_phase=phase, previous_tools=self._last_batch_tools if phase != 'replacement' else None)
 
     async def _execute_batch(self, response) -> str | None:
         """顺序执行一批调用；暂停时交回原因，成功工具立即完成展示。"""
+        if self.profile.get("_text_replacement"):
+            raise RuntimeError("编辑重发禁止执行工具")
         calls = response["tool_calls"]
-        names_in_batch = {
+        ordered_names = [
             str(item.get("function", {}).get("name") or "")
             for item in calls if isinstance(item, dict) and isinstance(item.get("function"), dict)
-        }
+            and str(item.get("function", {}).get("name") or "").strip()
+        ]
+        self._last_batch_tools = ordered_names
+        names_in_batch = set(ordered_names)
         # 外部工具名是动态的：沿用本次 ToolSet 中的常驻入口与已加载别名。
         external_names = {item["function"]["name"] for item in self.toolset.tools}
         if names_in_batch & external_names:
@@ -539,7 +607,10 @@ class _MemoryToolRun:
                     if self.paused_reason:
                         return self.paused_reason
                     continue
-            if tool_name == "send_image":
+            from . import daily_album_tools
+            if tool_name in daily_album_tools.TOOLS:
+                reason = await daily_album_tools.dispatch(self, call, len(calls))
+            elif tool_name == "send_image":
                 reason = self.images.dispatch(self, call, daily_external_tools._call_arguments(call),
                                               len(calls), response.get("content"))
             elif self.exec_names and tool_name in self.exec_names:
@@ -867,7 +938,7 @@ class _MemoryToolRun:
                             self.conn, turn_id=self.turn_id, attempt_id=self.attempt_id,
                             ordinal=ordinal, kind="tool_result",
                             payload={"tool_call_id": msg.get("tool_call_id"),
-                                     "content": msg.get("content"),
+                                     "content": self.album_receipts.get(msg.get("tool_call_id"), msg.get("content")),
                                      **({"execution": self.tool_execution[
                                          str(msg.get("tool_call_id"))]}
                                         if self.tool_execution.get(str(msg.get("tool_call_id")))

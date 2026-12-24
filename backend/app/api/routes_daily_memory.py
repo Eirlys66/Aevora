@@ -72,6 +72,7 @@ def list_atomic(
     domain_id: str | None = Query(None, max_length=128),
     status: str = Query('active', max_length=40),
     triage_status: str | None = Query(None, max_length=40),
+    cognition_status: str | None = Query(None, max_length=32),
     q: str = Query('', max_length=200),
     offset: int = Query(0, ge=0),
     limit: int = Query(25, ge=1, le=100),
@@ -79,7 +80,8 @@ def list_atomic(
 ):
     return atomic_svc.list_atomic_memories(
         settings, persona_id, domain_id=domain_id, status=status,
-        triage_status=triage_status, q=q, offset=offset, limit=limit,
+        triage_status=triage_status, cognition_status=cognition_status,
+        q=q, offset=offset, limit=limit,
     )
 
 

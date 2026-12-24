@@ -24,7 +24,7 @@ from ..db import connect, tx
 from ..errors import Conflict
 from ..ids import new_id
 from ..model_profiles import get_chat_profile
-from . import daily_background_settings, daily_cognition_context, daily_model_io
+from . import daily_background_settings, daily_cognition_context, daily_model_io, memory_prompts
 
 log = logging.getLogger("aevora.daily.cognition_introspect")
 
@@ -318,15 +318,7 @@ def _screen_quotes(
         f"### {s['quote_id']}（域：{'、'.join(s['domains'])}｜时间：{s['started_at'][:16]}）\n{s['dialogue']}"
         for s in slices
     )
-    system_prompt = (
-        "你是夜间认知内省的「书签门卫」。你的唯一职责是：从今天候选原话片段中，"
-        f"挑选出最多 {MAX_SELECTED_QUOTES} 段真正具有「自我认知或关系边界增量」的片段编号，交由本人亲自复盘。\n"
-        "严格禁止替本人撰写认知结论、感悟草稿或情绪评价！只输出编号与简短理由。\n"
-        "筛选标准：\n"
-        "- 选：涉及自我理解深化、关系边界/专属约定、第一人称的克制/选择/动摇，或与现有 T3 产生碰撞/演进的对话；\n"
-        "- 不选（宁缺毋滥，允许返回空数组 []）：纯日常寒暄、普通撒娇安抚、或与已有 T3 高度重复无新意的内容。\n"
-        '严格返回 JSON：{"selected_quote_ids": ["Q1"], "reason_brief": "不超过40字的客观说明"}'
-    )
+    system_prompt = memory_prompts.load(settings, "cognition_introspect_screen").render()
     user_prompt = (
         f"{persona_ctx}\n\n"
         f"【现有活跃 T3 自我认知目录】\n{t3_lines}\n\n"
@@ -377,6 +369,8 @@ def _is_active_conversation_busy(conn, conversation_id: str, *, now: datetime) -
 def _format_introspect_message(
     selected_quotes: list[dict[str, Any]],
     t3_briefs: list[dict[str, str]],
+    *,
+    intro_body: str | None = None,
 ) -> str:
     quote_parts = []
     for i, q in enumerate(selected_quotes, 1):
@@ -391,14 +385,10 @@ def _format_introspect_message(
         )
         if t3_briefs else "（目前还没有已保存的活跃 T3 自我认知）"
     )
+    body_text = (intro_body or "").strip() or memory_prompts.builtin("cognition_introspect_wake").body.strip()
     return (
         f"【夜间内省 · 今日递入 {len(selected_quotes)} 段触动原话】\n"
-        "下面是夜间整理记忆时为你夹书签留下的真实对话原话（未作改写）。"
-        "请你安静地重看一眼，用你自己的第一人称判断：\n"
-        "- 若某段让你对自己或你们的关系有了值得沉淀的新认知，或深化/修正了旧想法，请调用 `save_cognition` "
-        "（新建用 operation=\"create\"，修订旧条用 operation=\"revise\" 并带 id 与 expected_revision_id；"
-        "可传 quote_refs=[1] 指明出自哪段原话）；\n"
-        "- 若重看后觉得只是寻常瞬间、不必写入认知库，也完全可以不调工具，简单记一句今夜的想法即可。\n\n"
+        f"{body_text}\n\n"
         + "\n\n".join(quote_parts)
         + f"\n\n【当前活跃 T3 自我认知简表】\n{t3_section}"
     )
@@ -448,7 +438,9 @@ def _dispatch_introspect_turn(
     finally:
         conn.close()
 
-    prompt_text = _format_introspect_message(selected_quotes, t3_briefs)
+    prompt_text = _format_introspect_message(
+        selected_quotes, t3_briefs, intro_body=memory_prompts.load(settings, "cognition_introspect_wake").body
+    )
     wake_meta = {
         "turn_kind": "cognition_introspect",
         "source": "cognition_introspect",

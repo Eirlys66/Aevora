@@ -10,6 +10,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import * as api from "../api";
 import type { DailyAlbumItem, DailyConversation } from "../api";
+import "./AlbumPanel.css";
+import AlbumSettings from "./AlbumSettings";
 
 type Props = {
   personaId: string;
@@ -36,6 +38,7 @@ export default function AlbumPanel({ personaId, conversations, onError, onJumpTo
   const [lightbox, setLightbox] = useState<DailyAlbumItem | null>(null);
   const [thumbUrls, setThumbUrls] = useState<Record<string, string>>({});
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
+  const [lightboxError, setLightboxError] = useState<string | null>(null);
   const urlsRef = useRef<string[]>([]);
   const requestedRef = useRef<Set<string>>(new Set());
 
@@ -81,15 +84,21 @@ export default function AlbumPanel({ personaId, conversations, onError, onJumpTo
     return () => { current = false; };
   }, [items, personaId, trackUrl]);
 
-  // 放大原图
+  // 放大原图（切换时立即清旧图避免与新配文错位，失败显式提示）
   useEffect(() => {
-    if (!lightbox) { setLightboxUrl(null); return; }
+    if (!lightbox) { setLightboxUrl(null); setLightboxError(null); return; }
     let current = true;
+    setLightboxUrl(null);
+    setLightboxError(null);
     api.fetchDailyAssetUrl(personaId, lightbox.id, "content").then((url) => {
       if (!current) { URL.revokeObjectURL(url); return; }
       trackUrl(url);
       setLightboxUrl(url);
-    }).catch(() => setLightboxUrl(null));
+    }).catch(() => {
+      if (!current) return;
+      setLightboxUrl(null);
+      setLightboxError("原图加载失败，请稍后重试或点击下载原图。");
+    });
     return () => { current = false; };
   }, [lightbox, personaId, trackUrl]);
 
@@ -106,33 +115,55 @@ export default function AlbumPanel({ personaId, conversations, onError, onJumpTo
     setPage(1); // 换筛选回第一页
   };
 
+  const albumItemKey = (it: DailyAlbumItem) => it.binding_id ?? it.id;
+  const lightboxIndex = lightbox ? items.findIndex((it) => albumItemKey(it) === albumItemKey(lightbox)) : -1;
+  const openPrev = () => { if (lightboxIndex > 0) setLightbox(items[lightboxIndex - 1]); };
+  const openNext = () => { if (lightboxIndex >= 0 && lightboxIndex < items.length - 1) setLightbox(items[lightboxIndex + 1]); };
+
+  useEffect(() => {
+    if (!lightbox) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "ArrowLeft") { event.preventDefault(); openPrev(); }
+      else if (event.key === "ArrowRight") { event.preventDefault(); openNext(); }
+      else if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setLightbox(null); }
+    };
+    document.addEventListener("keydown", onKey, true);
+    return () => document.removeEventListener("keydown", onKey, true);
+  }, [lightbox, lightboxIndex, items]);
+
   return (
     <div className="daily-album">
-      <div className="daily-album-filters">
-        <select
-          className="daily-select"
-          value={origin}
-          onChange={(event) => changeFilter(() => setOrigin(event.target.value as typeof origin))}
-          aria-label="来源筛选"
-        >
-          <option value="">全部来源</option>
-          <option value="user_upload">我发的</option>
-          <option value="model_generated">人格发的</option>
-        </select>
-        <select
-          className="daily-select"
-          value={conversationFilter}
-          onChange={(event) => changeFilter(() => setConversationFilter(event.target.value))}
-          aria-label="会话筛选"
-        >
-          <option value="">全部会话</option>
-          {conversations.map((conversation) => (
-            <option key={conversation.id} value={conversation.id}>
-              {conversation.title || "新会话"}
-            </option>
+      <AlbumSettings key={personaId} personaId={personaId} />
+      <div className="daily-album-toolbar">
+        <div className="daily-album-pills" role="group" aria-label="来源筛选">
+          {([["", "全部"], ["user_upload", "我发的"], ["model_generated", "人格发的"]] as const).map(([val, text]) => (
+            <button
+              key={val || "all"}
+              type="button"
+              className="daily-album-pill"
+              aria-pressed={origin === val}
+              onClick={() => changeFilter(() => setOrigin(val))}
+            >
+              {text}
+            </button>
           ))}
-        </select>
-        <span className="daily-muted">{total} 张图片</span>
+        </div>
+        <div className="daily-album-right">
+          <select
+            className="daily-select"
+            value={conversationFilter}
+            onChange={(event) => changeFilter(() => setConversationFilter(event.target.value))}
+            aria-label="会话筛选"
+          >
+            <option value="">全部会话</option>
+            {conversations.map((conversation) => (
+              <option key={conversation.id} value={conversation.id}>
+                {conversation.title || "新会话"}
+              </option>
+            ))}
+          </select>
+          <span className="daily-album-count">{total} 张图片</span>
+        </div>
       </div>
 
       {loading ? <p className="daily-muted">加载中…</p>
@@ -166,14 +197,26 @@ export default function AlbumPanel({ personaId, conversations, onError, onJumpTo
       >
         <div className="daily-album-lightbox">
           <header>
-            <span>{lightbox.assistant_message_id ? "人格发的" : "我发的"} · {new Date(lightbox.sent_at ?? lightbox.created_at).toLocaleString()}</span>
-            <button className="daily-icon-btn" onClick={() => setLightbox(null)}>×</button>
+            <span>
+              {lightbox.assistant_message_id ? "人格发的" : "我发的"} · {new Date(lightbox.sent_at ?? lightbox.created_at).toLocaleString()}
+              {lightboxIndex >= 0 ? ` · ${lightboxIndex + 1} / ${items.length}` : ""}
+            </span>
+            <button className="daily-icon-btn" onClick={() => setLightbox(null)} aria-label="关闭查看大图">×</button>
           </header>
-          {lightboxUrl
-            ? <img src={lightboxUrl} alt={lightbox.original_filename ?? "图片"} />
-            : <p className="daily-muted">原图加载中…</p>}
-          {lightbox.caption && <div style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}
-            aria-label="随图原文">{lightbox.caption}</div>}
+          <div className="daily-album-lightbox-stage">
+            {items.length > 1 && (
+              <button type="button" className="daily-album-nav is-prev" disabled={lightboxIndex <= 0} onClick={openPrev} aria-label="上一张">‹</button>
+            )}
+            {lightboxUrl
+              ? <img src={lightboxUrl} alt={lightbox.original_filename ?? "图片"} />
+              : lightboxError
+                ? <p className="daily-model-error" role="alert">{lightboxError}</p>
+                : <p className="daily-muted">原图加载中…</p>}
+            {items.length > 1 && (
+              <button type="button" className="daily-album-nav is-next" disabled={lightboxIndex < 0 || lightboxIndex >= items.length - 1} onClick={openNext} aria-label="下一张">›</button>
+            )}
+          </div>
+          {lightbox.caption && <div className="daily-album-caption" aria-label="随图原文">{lightbox.caption}</div>}
           <footer>
             <small className="daily-muted">
               {lightbox.original_filename ? `${lightbox.original_filename} · ` : ""}

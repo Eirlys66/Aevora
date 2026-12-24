@@ -30,6 +30,103 @@ _MODEL_HTTP_RECEIPT: ContextVar[Event | None] = ContextVar("model_http_receipt",
 INVALID_TOOL_CALL_MESSAGE = "模型返回的工具调用缺少有效 ID"
 
 
+_TOOL_COMPAT_EXCLUDED = (
+    "context_length_exceeded",
+    "context length",
+    "maximum context",
+    "too many tokens",
+    "token limit",
+    "prompt is too long",
+    "input is too long",
+    "invalid schema",
+    "json schema",
+    "function.parameters",
+    "tools[",
+    "schema validation",
+    "invalid_api_key",
+    "insufficient_quota",
+    "quota exceeded",
+    "rate_limit",
+    "model_not_found",
+    "model not found",
+    "does not exist",
+)
+
+_TOOL_SUBJECT_TOKENS = (
+    "tool_choice",
+    "tool_calls",
+    "tools",
+    "function_call",
+    "function calling",
+    "tool use",
+    "tool calling",
+)
+
+_TOOL_UNSUPPORTED_SIGNALS = (
+    "not supported",
+    "unsupported",
+    "does not support",
+    "doesn't support",
+    "not allowed",
+    "unrecognized",
+    "unknown parameter",
+    "unknown field",
+    "extra inputs are not permitted",
+    "not available",
+    "not enabled",
+    "cannot be used",
+    "no endpoints found",
+    "not implemented",
+)
+
+
+def is_tool_compat_error(status_code: int, error_text: str) -> bool:
+    """仅当上游 HTTP 400/404/422 明确拒绝工具能力、tools 参数或 tool_choice 选项时返回 True。
+
+    优先解析结构化错误字段（code/type/param/message），明确排除上下文超限、
+    参数 schema 错误、认证/额度/模型不存在等普通请求失败，禁止仅凭关键词误判。
+    """
+    if status_code not in {400, 404, 422}:
+        return False
+    raw = str(error_text or "")
+    lowered = raw.lower()
+
+    code = ""
+    err_type = ""
+    param = ""
+    msg = lowered
+    try:
+        parsed = json.loads(raw)
+    except (ValueError, TypeError):
+        parsed = None
+    if isinstance(parsed, dict):
+        err_obj = parsed.get("error") if isinstance(parsed.get("error"), dict) else parsed
+        code = str(err_obj.get("code") or "").lower()
+        err_type = str(err_obj.get("type") or "").lower()
+        param = str(err_obj.get("param") or "").lower()
+        if isinstance(err_obj.get("message"), str):
+            msg = err_obj["message"].lower()
+        elif isinstance(parsed.get("detail"), str):
+            msg = parsed["detail"].lower()
+
+    combined = f"{code} {err_type} {param} {msg} {lowered}"
+    if any(exc in combined for exc in _TOOL_COMPAT_EXCLUDED):
+        return False
+
+    has_tool_subject = (
+        param in {"tool_choice", "tools", "tool_calls", "function_call", "functions"}
+        or any(tok in f"{code} {msg} {lowered}" for tok in _TOOL_SUBJECT_TOKENS)
+    )
+    if not has_tool_subject:
+        return False
+
+    if any(sig in f"{code} {msg} {lowered}" for sig in _TOOL_UNSUPPORTED_SIGNALS):
+        return True
+    if ("tool_choice" in param or "tool_choice" in msg) and "invalid value" in msg:
+        return True
+    return False
+
+
 class ToolCallsUnsupported(Exception):
     def __init__(self, status_code: int) -> None:
         self.status_code = status_code
@@ -58,19 +155,26 @@ def _dump_wake_payload(request_payload: dict[str, Any], profile: dict[str, Any],
 
 
 def _request_model(
-    profile: dict[str, str], messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None,
+    profile: dict[str, str],
+    messages: list[dict[str, Any]],
+    tools: list[dict[str, Any]] | None = None,
+    *,
+    tool_choice: str | None = None,
 ) -> dict[str, Any]:
     if profile.get("provider") == "chatgpt_subscription":
         from .chatgpt_model import request as subscription_request
         receipt = _MODEL_HTTP_RECEIPT.get()
-        return asyncio.run(subscription_request(profile, messages, tools, on_accepted=receipt.set if receipt else None))
+        kw = {'on_accepted': receipt.set if receipt else None}
+        if tool_choice is not None:
+            kw['tool_choice'] = tool_choice
+        return asyncio.run(subscription_request(profile, messages, tools, **kw))
     messages = [{k: v for k, v in row.items() if not k.startswith(("_response_", "_cache_"))} for row in messages]
     base = profile["base_url"].rstrip("/")
     endpoint = base if base.endswith("/chat/completions") else base + "/chat/completions"
     request_payload: dict[str, Any] = {"model": profile["model"], "messages": messages, "stream": False,
         "max_tokens": int(profile.get("_output_tokens") or 16000)}
     if tools:
-        request_payload.update({"tools": tools, "tool_choice": "auto"})
+        request_payload.update({"tools": tools, "tool_choice": tool_choice or "auto"})
     from . import model_reasoning, model_sampling
     request_payload.update(model_reasoning.request_options(profile))
     request_payload.update(model_sampling.request_options(profile))
@@ -100,7 +204,8 @@ def _request_model(
             if 'reasoning_effort' in error or 'thinking' in error:
                 raise RuntimeError('模型接口拒绝当前思考设置，请在模型配置中选择“跟随平台”或接口支持的档位') from None
         if tools and exc.code in {400, 404, 422}:
-            raise ToolCallsUnsupported(exc.code) from None
+            if tool_choice != "none" or is_tool_compat_error(exc.code, error):
+                raise ToolCallsUnsupported(exc.code) from None
         raise RuntimeError(f"模型服务返回 HTTP {exc.code}") from None
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         raise RuntimeError("无法连接模型服务或请求超时") from exc

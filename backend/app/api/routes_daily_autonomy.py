@@ -38,6 +38,7 @@ class BackgroundSettingsUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     nightly_consolidation_enabled: StrictBool | None = None
     cognition_review_enabled: StrictBool | None = None
+    cognition_introspect_enabled: StrictBool | None = None
 
 
 @router.get("/background/settings")

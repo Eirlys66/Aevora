@@ -209,8 +209,10 @@ let browser;
   await page.reload(); await expect(input).toBeEnabled(); await expect(input).toHaveValue(''); checks.push('关闭草稿保存后不再恢复普通草稿');
   await page.getByRole('button', { name: '打开会话列表', exact: true }).click(); await page.getByRole('button', { name: '功能中心', exact: true }).click();
   const center = page.getByRole('dialog', { name: '功能中心', exact: true }); await expect(center).toBeVisible();
-  assert.deepEqual(await center.locator('.chat-feature-list > button strong').allTextContents(),
-    ['用户近况', '世界书', '相册', '工具包', '模型配置', '域', '记忆提示词', '记忆总览', '主题摘要', '温室花房']);
+  assert.deepEqual(
+    (await center.locator('.fc-hotspot, .fc-dock-pill').allTextContents()).map((t) => t.trim()).sort(),
+    ['用户近况', '世界书', '相册', '工具包', '模型配置', '域', '记忆提示词', '记忆总览', '主题摘要', '温室花房'].sort(),
+  );
   await expect(center.getByRole('button', {name:/^记忆总览/})).toBeVisible();
   await expect(center.getByRole('button', {name:/^记忆提示词/})).toBeVisible();
   await page.screenshot({ path: path.join(OUT, 'mobile-functions.png') });
@@ -246,7 +248,7 @@ let browser;
   await connection.getByRole('button',{name:'知道了',exact:true}).click();const downloadsBefore=nativeDownloads;
   await connection.getByRole('button',{name:'添加 ChatGPT 账号',exact:true}).click();await expect(connection).toContainText('允许浏览器打开 Aevora 登录程序');assert.equal(nativeDownloads,downloadsBefore);
   await connection.getByRole('button',{name:'取消登录',exact:true}).click();checks.push('准备过的Windows电脑后续走程序唤起入口，不重复下载；浏览器级唤起不冒充Windows实机验证');
-  const primary=page.locator('.aevora-model-card').first(), memory=page.locator('.aevora-model-card').nth(1);
+  const primary=page.locator('.aevora-model-card',{has:page.getByRole('heading',{name:'主聊天模型',exact:true})}).first(), memory=page.locator('.aevora-model-card',{has:page.getByRole('heading',{name:'记忆处理模型',exact:true})}).first();
   assert.equal(await memory.getByLabel('接入方式',{exact:true}).count(),0);
   await expect(primary.getByLabel('接口地址',{exact:true})).toHaveValue(originalAPI.base_url);
   await primary.getByLabel('接入方式',{exact:true}).selectOption('chatgpt_subscription');

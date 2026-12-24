@@ -6,12 +6,62 @@ from typing import Any
 from ..clock import utcnow_iso
 from ..config import Settings
 from ..db import connect, tx
-from ..errors import InvalidRequest
+from ..errors import InvalidRequest, NotFound
 from ..ids import new_id
 from . import daily_worldbook
 
 
-def _persona(row) -> dict[str, Any]:
+CHAT_MODEL_ROLES = ("assistant_primary", "assistant_secondary")
+_CHAT_MODEL_ROLE_PREFIX = "persona_chat_model_role:"
+
+
+def get_persona_chat_model_role_conn(conn, persona_id: str | None) -> str:
+    pid = str(persona_id or "").strip()
+    if not pid:
+        return "assistant_primary"
+    row = conn.execute(
+        "SELECT value FROM meta WHERE key=?",
+        (f"{_CHAT_MODEL_ROLE_PREFIX}{pid}",),
+    ).fetchone()
+    val = str(row["value"]).strip() if row is not None and row["value"] is not None else ""
+    return val if val in CHAT_MODEL_ROLES else "assistant_primary"
+
+
+def get_persona_chat_model_role(settings: Settings, persona_id: str | None) -> str:
+    pid = str(persona_id or "").strip()
+    if not pid:
+        return "assistant_primary"
+    conn = connect(settings.db_path)
+    try:
+        return get_persona_chat_model_role_conn(conn, pid)
+    finally:
+        conn.close()
+
+
+def set_persona_chat_model_role(settings: Settings, persona_id: str, role: str) -> dict[str, str]:
+    if role not in CHAT_MODEL_ROLES:
+        raise InvalidRequest(f"不支持的聊天模型角色：{role}")
+    conn = connect(settings.db_path)
+    try:
+        exists = conn.execute(
+            "SELECT id FROM daily_personas WHERE id=? AND status='active'",
+            (persona_id,),
+        ).fetchone()
+        if exists is None:
+            raise NotFound(f"人格不存在：{persona_id}")
+        now = utcnow_iso()
+        with tx(conn):
+            conn.execute(
+                "INSERT INTO meta (key, value, updated_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+                (f"{_CHAT_MODEL_ROLE_PREFIX}{persona_id}", role, now),
+            )
+        return {"persona_id": persona_id, "chat_model_role": role}
+    finally:
+        conn.close()
+
+
+def _persona(row, *, chat_model_role: str = "assistant_primary") -> dict[str, Any]:
     return {
         "id": row["id"],
         "label": row["label"],
@@ -19,6 +69,7 @@ def _persona(row) -> dict[str, Any]:
         "user_persona": row["user_persona"],
         "core_revision": int(row["core_revision"]),
         "status": row["status"],
+        "chat_model_role": chat_model_role if chat_model_role in CHAT_MODEL_ROLES else "assistant_primary",
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
     }
@@ -27,10 +78,19 @@ def _persona(row) -> dict[str, Any]:
 def list_personas(settings: Settings) -> list[dict[str, Any]]:
     conn = connect(settings.db_path)
     try:
-        return [_persona(row) for row in conn.execute(
-            "SELECT id, label, ai_persona, user_persona, core_revision, status, created_at, updated_at "
-            "FROM daily_personas WHERE status='active' ORDER BY created_at, id"
-        )]
+        role_map: dict[str, str] = {}
+        for mr in conn.execute("SELECT key, value FROM meta WHERE key LIKE ?", (f"{_CHAT_MODEL_ROLE_PREFIX}%",)):
+            pid = str(mr["key"])[len(_CHAT_MODEL_ROLE_PREFIX):]
+            val = str(mr["value"] or "").strip()
+            if val in CHAT_MODEL_ROLES:
+                role_map[pid] = val
+        return [
+            _persona(row, chat_model_role=role_map.get(str(row["id"]), "assistant_primary"))
+            for row in conn.execute(
+                "SELECT id, label, ai_persona, user_persona, core_revision, status, created_at, updated_at "
+                "FROM daily_personas WHERE status='active' ORDER BY created_at, id"
+            )
+        ]
     finally:
         conn.close()
 
@@ -66,7 +126,7 @@ def create_persona(settings: Settings, data: dict[str, Any]) -> dict[str, Any]:
         created = _persona(conn.execute(
             "SELECT id, label, ai_persona, user_persona, core_revision, status, created_at, updated_at "
             "FROM daily_personas WHERE id=?", (ident,),
-        ).fetchone())
+        ).fetchone(), chat_model_role=get_persona_chat_model_role_conn(conn, ident))
     finally:
         conn.close()
     from . import daily_domains

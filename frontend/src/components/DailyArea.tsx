@@ -1147,7 +1147,7 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
         onManage={conversation => { setDrawerOpen(false); setManagedConversation(conversation); }}
         onCreate={() => { setDrawerOpen(false); newConversation(); }}
         onFunctions={() => { setDrawerOpen(false); setFunctionsOpen(true); }} onSettings={() => { setDrawerOpen(false); setSettingsPage("main"); }} />}
-      {functionsOpen && <ChatFunctionCenter onClose={() => setFunctionsOpen(false)} onOpen={openFeature} />}
+      {functionsOpen && <ChatFunctionCenter name={name} card={card} theme={theme} onClose={() => setFunctionsOpen(false)} onOpen={openFeature} />}
       {settingsPage && <ChatSettings key={settingsPage} initialPage={settingsPage} onClose={() => setSettingsPage(null)}
         onModels={() => void openModels()} onTools={() => setPanel("tools")}
         conversationName={activeConversation?.title || (conversationId ? "新会话" : "")} modeName={MEMORY_MODE_LABELS[savedMode]} memoryControls={memoryControls} />}

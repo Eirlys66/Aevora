@@ -494,7 +494,9 @@ class _SendTurnRun:
         """先预留确定的主题／信封／工具内容，再把剩余预算交给自动召回。"""
         self.toolset, self.external_context = await asyncio.to_thread(
             daily_external_tools._load_external_context, self.settings, self.conversation_id, self.turn_id, self.persona_id)
-        self.first_tools = daily_tool_definitions.resident_builtin_tools(self.settings) + self.toolset.as_list()
+        from . import daily_album_tools
+        self.album_tools = daily_album_tools.definitions(self.conn, self.persona_id, bool(self.wake_meta))
+        self.first_tools = daily_tool_definitions.resident_builtin_tools(self.settings) + self.toolset.as_list() + self.album_tools
         # @主题正文是"已确定内容"：优先于新的自动召回（先预留本轮参考区，
         # 召回容量按剩余计算），装不下时预算检查会明确报错而非静默丢弃。
         self.topic_context = "\n\n".join(
@@ -510,6 +512,8 @@ class _SendTurnRun:
         # 自动召回固定原子／摘要四路提名、RRF、精排与注入前版本复核。
         self.recall = await daily_recall_engine.prepare(
             self.settings, self.persona_id, self.conversation_id, self.turn_id, self.content, daily_model_io._request_model,
+            attempt_id=self.attempt_id,
+            turn_kind=(str(self.prior['turn_kind'] or 'user') if self.prior else ('cognition_introspect' if isinstance(self.wake_meta, dict) and self.wake_meta.get('turn_kind') == 'cognition_introspect' else ('autonomous_wake' if self.wake_meta else 'user'))),
             # 已直注的原子记忆本轮排除召回：未注入的旧记录仍可召回。
             exclude_atomic_ids=set(self.injected_atomic_ids) if self.injected_atomic_ids else None,
             exclude_body_fingerprints=self.direct_body_fingerprints or None,
@@ -735,7 +739,12 @@ class _SendTurnRun:
 
     async def _request_reply(self) -> None:
         """在写事务外完成回放折叠、预算检查及工具模型循环。"""
-        self.profile = dict(get_chat_profile(self.settings))
+        from . import daily_personas
+        chat_role = daily_personas.get_persona_chat_model_role(self.settings, self.persona['id'] if self.persona else None)
+        self.chat_role = chat_role
+        self.profile = dict(get_chat_profile(self.settings, chat_role))
+        if self.album_tools:
+            self.profile["_album_tools"] = self.album_tools
         daily_tool_images.adapt_history(self.history, self.profile)
         if self.operation and self.operation["action"] != "retry":
             self.profile["_text_replacement"] = True
@@ -762,6 +771,7 @@ class _SendTurnRun:
             tools=self.first_tools,
         )
         tool_outcome: dict[str, Any] = {}
+        self.generated_id = None
         self.output_images = []
         self.reply = await daily_tool_loop._reply_with_memory_tools(
             self.settings, self.profile, self.persona, self.history, self.conversation_id,
@@ -785,6 +795,7 @@ class _SendTurnRun:
         )
 
         if images := tool_outcome.get("images"):
+            self.generated_id = images.generated_id
             self.output_images = await asyncio.to_thread(
                 images.register, self.settings, self.persona_id, self.conversation_id)
 
@@ -891,14 +902,18 @@ class _SendTurnRun:
                 elif self.resume_approval_id and self.prior['assistant_message_id']:
                     from .daily_approval_resume import save_continued_answer
                     assistant_id = self.prior['assistant_message_id']
-                    save_continued_answer(self.conn, assistant_id, self.attempt_id, self.reply, self.profile['model'])
+                    save_continued_answer(self.conn, assistant_id, self.attempt_id, self.reply, self.profile['model'], getattr(self, "chat_role", "assistant_primary"))
                 else:
+                    effective_role = getattr(self, "chat_role", "assistant_primary")
                     self.conn.execute(
                         "INSERT INTO daily_messages (id,conversation_id,turn_id,role,content,source_kind,model_role,model_name,created_at) "
-                        "VALUES (?,?,?,'assistant',?,'model_output','assistant_primary',?,?)",
-                        (assistant_id, self.conversation_id, self.turn_id, self.reply, self.profile["model"], now),
+                        "VALUES (?,?,?,'assistant',?,'model_output',?,?,?)",
+                        (assistant_id, self.conversation_id, self.turn_id, self.reply, effective_role, self.profile["model"], now),
                     )
                 if self.output_images:
+                    if self.generated_id:
+                        from .daily_image_settings import publish
+                        publish(self.conn, self.persona_id, self.turn_id, self.generated_id, bool(self.wake_meta))
                     daily_assets.bind_message_assets(
                         self.conn, turn_id=self.turn_id, source_message_id=None, assistant_message_id=assistant_id,
                         asset_ids=self.output_images, purpose="generated_output", persona_id=self.persona_id,
@@ -935,7 +950,7 @@ class _SendTurnRun:
                     maximum = max((int(json.loads(row[0]).get("request_tokens", 0)) for row in measurements), default=0)
                     daily_chat_context._emit_context_notice(self.conn, self.conversation_id, self.turn_id, self.distillation_mode,
                         maximum, int(self.profile["max_input_tokens"]))
-                daily_conversations._event(self.conn, self.conversation_id, self.turn_id, "daily.turn.completed", {"assistant_message_id": assistant_id, "model_role": "assistant_primary"})
+                daily_conversations._event(self.conn, self.conversation_id, self.turn_id, "daily.turn.completed", {"assistant_message_id": assistant_id, "model_role": getattr(self, "chat_role", "assistant_primary")})
                 daily_recall_engine.finalize(self.conn, self.persona_id, self.conversation_id, self.turn_id, self.recall)
                 if self.writer: self.writer.complete(self.conn, assistant_id)
         except Exception:

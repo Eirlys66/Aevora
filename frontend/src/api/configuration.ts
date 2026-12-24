@@ -33,15 +33,28 @@ export interface DailyModelProfile {
   threshold?: number | null;
 }
 
+export interface DailyModelPreset {
+  id: string;
+  label: string;
+  base_url: string;
+  key_hint: string;
+  updated_at: string;
+}
+
 export const listModelProfiles = () =>
-  request<{ profiles: DailyModelProfile[]; roles: Record<string, string> }>("/daily/model-profiles");
+  request<{ profiles: DailyModelProfile[]; roles: Record<string, string>; presets?: DailyModelPreset[] }>("/daily/model-profiles");
+
+export const deleteModelPreset = (presetId: string) =>
+  request<{ deleted: string; presets: DailyModelPreset[] }>(`/daily/model-api-presets/${encodeURIComponent(presetId)}`, {
+    method: "DELETE",
+  });
 
 export const getReasoningOptions = (model: string, provider: string, signal?: AbortSignal) => request<{options:string[]}>(`/daily/model-reasoning-options?${new URLSearchParams({model,provider})}`,{signal});
 
 export const saveModelProfile = (role: string, body: {
   temperature?: number | null;
   reasoning_effort?: string; background_reasoning_effort?:string;
-  provider: string; base_url: string; model: string; api_key?: string; clear_credential?: boolean;
+  provider: string; base_url: string; model: string; api_key?: string; preset_id?: string; clear_credential?: boolean;
   account_id?: string; model_context_tokens?: number | null;
   max_input_tokens?: number | null;
   hard_input_tokens?: number | null;

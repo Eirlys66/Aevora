@@ -52,7 +52,7 @@ def test_page_associations_and_entity_queries(client, settings, monkeypatch, lan
         queries.clear()
         page = atoms.list_atomic_memories(settings, pid, limit=count)
         assert len(page['items']) == count
-        assert len(queries) == 4
+        assert len(queries) == 6  # O(1) batch queries incl. cognition introspect & T3 links
         for item in page['items']:
             assert item == atoms.read_atomic_memory(settings, item['id'], persona_id=pid)
             if item['sources']:

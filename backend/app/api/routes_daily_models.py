@@ -4,7 +4,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Query
 from ..config import Settings
 from .. import chatgpt_auth
-from ..model_profiles import ROLE_TITLES, list_available_models, list_profiles, list_search_api, save_profile, save_search_api
+from ..model_profiles import ROLE_TITLES, delete_api_preset, list_api_presets, list_available_models, list_profiles, list_search_api, save_profile, save_search_api
 from ..schemas import ModelProfileUpdate, SearchApiUpdate
 from .deps import settings_dep
 
@@ -13,7 +13,7 @@ router = APIRouter(prefix="/daily", tags=["daily"])
 
 @router.get("/model-profiles")
 def get_model_profiles(settings: Settings = Depends(settings_dep)) -> dict:
-    return {"profiles": list_profiles(settings), "roles": ROLE_TITLES}
+    return {"profiles": list_profiles(settings), "roles": ROLE_TITLES, "presets": list_api_presets(settings)}
 
 
 @router.get("/model-reasoning-options")
@@ -51,3 +51,8 @@ def get_available_models(role: str, settings: Settings = Depends(settings_dep)) 
     except chatgpt_auth.ChatGPTError as error:
         from .routes_chatgpt import failure
         raise failure(error) from None
+
+
+@router.delete("/model-api-presets/{preset_id}")
+def delete_model_api_preset(preset_id: str, settings: Settings = Depends(settings_dep)) -> dict:
+    return delete_api_preset(settings, preset_id)

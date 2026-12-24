@@ -214,3 +214,17 @@ def test_scheduled_limit_is_personal_and_preserves_usage(client, settings):
         quota = daily_autonomy_config.wake_quota(conn, settings, a, now=day)
         assert quota["scheduled_remaining"] == 98 and quota["natural_limit"] == 5
     assert run()["triggered"][0]["wakeup_id"] == item["id"]
+
+
+def test_put_cognition_introspect_enabled_via_http(client):
+    r0 = client.get("/api/daily/background/settings")
+    assert r0.status_code == 200
+    assert r0.json()["cognition_introspect_enabled"] is False
+
+    r1 = client.put("/api/daily/background/settings", json={"cognition_introspect_enabled": True})
+    assert r1.status_code == 200, r1.text
+    assert r1.json()["cognition_introspect_enabled"] is True
+
+    r2 = client.put("/api/daily/background/settings", json={"cognition_introspect_enabled": False})
+    assert r2.status_code == 200, r2.text
+    assert r2.json()["cognition_introspect_enabled"] is False

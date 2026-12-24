@@ -31,7 +31,8 @@ def test_listing_is_global_read_only_and_excludes_worldbook(client, settings):
     assert conn.execute('SELECT count(*) FROM daily_memory_prompts').fetchone()[0] == 0
     before=conn.total_changes
     items=listing(client)
-    assert len(items)==14 and 'worldbook' not in items
+    assert len(items)==16 and 'worldbook' not in items
+    assert {'cognition_introspect_screen','cognition_introspect_wake'} <= items.keys()
     assert {'user_profile_rules','user_profile_message','user_profile_digest'} <= items.keys()
     assert all(item['previous'] is None for item in items.values())
     assert '聊天时按条件复核' in items['core_residency']['availability']

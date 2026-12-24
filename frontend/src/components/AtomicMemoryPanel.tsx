@@ -15,6 +15,11 @@ const TRIAGE_LABELS: Record<string, string> = {
   standalone: "独立碎事",
 };
 
+const COGNITION_LABELS: Record<string, string> = {
+  linked_t3: "已沉淀 T3",
+  screened: "已入认知内省",
+};
+
 const PRECISION_LABELS: Record<string, string> = {
   day: "精确到日",
   month: "精确到月",
@@ -36,6 +41,7 @@ export default function AtomicMemoryPanel({ personaId, domainId: controlledDomai
   const [localDomainId, setDomainId] = useState("");
   const domainId = controlledDomainId ?? localDomainId;
   const [triageFilter, setTriageFilter] = useState("");
+  const [cognitionFilter, setCognitionFilter] = useState("");
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
   const [offset, setOffset] = useState(0);
@@ -85,7 +91,14 @@ export default function AtomicMemoryPanel({ personaId, domainId: controlledDomai
     try {
       const res = await api.listAtomicMemories(
         personaId,
-        { domain_id: domainId || undefined, triage_status: triageFilter || undefined, q: query, offset, limit: 25 },
+        {
+          domain_id: domainId || undefined,
+          triage_status: triageFilter || undefined,
+          cognition_status: cognitionFilter || undefined,
+          q: query,
+          offset,
+          limit: 25,
+        },
         signal,
       );
       if (!signal?.aborted && activePersona.current === personaId && generation === listGeneration.current) {
@@ -99,7 +112,7 @@ export default function AtomicMemoryPanel({ personaId, domainId: controlledDomai
     } finally {
       if (!signal?.aborted && generation === listGeneration.current) setLoading(false);
     }
-  }, [personaId, domainId, triageFilter, query, offset, onError]);
+  }, [personaId, domainId, triageFilter, cognitionFilter, query, offset, onError]);
 
   useEffect(() => {
     const c = new AbortController();
@@ -242,7 +255,14 @@ export default function AtomicMemoryPanel({ personaId, domainId: controlledDomai
             {detail.entities.length > 0 && <p className="daily-muted">实体：{detail.entities.join(" · ")}</p>}
             <p className="daily-muted">
               重要度：{detail.importance.toFixed(2)} · 修订 v{detail.revision_no} · 发言时间：{detail.spoken_at}
+              {detail.cognition_introspect_status && COGNITION_LABELS[detail.cognition_introspect_status]
+                ? ` · ${COGNITION_LABELS[detail.cognition_introspect_status]}`
+                : ""}
+              {detail.cognition_screened_at ? `（${detail.cognition_screened_at.slice(0, 10)}）` : ""}
             </p>
+            {(detail.cognition_t3_titles?.length ?? 0) > 0 && (
+              <p className="daily-muted">关联认知（T3）：{detail.cognition_t3_titles!.join(" / ")}</p>
+            )}
           </div>
         )}
 
@@ -326,10 +346,16 @@ export default function AtomicMemoryPanel({ personaId, domainId: controlledDomai
       <form className="memory-search" onSubmit={(e) => { e.preventDefault(); setOffset(0); setQuery(search); }}>
         <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="搜索原子记忆正文、线索或实体" maxLength={200} />
         <select aria-label="整理状态" value={triageFilter} onChange={(e) => { setTriageFilter(e.target.value); setOffset(0); }}>
-          <option value="">全部状态</option>
+          <option value="">全部整理状态</option>
           <option value="pending">待夜间整理</option>
           <option value="assigned">已归入主题</option>
           <option value="standalone">独立碎事</option>
+        </select>
+        <select aria-label="认知内省状态" value={cognitionFilter} onChange={(e) => { setCognitionFilter(e.target.value); setOffset(0); }}>
+          <option value="">全部认知状态</option>
+          <option value="screened">已入认知内省</option>
+          <option value="linked_t3">已沉淀 T3</option>
+          <option value="unscreened">未经认知内省</option>
         </select>
         <button type="submit" className="daily-secondary">查找</button>
         <button type="button" className="daily-secondary" onClick={() => void loadList()}>刷新</button>
@@ -347,7 +373,11 @@ export default function AtomicMemoryPanel({ personaId, domainId: controlledDomai
                 <strong>[{item.domain_name}] {item.event_date || PRECISION_LABELS[item.event_date_precision] || "时间不详"}</strong>
                 <span>{item.content}</span>
                 <small className="daily-muted">
-                  {EPISTEMIC_LABELS[item.epistemic_status] ?? item.epistemic_status} · {TRIAGE_LABELS[item.triage_status] ?? item.triage_status} · v{item.revision_no}
+                  {EPISTEMIC_LABELS[item.epistemic_status] ?? item.epistemic_status} · {TRIAGE_LABELS[item.triage_status] ?? item.triage_status}
+                  {item.cognition_introspect_status && COGNITION_LABELS[item.cognition_introspect_status] ? (
+                    <> · <span className="badge">{COGNITION_LABELS[item.cognition_introspect_status]}{(item.cognition_t3_ids?.length ?? 0) > 1 ? ` (${item.cognition_t3_ids!.length})` : ""}</span></>
+                  ) : null}
+                  {" "}· v{item.revision_no}
                 </small>
               </button>
             </li>

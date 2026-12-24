@@ -15,9 +15,20 @@ async function openCenter(page,label='记忆总览'){
   await page.getByRole('button',{name:'打开会话列表',exact:true}).click();
   await page.getByRole('button',{name:'功能中心',exact:true}).click();
   await page.getByRole('button',{name:new RegExp(`^${label}`)}).click();
-  await expect(page.locator('.memory-stages')).toBeVisible();
+  await expect(page.locator('.memory-nav-groups')).toBeVisible();
 }
-async function stage(page,label){await page.locator('.memory-stages').getByRole('button',{name:new RegExp(`^${label}`)}).click();await expect(page.locator('.memory-list button').first()).toBeVisible();}
+async function clickStage(page,label){
+  const nav=page.locator('.memory-nav-groups');
+  if(!await nav.isVisible()){
+    const backDetail=page.locator('.memory-detail-topbar button').first();
+    for(let i=0;i<6&&await backDetail.isVisible();i++){await backDetail.click();}
+    const backHome=page.locator('.memory-mobile-back');
+    if(await backHome.isVisible())await backHome.click();
+    await expect(nav).toBeVisible();
+  }
+  await nav.getByRole('button',{name:new RegExp(`^${label}`)}).click();
+}
+async function stage(page,label){await clickStage(page,label);await expect(page.locator('.memory-list button').first()).toBeVisible();}
 (async()=>{
   const seeded=spawnSync(python,['-c',`
 import json
@@ -84,8 +95,8 @@ with TestClient(create_app(),headers={'Authorization':'Bearer '+s.api_token}) as
   page.on('request',r=>{if(!r.url().startsWith(origin)&&!r.url().startsWith('data:'))unexpected.push(r.url());});
   await page.addInitScript(token=>sessionStorage.setItem('aevora_access_token',token),env.AEVORA_API_TOKEN);
   await page.goto(`${origin}/#/daily/${data.p}`);await openCenter(page);
-  await expect(page.locator('.memory-stages')).not.toContainText('批次记忆');
-  await expect(page.locator('.memory-stages')).not.toContainText('材料与归属');
+  await expect(page.locator('.memory-nav-groups')).not.toContainText('批次记忆');
+  await expect(page.locator('.memory-nav-groups')).not.toContainText('材料与归属');
   await stage(page,'整理批次');await page.locator('.memory-list button').first().click();
   await page.getByRole('button',{name:/原子记忆 1 · 查看初始版本/}).click();
   await expect(page.locator('.memory-detail .daily-markdown')).toContainText('出行计划');
@@ -107,20 +118,21 @@ with TestClient(create_app(),headers={'Authorization':'Bearer '+s.api_token}) as
   check('独立原子入口保留正文、会话 ID 来源、挂卡及版本目录，手机来源不横溢');
 
   await stage(page,'主题摘要');
-  await page.getByText('主题摘要概览',{exact:true}).click();
+  await page.getByRole('tab',{name:'跨域连线与后台概览'}).click();
+  await page.getByText('后台整理状态与全人格摘要速览',{exact:true}).click();
   await expect(page.locator('.daily-topic-digest')).toContainText('夜间巩固配置');
   await expect(page.locator('.daily-topic-digest')).not.toContainText('候选');
   await page.locator('.daily-topic-digest .daily-material-group').filter({hasText:'出行'}).getByRole('button',{name:'查看摘要正文与来源'}).click();
   await expect(page.locator('.daily-topic-digest')).toContainText('原子记忆来源（1）');
   await expect(page.locator('.daily-topic-digest')).toContainText('出行计划');
-  await page.getByText('主题摘要概览',{exact:true}).click();
+  await page.getByRole('tab',{name:'主题列表'}).click();
   check('主题概览展示夜间巩固心跳与冻结原子来源，旧候选面板已移除');
 
   await stage(page,'主题摘要');await page.locator('.memory-list button').filter({hasText:'出行'}).click();
   await page.getByRole('button',{name:/保存过本版召回快照的回复/}).click();
   await page.locator('.memory-detail').getByRole('button',{name:/点击查看本条召回了什么/}).click();
   await expect(page.locator('.memory-detail').getByText('当时召回的片段',{exact:true})).toBeVisible();
-  await page.getByRole('button',{name:'返回上一条记录',exact:true}).click();
+  await page.getByRole('button',{name:/返回上一条记录/}).click();
   check('主题可反查成功回复并复用当时的召回快照');
 
   for(const name of ['心语卡','认知','核心记忆','主题摘要']){
@@ -145,7 +157,7 @@ with TestClient(create_app(),headers={'Authorization':'Bearer '+s.api_token}) as
   await expect(page.locator('.memory-detail')).toContainText('认知');
   check('核心与认知关联跳转可用');
 
-  await page.locator('.memory-stages').getByRole('button',{name:/^暗房信箱/}).click();
+  await clickStage(page,'暗房信箱');
   await expect(page.locator('.letter-list')).toContainText('一封测试信');
   await expect(page.locator('.letter-body')).toHaveCount(0);
   await page.getByRole('button',{name:'拆开这封信'}).click();
@@ -165,7 +177,7 @@ with TestClient(create_app(),headers={'Authorization':'Bearer '+s.api_token}) as
   empty.on('pageerror',e=>errors.push(e.message));
   await empty.goto(`${origin}/#/daily/${data.empty}`);await openCenter(empty);
   for(const name of ['整理批次','原子记忆','主题摘要','心语卡','认知','核心记忆','暗房信箱']){
-    await empty.locator('.memory-stages').getByRole('button',{name:new RegExp(`^${name}`)}).click();
+    await clickStage(empty,name);
     await expect(empty.getByText(name==='原子记忆'?'当前筛选下还没有原子记忆。':name==='暗房信箱'?'信箱是空的。等它想跟你说点什么的时候，信会出现在这里。':'这个人格还没有这类记录。',{exact:true})).toBeVisible();
     check(`${name}空态可用`);
   }
@@ -240,7 +252,8 @@ with TestClient(create_app(),headers={'Authorization':'Bearer '+s.api_token}) as
     importedPage.on('pageerror',e=>errors.push(e.message));
     await importedPage.addInitScript(token=>sessionStorage.setItem('aevora_access_token',token),env.AEVORA_API_TOKEN);
     await importedPage.goto(`${origin}/#/daily/${data.p}`);await openCenter(importedPage);await stage(importedPage,'主题摘要');
-    await importedPage.getByText('主题摘要概览',{exact:true}).click();
+    await importedPage.getByRole('tab',{name:'跨域连线与后台概览'}).click();
+    await importedPage.getByText('后台整理状态与全人格摘要速览',{exact:true}).click();
     const importOverview=importedPage.locator('.daily-topic-digest .daily-material-group').filter({hasText:'外部导入测试'});
     await expect(importOverview).toContainText('外部记忆 · 夜间锁定');
     await importOverview.getByRole('button',{name:'查看摘要正文与来源'}).click();
@@ -248,7 +261,7 @@ with TestClient(create_app(),headers={'Authorization':'Bearer '+s.api_token}) as
     await importOverview.locator('.memory-import-evidence summary').click();
     await expect(importOverview.locator('.memory-import-evidence')).toContainText('SHA-256');
     if(await importedPage.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1||[...document.querySelectorAll('.memory-center')].some(e=>e.scrollWidth>e.clientWidth+1)))throw Error(`Import overview overflow ${width}`);
-    await importedPage.getByText('主题摘要概览',{exact:true}).click();
+    await importedPage.getByRole('tab',{name:'主题列表'}).click();
     await importedPage.locator('.memory-list button').filter({hasText:'外部导入测试'}).click();
     await expect(importedPage.locator('.memory-detail')).toContainText('永久排除夜间整理');
     await expect(importedPage.locator('.memory-detail')).toContainText('【2026-11-03。来源于opereit】');
@@ -275,16 +288,24 @@ with TestClient(create_app(),headers={'Authorization':'Bearer '+s.api_token}) as
   const domainRows=(await domainResponse.json()).domains;
   const populated=domainRows.find(d=>d.atomic_count>0&&d.topic_count>0);
   if(!populated)throw Error('Synthetic populated domain is missing');
-  const navigation=domainPage.getByRole('region',{name:'按域查看记忆'});
-  await navigation.getByRole('button').filter({hasText:populated.name}).first().click();
+  await stage(domainPage,'原子记忆');
+  await domainPage.locator('.memory-filter-toggle').click();
+  await domainPage.locator('.memory-filter-aside .memory-domain-pill').filter({hasText:populated.name}).first().click();
+  await domainPage.getByRole('button',{name:'收起筛选栏'}).click();
   await expect(domainPage.locator('.atomic-panel .memory-list')).toContainText(populated.name);
-  await navigation.getByRole('button',{name:`主题摘要（${populated.topic_count}）`,exact:true}).click();
+  await stage(domainPage,'主题摘要');
+  await domainPage.locator('.memory-filter-toggle').click();
+  await domainPage.locator('.memory-filter-aside .memory-domain-pill').filter({hasText:populated.name}).first().click();
+  await domainPage.getByRole('button',{name:'收起筛选栏'}).click();
   const filtered=await domainPage.request.get(`${origin}/api/daily/personas/${data.p}/memory-center/items/topic?domain_id=${encodeURIComponent(populated.id)}`,{headers:auth});
   const topicRows=(await filtered.json()).items;
-  for(const item of topicRows)await expect(domainPage.locator('.memory-center > .memory-list')).toContainText(item.title);
+  for(const item of topicRows)await expect(domainPage.locator('.memory-main .memory-list')).toContainText(item.title);
   await domainPage.screenshot({path:path.join(root,'domain-topics-390.png'),fullPage:true});
   const emptyDomain=domainRows.find(d=>!d.atomic_count&&!d.topic_count&&d.system_key!=='private');
-  await navigation.getByRole('button').filter({hasText:emptyDomain.name}).first().click();
+  await stage(domainPage,'原子记忆');
+  await domainPage.locator('.memory-filter-toggle').click();
+  await domainPage.locator('.memory-filter-aside .memory-domain-pill').filter({hasText:emptyDomain.name}).first().click();
+  await domainPage.getByRole('button',{name:'收起筛选栏'}).click();
   await expect(domainPage.locator('.atomic-panel')).toContainText('当前筛选下还没有原子记忆');
   check('按域入口的实际API计数、原子列表、主题筛选和空域浏览可用');
   await domainPage.close();

@@ -397,5 +397,7 @@ def test_distillation_freezes_assets_and_sends_media_notes(client, settings, mon
         ).fetchone()["scope_json"])
     finally:
         conn.close()
-    assert scope.get("assets") == [{"asset_id": asset["id"], "sha256": asset["sha256"]}]
+    binding, = scope["assets"]
+    assert binding["binding_id"] and binding["asset_id"] == asset["id"] and binding["sha256"] == asset["sha256"]
+    assert notes[0]["sender"] == "user" and notes[0]["message_id"] == scope["messages"][0]["message_id"]
     assert scope["assets"][0]["sha256"]

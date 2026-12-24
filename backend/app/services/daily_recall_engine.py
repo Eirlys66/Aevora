@@ -93,6 +93,8 @@ async def prepare(
     max_chars: int = drc.MAX_CONTEXT_CHARS,
     visible_keys: set[tuple[str, str, str, int]] | None = None,
     direct: dict[str, list[str]] | None = None,
+    attempt_id: str | None = None,
+    turn_kind: str = "user",
 ) -> _Prepared:
     """准备本轮自动召回，返回 ``{"context","reserved","scores","injected","engine"}``。
 
@@ -110,6 +112,7 @@ async def prepare(
         request_model,
         exclude_atomic_ids=exclude_atomic_ids, exclude_body_fingerprints=exclude_body_fingerprints, max_chars=max_chars,
         visible_keys=visible_keys, engine=engine, direct=direct,
+        attempt_id=attempt_id, turn_kind=turn_kind,
     )
 
 
@@ -127,6 +130,8 @@ async def _prepare_current(
     visible_keys: set[tuple[str, str, str, int]] | None = None,
     engine: str = ENGINE_V3,
     direct: dict[str, list[str]] | None = None,
+    attempt_id: str | None = None,
+    turn_kind: str = "user",
 ) -> _Prepared:
     with diagnostics.capture() as stages:
         try:
@@ -134,7 +139,7 @@ async def _prepare_current(
                 settings, persona_id, conversation_id, turn_id, current_message, request_model,
                 exclude_atomic_ids=exclude_atomic_ids, exclude_body_fingerprints=exclude_body_fingerprints,
                 max_chars=max_chars, visible_keys=visible_keys, engine=engine,
-                direct=direct)
+                direct=direct, attempt_id=attempt_id, turn_kind=turn_kind)
         finally:
             try:
                 await asyncio.to_thread(daily_recall_shared._record_event, settings, conversation_id, turn_id,
@@ -142,6 +147,7 @@ async def _prepare_current(
                         "engine": engine, "version": diagnostics.TRACE_VERSION,
                         "query_sha256": hashlib.sha256(current_message.encode()).hexdigest(),
                         "query_chars": len(current_message), "stages": stages,
+                        **({"attempt_id": attempt_id} if attempt_id else {}),
                     })
             except Exception:
                 log.warning("召回诊断未能保存 turn_id=%s", turn_id)
@@ -161,6 +167,8 @@ async def _prepare_current_traced(
     visible_keys: set[tuple[str, str, str, int]] | None = None,
     engine: str = ENGINE_V3,
     direct: dict[str, list[str]] | None = None,
+    attempt_id: str | None = None,
+    turn_kind: str = "user",
 ) -> _Prepared:
 
     def _event(kind: str, payload: dict[str, Any]) -> None:
@@ -309,6 +317,8 @@ async def _prepare_current_traced(
         # 从这几个字段写 daily_turn_context_items）。面板拿它对账"看到的就是
         # 真发出去的"，因此不能再往这里塞"本来打算发"的东西。
         parts = target.get("_parts") or {}
+        sent_surface_ids = [str(item["atomic_memory_id"])
+                            for item in (surface or {}).get("surfaced") or []][:20]
         diagnostics.emit(
             "sent",
             surface_count=len((surface or {}).get("surfaced") or []),
@@ -318,16 +328,35 @@ async def _prepare_current_traced(
             t0_chars=len(parts.get("t0") or ""),
             recall_chars=len(parts.get("recall") or ""),
             total_chars=len(target.get("context") or ""),
-            surface_ids=[str(item["atomic_memory_id"])
-                         for item in (surface or {}).get("surfaced") or []][:20],
+            surface_ids=sent_surface_ids,
             t0_ids=[str(item["atomic_memory_id"])
                     for item in (target.get("_t0") or {}).get("items") or []][:20],
             recall_ids=[str((unit.get("source") or {}).get("entity_id") or "")
                         for unit in target.get("injected") or []][:20],
         )
+        shadow = (surface or {}).get("shadow_v2")
+        if isinstance(shadow, dict):
+            from datetime import datetime, timezone
+            v1_selected_ids = list(shadow.get("v1_ids") or [])
+            v1_removed = [aid for aid in v1_selected_ids if aid not in sent_surface_ids]
+            diagnostics.emit(
+                "shadow_v2",
+                **shadow,
+                recorded_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                persona_id=persona_id,
+                conversation_id=conversation_id,
+                turn_id=turn_id,
+                attempt_id=attempt_id,
+                turn_kind=str(turn_kind or "user"),
+                query_chars=len(current_message),
+                router_recall=router_decision["value"],
+                v1_actually_sent_ids=sent_surface_ids,
+                v1_post_revalidate_removed=v1_removed,
+            )
         return target
 
     prepared = _empty(engine)
+    router_decision: dict[str, bool | None] = {"value": None}
     # 直注清单先记：它发生在召回之外（最新有效 operation 的原子整组），
     # 面板要能把它与"召回后注入"分开看，否则"这轮到底发了哪几层"无从判断。
     direct = direct or {}
@@ -388,6 +417,14 @@ async def _prepare_current_traced(
             })
         if surface_tokens > 0:
             try:
+                keyword_atomic_ids = {
+                    str(hit["source"]["entity_id"])
+                    for hit in (retrieval.get("keyword") or [])
+                    if isinstance(hit, dict)
+                    and isinstance(hit.get("source"), dict)
+                    and hit["source"].get("source_kind") == "atomic_memory"
+                    and hit["source"].get("entity_id")
+                }
                 surface = await asyncio.to_thread(
                     drs.build_surface, settings, persona_id,
                     query_vector=(probe or {}).get("vector"),
@@ -396,14 +433,22 @@ async def _prepare_current_traced(
                     exclude_atomic_ids=exclude_atomic_ids or (),
                     exclude_body_fingerprints=exclude_body_fingerprints,
                     max_tokens=surface_tokens,
+                    query_mode=str(query["mode"]),
+                    keyword_atomic_ids=keyword_atomic_ids,
                 )
             except Exception:  # noqa: BLE001 —— 常驻层故障不阻断召回
                 log.exception("背景浮现构建异常，降级为空；turn_id=%s", turn_id)
                 surface = {"context": "", "surfaced": [], "keys": set(), "dropped": [], "mode": "empty"}
             surface_chars = len(surface["context"])
+            surf_diag = surface.get("diagnostics") or {}
             diagnostics.emit("surface", mode=surface["mode"],
                              surfaced=surface["surfaced"][:10],
-                             dropped=surface["dropped"][:20])
+                             dropped=surface["dropped"][:20],
+                             query_mode=surf_diag.get("query_mode", str(query["mode"])),
+                             filter_version=surf_diag.get("filter_version", "v1"),
+                             decision=surf_diag.get("decision", surface["mode"]),
+                             fallback_used=bool(surf_diag.get("fallback_used", False)),
+                             candidates=(surf_diag.get("candidates") or [])[:6])
             _event("daily.memory_recall.surfaced", {
                 "mode": surface["mode"],
                 # surfaced_ids 只记实际装入上下文的条目（§6.2）。
@@ -475,6 +520,7 @@ async def _prepare_current_traced(
             log.warning("召回路由失败，本轮跳过自动召回（%s）", exc)
             _event("daily.memory_recall.skipped", {"reason": "router_failed"})
             return _finish(prepared, surface)
+        router_decision["value"] = bool(wanted)
         diagnostics.emit("router", status="ok", recall=wanted)
         if not wanted:
             _event("daily.memory_recall.skipped", {"reason": "router_declined"})

@@ -80,9 +80,10 @@ def _decorate(conn, conversation_id: str, rows) -> list[dict[str, Any]]:
         if message['role'] == 'assistant':
             message['tool_call_count'] = counts.get(message['turn_id'], 0)
     daily_chat_display.attach_messages(conn, conversation_id, messages)
-    from . import daily_message_actions
+    from . import daily_message_actions, daily_usage
     with_assets(conn, messages)
     daily_message_actions.decorate(conn, conversation_id, messages)
+    daily_usage.attach_messages(conn, conversation_id, messages)
     return messages
 
 

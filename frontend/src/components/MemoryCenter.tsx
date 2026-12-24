@@ -78,6 +78,28 @@ const promptKeyByKind: Record<string, string> = {
 const label = (value: string) => statusNames[value] ?? value;
 const message = (error: unknown) => (error instanceof Error ? error.message : "读取失败，请重试");
 
+
+const folderPalette: Record<string, { tab: string; body: string; stroke: string; glyph: string }> = {
+  topic: { tab: "#b7cce4", body: "#dde9f5", stroke: "#58789c", glyph: "M12 10.5 13 13l2.5 1-2.5 1-1 2.5-1-2.5-2.5-1 2.5-1 1-2.5Z" },
+  atomic: { tab: "#e7c0aa", body: "#f6e3d7", stroke: "#9b644d", glyph: "M8 12h8M8 15h5M8 10h8" },
+  core: { tab: "#cfbddd", body: "#e8dff1", stroke: "#755a8f", glyph: "M12 11a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5Zm0-1.5v-1M12 17.5v1M9 13.5H8M16 13.5h-1" },
+  cognition: { tab: "#bad0ae", body: "#dcead4", stroke: "#4c7244", glyph: "M12 17v-5m0 0c0-2 2-3.5 4-3.5-.3 2-1.8 3.5-4 3.5Zm0 0c0-1.6-1.5-2.8-3.3-2.9.2 1.6 1.4 2.9 3.3 2.9Z" },
+  card: { tab: "#e6cf8f", body: "#f6ebd0", stroke: "#94742d", glyph: "M12 17v-4.5m0 0c1.4-2 3.2-2.2 3.6-2.2-.2 1.8-1.4 3.2-3.6 3.2m0-1c-1.4-2-3.2-2.2-3.6-2.2.2 1.8 1.4 3.2 3.6 3.2" },
+  letters: { tab: "#dfb3b4", body: "#f2dede", stroke: "#8f4b50", glyph: "M7.5 11h9v6h-9v-6Zm0 1 4.5 3 4.5-3" },
+  batch: { tab: "#d4c3aa", body: "#ebe2d3", stroke: "#735f46", glyph: "M8.5 11.5h7M8.5 14h7M8.5 16.5h4.5" },
+};
+
+function MemoryFolderIcon({ kind }: { kind: string }) {
+  const c = folderPalette[kind] ?? folderPalette.batch;
+  return (
+    <svg className="memory-folder-svg" viewBox="0 0 24 22" width="32" height="28" fill="none" aria-hidden="true">
+      <path d="M2.5 5.2A1.8 1.8 0 0 1 4.3 3.4h4.7l1.8 2h8.9a1.8 1.8 0 0 1 1.8 1.8v2.2h-19V5.2Z" fill={c.tab} stroke={c.stroke} strokeWidth="1.15" />
+      <rect x="2.5" y="7.4" width="19" height="12.2" rx="2.4" fill={c.body} stroke={c.stroke} strokeWidth="1.2" />
+      <path d={c.glyph} stroke={c.stroke} strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
 type TopicSubTab = "list" | "reviews" | "links";
 
 export default function MemoryCenter({
@@ -97,7 +119,8 @@ export default function MemoryCenter({
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
   const [filters, setFilters] = useState({ status: "", since: "", until: "" });
-  const [showDateFilter, setShowDateFilter] = useState(false);
+  const [mobileView, setMobileView] = useState<"home" | "list">(initialSelection ? "list" : "home");
+  const [filterOpen, setFilterOpen] = useState(false);
   const [thisConversation, setThisConversation] = useState(false);
   const [trail, setTrail] = useState<MemoryLink[]>(initialSelection ? [initialSelection] : []);
   const selected = trail[trail.length - 1];
@@ -204,6 +227,7 @@ export default function MemoryCenter({
     if (next === "topic") setTopicTab("list");
     setFilters((f) => ({ ...f, status: "" }));
     setOffset(0); setQuery(""); setSearch(""); setTrail([]);
+    setMobileView("list");
     return true;
   }
   function open(item: MemoryLink) { if (!allowLeave()) return; setTrail((old) => [...old, item]); }
@@ -241,156 +265,168 @@ export default function MemoryCenter({
 
   const hasDateFilter = Boolean(filters.since || filters.until);
   const statusOptions = statusOptionsByKind[kind] ?? [];
+  const showDomainFilter = kind === "atomic" || (kind === "topic" && topicTab === "list");
+  const hasSideFilters = kind !== "letters" && !(kind === "topic" && topicTab !== "list");
+  const activeFilterCount =
+    (shouldLoadStandardList && filters.status ? 1 : 0) +
+    (shouldLoadStandardList && hasDateFilter ? 1 : 0) +
+    (domainId && showDomainFilter ? 1 : 0) +
+    (shouldLoadStandardList && thisConversation && kind === "batch" ? 1 : 0);
+
+  function resetAllFilters() {
+    setFilters({ status: "", since: "", until: "" });
+    setDomainId("");
+    setThisConversation(false);
+    setOffset(0);
+  }
 
   return (
-    <div className="memory-center">
-      <nav className="memory-nav-groups" aria-label="记忆架构分区">
-        {stageGroups.map((group) => (
-          <div key={group.id} className="memory-nav-group">
-            <span className="memory-nav-group-label">{group.label}</span>
-            <div className="memory-stages">
-              {group.items.map((s) => (
-                <button key={s.kind} type="button" aria-current={kind === s.kind ? "page" : undefined} disabled={saving} onClick={() => choose(s.kind)}>
-                  <span>{s.label}</span>
-                  <small>{s.kind === "letters" ? (lettersReady > 0 ? lettersReady : "") : counts[s.kind] ?? "…"}</small>
-                </button>
-              ))}
+    <div
+      className="memory-center"
+      data-mobile-view={selected ? "detail" : mobileView}
+      data-filter-open={filterOpen && !selected && hasSideFilters ? "true" : "false"}
+    >
+      <div className="memory-shell">
+        <aside className="memory-sidebar" aria-label="记忆档案室目录">
+          <div className="memory-archive-hero">
+            <img className="memory-archive-banner" src="/memory-archive/banner.webp" alt="" draggable={false} />
+            <div className="memory-archive-scrim" aria-hidden="true" />
+            <div className="memory-archive-plaque">
+              <span className="memory-archive-eyebrow">ARCHIVE CARRIAGE</span>
+              <h3>记忆档案室</h3>
             </div>
           </div>
-        ))}
-      </nav>
 
-      {!selected ? (
-        <>
-          <header className="memory-stage-header">
-            <div className="memory-intro">
-              <h3>{stage.label}</h3>
-              <p>{stage.intro}</p>
-            </div>
-            {onOpenPrompts && kind !== "letters" && (
-              <button type="button" className="daily-secondary memory-prompt-btn" onClick={() => onOpenPrompts(promptKeyByKind[kind] ?? "distill_atomic")}>
-                本阶段提示词
-              </button>
-            )}
-          </header>
+          <nav className="memory-nav-groups" aria-label="记忆架构分区">
+            {stageGroups.map((group) => (
+              <div key={group.id} className="memory-nav-group">
+                <span className="memory-nav-group-label">{group.label}</span>
+                <div className="memory-stages">
+                  {group.items.map((s) => (
+                    <button key={s.kind} type="button" data-kind={s.kind} aria-current={kind === s.kind ? "page" : undefined} disabled={saving} onClick={() => choose(s.kind)}>
+                      <MemoryFolderIcon kind={s.kind} />
+                      <span className="memory-stage-label">{s.label}</span>
+                      <small>{s.kind === "letters" ? (lettersReady > 0 ? lettersReady : "") : counts[s.kind] ?? "…"}</small>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </nav>
+        </aside>
 
-          {kind === "topic" && (
-            <div className="memory-subtabs" role="tablist" aria-label="主题摘要子视图">
-              <button type="button" role="tab" aria-selected={topicTab === "list"} onClick={() => setTopicTab("list")}>主题列表</button>
-              <button type="button" role="tab" aria-selected={topicTab === "reviews"} onClick={() => setTopicTab("reviews")}>每周回顾</button>
-              <button type="button" role="tab" aria-selected={topicTab === "links"} onClick={() => setTopicTab("links")}>跨域连线与后台概览</button>
-            </div>
-          )}
-
-          {(kind === "atomic" || (kind === "topic" && topicTab === "list")) && (
-            <MemoryDomainBrowser key={`${personaId}:${kind}`} personaId={personaId} selectedId={domainId} kind={kind} refresh={refresh}
-              onSelect={(id) => { setDomainId(id); setOffset(0); }} />
-          )}
-
-          {kind === "atomic" && (
-            <AtomicMemoryPanel key={`${personaId}:${refresh}`} personaId={personaId} domainId={domainId}
-              onCloseGuard={registerAtomicGuard} onError={onError} onChanged={() => setRefresh((n) => n + 1)} />
-          )}
-          {kind === "letters" && (
-            <PrivateLettersPanel personaId={personaId} onError={onError} onChanged={() => setRefresh((n) => n + 1)} onReadyCount={setLettersReady} />
-          )}
-          {kind === "topic" && topicTab === "reviews" && (
-            <TopicReviewPanel personaId={personaId} refresh={refresh} onOpenTopic={open} onChanged={() => setRefresh((n) => n + 1)} onError={onError} />
-          )}
-          {kind === "topic" && topicTab === "links" && (
-            <div className="memory-topic-extras">
-              <section className="memory-extra-card">
-                <h4>主题跨域连线</h4>
-                <TopicLinksPanel key={`links:${refresh}`} personaId={personaId} onError={onError} />
-              </section>
-              <details className="memory-existing">
-                <summary>后台整理状态与全人格摘要速览</summary>
-                <TopicDigestPanel key={`digests:${refresh}`} personaId={personaId} onError={onError} />
-              </details>
-            </div>
-          )}
-
-          {shouldLoadStandardList && (
+        <div className="memory-main">
+          {!selected ? (
             <>
-              {kind === "card" && (
-                <details className="memory-existing" open={initialKind === "card" || undefined}>
-                  <summary>选择反思卡进行整理</summary>
-                  <ReflectionReviewPanel key={refresh} personaId={personaId} onError={onError} />
-                </details>
-              )}
-              {kind === "cognition" && (
-                <details className="memory-existing">
-                  <summary>月度认知整理状态</summary>
-                  <CognitionReviewPanel key={refresh} personaId={personaId} onError={onError} />
-                </details>
-              )}
-
-              <div className="memory-toolbar">
-                <form className="memory-search" onSubmit={(e) => { e.preventDefault(); setOffset(0); setQuery(search); }}>
-                  <label className="aevora-visually-hidden" htmlFor="memory-search">{kind === "batch" ? "按会话 ID 查找" : "按标题查找"}</label>
-                  <input id="memory-search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder={kind === "batch" ? "按会话 ID 查找…" : "按标题关键词查找…"} maxLength={200} />
-                  <button type="submit" className="daily-secondary">查找</button>
-                  <button type="button" className={`daily-secondary ${hasDateFilter ? "is-active-filter" : ""}`} aria-expanded={showDateFilter} onClick={() => setShowDateFilter((v) => !v)}>
-                    日期{hasDateFilter ? " ●" : ""}
+              <header className="memory-main-bar">
+                <div className="memory-main-bar-left">
+                  <button type="button" className="memory-mobile-back" onClick={() => setMobileView("home")}>
+                    ← 档案室
                   </button>
-                  <button type="button" className="daily-secondary" onClick={() => setRefresh((n) => n + 1)}>刷新</button>
-                </form>
+                  <h3>{stage.label}</h3>
+                  {kind !== "letters" && counts[kind] !== undefined && <span className="memory-count-badge">{counts[kind]}</span>}
+                </div>
+                <div className="memory-main-bar-actions">
+                  {shouldLoadStandardList && (
+                    <button type="button" className="memory-bar-btn" onClick={() => setRefresh((n) => n + 1)}>
+                      刷新
+                    </button>
+                  )}
+                  {hasSideFilters && (
+                    <button
+                      type="button"
+                      className={`memory-bar-btn memory-filter-toggle${filterOpen ? " is-open" : ""}${activeFilterCount > 0 ? " has-active" : ""}`}
+                      aria-expanded={filterOpen}
+                      onClick={() => setFilterOpen((v) => !v)}
+                    >
+                      <span>{filterOpen ? "收起筛选" : "筛选"}</span>
+                      {activeFilterCount > 0 && <em className="memory-filter-dot">{activeFilterCount}</em>}
+                    </button>
+                  )}
+                </div>
+              </header>
 
-                {statusOptions.length > 0 && (
-                  <div className="memory-status-pills" role="group" aria-label="按状态筛选">
-                    <button type="button" className="memory-status-pill" aria-pressed={!filters.status} onClick={() => { setFilters((f) => ({ ...f, status: "" })); setOffset(0); }}>全部状态</button>
-                    {statusOptions.map((s) => (
-                      <button type="button" key={s} className="memory-status-pill" aria-pressed={filters.status === s}
-                        onClick={() => { setFilters((f) => ({ ...f, status: f.status === s ? "" : s })); setOffset(0); }}>
-                        {label(s)}
+              {kind === "topic" && (
+                <div className="memory-subtabs" role="tablist" aria-label="主题摘要子视图">
+                  <button type="button" role="tab" aria-selected={topicTab === "list"} onClick={() => setTopicTab("list")}>主题列表</button>
+                  <button type="button" role="tab" aria-selected={topicTab === "reviews"} onClick={() => setTopicTab("reviews")}>每周回顾</button>
+                  <button type="button" role="tab" aria-selected={topicTab === "links"} onClick={() => setTopicTab("links")}>跨域连线与后台概览</button>
+                </div>
+              )}
+
+              {kind === "atomic" && (
+                <AtomicMemoryPanel key={`${personaId}:${refresh}`} personaId={personaId} domainId={domainId}
+                  onCloseGuard={registerAtomicGuard} onError={onError} onChanged={() => setRefresh((n) => n + 1)} />
+              )}
+              {kind === "letters" && (
+                <PrivateLettersPanel personaId={personaId} onError={onError} onChanged={() => setRefresh((n) => n + 1)} onReadyCount={setLettersReady} />
+              )}
+              {kind === "topic" && topicTab === "reviews" && (
+                <TopicReviewPanel personaId={personaId} refresh={refresh} onOpenTopic={open} onChanged={() => setRefresh((n) => n + 1)} onError={onError} />
+              )}
+              {kind === "topic" && topicTab === "links" && (
+                <div className="memory-topic-extras">
+                  <section className="memory-extra-card">
+                    <h4>主题跨域连线</h4>
+                    <TopicLinksPanel key={`links:${refresh}`} personaId={personaId} onError={onError} />
+                  </section>
+                  <details className="memory-existing">
+                    <summary>后台整理状态与全人格摘要速览</summary>
+                    <TopicDigestPanel key={`digests:${refresh}`} personaId={personaId} onError={onError} />
+                  </details>
+                </div>
+              )}
+
+              {shouldLoadStandardList && (
+                <>
+                  {kind === "card" && (
+                    <details className="memory-existing" open={initialKind === "card" || undefined}>
+                      <summary>选择反思卡进行整理</summary>
+                      <ReflectionReviewPanel key={refresh} personaId={personaId} onError={onError} />
+                    </details>
+                  )}
+                  {kind === "cognition" && (
+                    <details className="memory-existing">
+                      <summary>月度认知整理状态</summary>
+                      <CognitionReviewPanel key={refresh} personaId={personaId} onError={onError} />
+                    </details>
+                  )}
+
+                  <form className="memory-search" onSubmit={(e) => { e.preventDefault(); setOffset(0); setQuery(search); }}>
+                    <label className="aevora-visually-hidden" htmlFor="memory-search">{kind === "batch" ? "按会话 ID 查找" : "按标题查找"}</label>
+                    <input id="memory-search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder={kind === "batch" ? "按会话 ID 查找…" : "搜索标题关键词…"} maxLength={200} />
+                    <button type="submit" className="daily-secondary">查找</button>
+                  </form>
+
+                  {!loading && !error && !items.length && (
+                    <p className="memory-empty">{query || filters.status || hasDateFilter || domainId ? "当前筛选条件下没有记录。" : "这个人格还没有这类记录。"}</p>
+                  )}
+
+                  <div className="memory-list">
+                    {items.map((item) => (
+                      <button type="button" key={item.id} className="memory-row-card" onClick={() => open(item)}>
+                        <span className="memory-row-main">
+                          <strong>{item.title}</strong>
+                          <small>{new Date(item.created_at).toLocaleString()}</small>
+                        </span>
+                        <span className={`memory-status memory-status-${item.status}`}>{label(item.status)}</span>
                       </button>
                     ))}
                   </div>
-                )}
 
-                {showDateFilter && (
-                  <div className="memory-filters">
-                    <label>创建日期从<input aria-label="开始日期" type="date" value={filters.since} onChange={(e) => { setFilters((f) => ({ ...f, since: e.target.value })); setOffset(0); }} /></label>
-                    <label>到<input aria-label="结束日期" type="date" value={filters.until} onChange={(e) => { setFilters((f) => ({ ...f, until: e.target.value })); setOffset(0); }} /></label>
-                    {hasDateFilter && <button type="button" className="daily-secondary" onClick={() => { setFilters((f) => ({ ...f, since: "", until: "" })); setOffset(0); }}>清除日期</button>}
-                  </div>
-                )}
-
-                {!!conversationId && kind === "batch" && (
-                  <label className="memory-filter">
-                    <input type="checkbox" checked={thisConversation} onChange={(e) => { setThisConversation(e.target.checked); setOffset(0); }} />
-                    只看当前会话
-                  </label>
-                )}
-              </div>
-
-              {!loading && !error && !items.length && (
-                <p className="memory-empty">{query || filters.status || hasDateFilter || domainId ? "当前筛选条件下没有记录。" : "这个人格还没有这类记录。"}</p>
-              )}
-
-              <div className="memory-list">
-                {items.map((item) => (
-                  <button type="button" key={item.id} className="memory-row-card" onClick={() => open(item)}>
-                    <span className="memory-row-main">
-                      <strong>{item.title}</strong>
-                      <small>{new Date(item.created_at).toLocaleString()}</small>
-                    </span>
-                    <span className={`memory-status memory-status-${item.status}`}>{label(item.status)}</span>
-                  </button>
-                ))}
-              </div>
-
-              {total > 0 && (
-                <div className="memory-pagination">
-                  <button className="daily-secondary" disabled={!offset || loading} onClick={() => setOffset(Math.max(0, offset - 25))}>上一页</button>
-                  <span>共 {total} 条 · 第 {Math.floor(offset / 25) + 1} 页</span>
-                  <button className="daily-secondary" disabled={offset + items.length >= total || loading} onClick={() => setOffset(offset + 25)}>下一页</button>
-                </div>
+                  {total > 0 && (
+                    <div className="memory-pagination">
+                      <span>共 {total} 条 · 第 {Math.floor(offset / 20) + 1} 页</span>
+                      <div>
+                        <button type="button" className="daily-secondary" disabled={loading || offset === 0} onClick={() => setOffset((n) => Math.max(0, n - 20))}>上一页</button>
+                        <button type="button" className="daily-secondary" disabled={loading || offset + items.length >= total} onClick={() => setOffset((n) => n + 20)}>下一页</button>
+                      </div>
+                    </div>
+                  )}
+                </>
               )}
             </>
-          )}
-        </>
-      ) : (
+          ) : (
         <>
           <div className="memory-detail-topbar">
             <button type="button" className="daily-secondary" disabled={saving} onClick={back}>← 返回{trail.length > 1 ? "上一条记录" : stage.label}</button>
@@ -457,14 +493,87 @@ export default function MemoryCenter({
         </>
       )}
 
-      {loading && <p className="daily-muted" role="status">正在读取记忆记录…</p>}
-      {error && (
-        <div role="alert" className="memory-error">
-          <p>{error}</p>
-          <button type="button" className="daily-secondary" disabled={saving} onClick={() => { if (allowLeave()) setRefresh((n) => n + 1); }}>重新读取</button>
-          {editing && <p>修改内容仍在编辑框中。版本冲突时请先复制草稿，再重新读取核对。</p>}
+          {loading && <p className="daily-muted" role="status">正在读取记忆记录…</p>}
+          {error && (
+            <div role="alert" className="memory-error">
+              <p>{error}</p>
+              <button type="button" className="daily-secondary" disabled={saving} onClick={() => { if (allowLeave()) setRefresh((n) => n + 1); }}>重新读取</button>
+              {editing && <p>修改内容仍在编辑框中。版本冲突时请先复制草稿，再重新读取核对。</p>}
+            </div>
+          )}
         </div>
-      )}
+
+        {!selected && hasSideFilters && (
+          <>
+            {filterOpen && <div className="memory-filter-scrim" onClick={() => setFilterOpen(false)} aria-hidden="true" />}
+            <aside className={`memory-filter-aside${filterOpen ? " is-open" : ""}`} aria-label="侧边筛选栏" aria-hidden={!filterOpen}>
+              <div className="memory-filter-aside-inner">
+                <header className="memory-filter-head">
+                  <h4>筛选与工具</h4>
+                  <div className="memory-filter-head-actions">
+                    {activeFilterCount > 0 && (
+                      <button type="button" className="memory-filter-reset" onClick={resetAllFilters}>重置</button>
+                    )}
+                    <button type="button" className="memory-filter-close" onClick={() => setFilterOpen(false)} aria-label="收起筛选栏">收起</button>
+                  </div>
+                </header>
+
+                {showDomainFilter && (
+                  <section className="memory-filter-section">
+                    <h5>主题域</h5>
+                    <MemoryDomainBrowser key={`${personaId}:${kind}`} personaId={personaId} selectedId={domainId} kind={kind} refresh={refresh}
+                      onSelect={(id) => { setDomainId(id); setOffset(0); }} />
+                  </section>
+                )}
+
+                {shouldLoadStandardList && statusOptions.length > 0 && (
+                  <section className="memory-filter-section">
+                    <h5>状态</h5>
+                    <div className="memory-status-pills" role="group" aria-label="按状态筛选">
+                      <button type="button" className="memory-status-pill" aria-pressed={!filters.status} onClick={() => { setFilters((f) => ({ ...f, status: "" })); setOffset(0); }}>全部状态</button>
+                      {statusOptions.map((s) => (
+                        <button type="button" key={s} className="memory-status-pill" aria-pressed={filters.status === s}
+                          onClick={() => { setFilters((f) => ({ ...f, status: f.status === s ? "" : s })); setOffset(0); }}>
+                          {label(s)}
+                        </button>
+                      ))}
+                    </div>
+                  </section>
+                )}
+
+                {shouldLoadStandardList && (
+                  <section className="memory-filter-section">
+                    <h5>创建日期</h5>
+                    <div className="memory-filters">
+                      <label>从<input aria-label="开始日期" type="date" value={filters.since} onChange={(e) => { setFilters((f) => ({ ...f, since: e.target.value })); setOffset(0); }} /></label>
+                      <label>到<input aria-label="结束日期" type="date" value={filters.until} onChange={(e) => { setFilters((f) => ({ ...f, until: e.target.value })); setOffset(0); }} /></label>
+                    </div>
+                  </section>
+                )}
+
+                {shouldLoadStandardList && !!conversationId && kind === "batch" && (
+                  <section className="memory-filter-section">
+                    <label className="memory-filter">
+                      <input type="checkbox" checked={thisConversation} onChange={(e) => { setThisConversation(e.target.checked); setOffset(0); }} />
+                      只看当前会话
+                    </label>
+                  </section>
+                )}
+
+                <section className="memory-filter-section memory-filter-meta">
+                  <h5>关于「{stage.label}」</h5>
+                  <p>{stage.intro}</p>
+                  {onOpenPrompts && (
+                    <button type="button" className="daily-secondary memory-prompt-btn" onClick={() => onOpenPrompts(promptKeyByKind[kind] ?? "distill_atomic")}>
+                      查看本阶段提示词
+                    </button>
+                  )}
+                </section>
+              </div>
+            </aside>
+          </>
+        )}
+      </div>
     </div>
   );
 }

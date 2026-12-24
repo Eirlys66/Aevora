@@ -228,7 +228,15 @@ async def _lines(response):
     if pending:yield pending
 
 
-async def request(profile, messages, tools, writer, parse_dsml, unsupported, *, on_accepted=None):
+async def request(profile, messages, tools, writer, parse_dsml, unsupported, *, on_accepted=None, tool_choice=None):
+    try:
+        return await _request_inner(profile, messages, tools, writer, parse_dsml, unsupported, on_accepted=on_accepted, tool_choice=tool_choice)
+    except ProtocolError as exc:
+        log.warning('模型流式解析失败 model=%s reason=%s', profile.get('model'), str(exc)[:300])
+        raise
+
+
+async def _request_inner(profile, messages, tools, writer, parse_dsml, unsupported, *, on_accepted=None, tool_choice=None):
     messages = [{k: v for k, v in row.items() if not k.startswith(("_response_", "_cache_"))} for row in messages]
     base=profile['base_url'].rstrip('/')
     endpoint=base if base.endswith('/chat/completions') else base+'/chat/completions'
@@ -237,7 +245,7 @@ async def request(profile, messages, tools, writer, parse_dsml, unsupported, *, 
     payload.update(model_reasoning.request_options(profile))
     payload.update(model_sampling.request_options(profile))
     if stream:payload["stream_options"]={"include_usage":True}
-    if tools:payload.update(tools=tools,tool_choice='auto')
+    if tools:payload.update(tools=tools,tool_choice=tool_choice or 'auto')
     headers={'Content-Type':'application/json'}
     if profile.get('api_key'):headers['Authorization']='Bearer '+profile['api_key']
     # Timeout is for inactivity; existing tool-segment accounting still controls
@@ -269,7 +277,10 @@ async def request(profile, messages, tools, writer, parse_dsml, unsupported, *, 
                         stream=False;payload['stream']=False;payload.pop('stream_options',None);_BUFFERED.add(key)
                         writer.emit('compatibility',{'mode':'buffered','reason':'stream_unsupported'})
                         continue
-                    if tools and response.status_code in {400,404,422}:raise unsupported(response.status_code)
+                    if tools and response.status_code in {400,404,422}:
+                        from .daily_model_io import is_tool_compat_error
+                        if tool_choice != 'none' or is_tool_compat_error(response.status_code, error):
+                            raise unsupported(response.status_code)
                     raise ProtocolError(f'模型服务返回 HTTP {response.status_code}')
                 if on_accepted is not None and 200 <= response.status_code < 300:
                     on_accepted()  # HTTP success confirms the submitted body, not model completion.
@@ -313,7 +324,11 @@ async def request(profile, messages, tools, writer, parse_dsml, unsupported, *, 
                         reasoning += thought
                     part=delta.get('content')
                     if part is not None:
-                        if not isinstance(part,str) or finish is not None:raise ProtocolError('无效正文增量')
+                        if not isinstance(part,str):raise ProtocolError('无效正文增量')
+                        if finish is not None:
+                            if part:raise ProtocolError('无效正文增量')
+                            part=''
+                    if part:
                         text+=part
                         # Hold a marker-length suffix so split DSML markers never
                         # leak into the UI. Only visible content is observed;
@@ -348,11 +363,23 @@ async def request(profile, messages, tools, writer, parse_dsml, unsupported, *, 
                                         writer.text(ready)
                     for fragment in delta.get('tool_calls') or []:
                         if finish is not None:raise ProtocolError('结束后仍有工具增量')
+                        if not isinstance(fragment,dict):raise ProtocolError('无效工具增量')
                         index=fragment.get('index')
+                        if index is None:
+                            fid=fragment.get('id') or ''
+                            matched=next((k for k,v in calls.items() if fid and v.get('id')==fid),None)
+                            if matched is not None:
+                                index=matched
+                            elif not fid and calls:
+                                index=max(calls)
+                            else:
+                                index=max(calls,default=-1)+1
                         if type(index) is not int or not 0<=index<64:raise ProtocolError('无效工具索引')
                         call=calls.setdefault(index,{'id':'','type':'function','function':{'name':'','arguments':''}})
                         for field in ['id']:
                             if fragment.get(field):call[field]+=fragment[field]
+                        if isinstance(fragment.get('extra_content'),dict):
+                            call['extra_content']=fragment['extra_content']
                         fn=fragment.get('function') or {}
                         for field in ['name','arguments']:
                             if fn.get(field):call['function'][field]+=fn[field]
