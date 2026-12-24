@@ -427,15 +427,22 @@ def run_nightly_round(
         from . import daily_cognition_introspect
         bg = daily_background_settings.get(settings)
         if bg.get("cognition_introspect_enabled", False):
+            # Worker 进程不持有聊天单进程锁，内省回合统一经本机 API 委托给 aevora-api 执行。
+            worker_dispatch = daily_cognition_introspect.dispatch_turn_via_api
             # 先补发因用户聊天顺延的回合，再对本轮完成或跳过夜间巩固的人格做新记忆初筛。
-            deferred = daily_cognition_introspect.dispatch_deferred_runs(settings)
+            deferred = daily_cognition_introspect.dispatch_deferred_runs(
+                settings, run_introspect_turn=worker_dispatch,
+            )
             intro_runs = []
             for item in rounds:
                 dec = item.get("decision") or {}
                 if item.get("executed") is not None or dec.get("status") in ("completed", "skipped"):
                     intro_runs.append(
                         daily_cognition_introspect.screen_and_introspect_persona(
-                            settings, str(item["persona_id"]), trigger_source="nightly",
+                            settings,
+                            str(item["persona_id"]),
+                            trigger_source="nightly",
+                            run_introspect_turn=worker_dispatch,
                         )
                     )
             introspect_summary = {"enabled": True, "deferred": deferred, "runs": intro_runs}

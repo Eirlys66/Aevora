@@ -1,10 +1,12 @@
 """认知、核心记忆与反思整理 API。"""
 from __future__ import annotations
 
+from typing import Any
 from fastapi import APIRouter, Depends, Query, status
+from pydantic import BaseModel, Field
 from ..config import Settings
 from ..schemas import DailyReflectionReviewCreate, DailyCoreMemoryCreate, DailyCoreMemoryMerge, DailyCoreMemoryRevision, DailyCoreMemoryT3Links, DailySelfAwarenessCreate, DailySelfAwarenessMerge, DailySelfAwarenessRevision, DailySelfAwarenessStatusUpdate
-from ..services import daily_background_settings, daily_core_memories
+from ..services import daily_background_settings, daily_chat_stream, daily_core_memories
 from ..services import daily_cognition_review
 from ..services import daily_greenhouse, daily_reflection_review
 from ..services import daily_self_awareness
@@ -249,3 +251,29 @@ def run_cognition_introspect(
 ) -> dict:
     """手动立即扫描自我/关系域未筛新记忆并在活跃窗口发起夜间认知内省。"""
     return daily_greenhouse.trigger_cognition_introspect(settings, persona_id)
+
+
+class CognitionIntrospectTurnIn(BaseModel):
+    prompt_text: str = Field(..., min_length=1, max_length=200000)
+    idempotency_key: str = Field(..., min_length=1, max_length=200)
+    wake_meta: dict[str, Any] = Field(default_factory=dict)
+
+
+@router.post("/conversations/{conversation_id}/cognition-introspect-turn")
+async def run_cognition_introspect_turn(
+    conversation_id: str,
+    payload: CognitionIntrospectTurnIn,
+    settings: Settings = Depends(settings_dep),
+) -> dict:
+    """内部委托接口：由 Worker 夜间认知内省经本机 API 提交内省回合，避免跨进程争抢聊天执行锁。"""
+    wake_meta = {**payload.wake_meta, "turn_kind": "cognition_introspect"}
+    return await daily_chat_stream.submit(
+        settings,
+        conversation_id,
+        payload.prompt_text,
+        payload.idempotency_key,
+        streaming=False,
+        wait=True,
+        skip_distillation_check=True,
+        wake_meta=wake_meta,
+    )

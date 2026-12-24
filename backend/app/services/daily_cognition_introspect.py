@@ -16,6 +16,9 @@ import json
 import logging
 import re
 from typing import Any, Callable
+import urllib.error
+import urllib.parse
+import urllib.request
 from zoneinfo import ZoneInfo
 
 from ..clock import utcnow, utcnow_iso
@@ -418,6 +421,45 @@ def _next_idempotency_key(conn, conversation_id: str, run_id: str) -> str:
         if str(r["status"]) == "completed":
             return str(r["idempotency_key"])
     return f"{prefix}_r{len(rows) + 1}"
+
+
+def dispatch_turn_via_api(
+    settings: Settings,
+    conversation_id: str,
+    prompt_text: str,
+    idempotency_key: str,
+    wake_meta: dict[str, Any],
+    *,
+    timeout: int = 300,
+) -> dict[str, Any]:
+    """Worker 进程通过本机 API 委托执行内省回合，避免跨进程争抢 `.daily-chat.lock`。"""
+    base = (settings.autonomous_wake_api_base or f"http://127.0.0.1:{settings.api_port}").rstrip("/")
+    encoded_cid = urllib.parse.quote(conversation_id, safe="")
+    url = f"{base}/api/daily/conversations/{encoded_cid}/cognition-introspect-turn"
+    body = {
+        "prompt_text": prompt_text,
+        "idempotency_key": idempotency_key,
+        "wake_meta": wake_meta,
+    }
+    payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
+    headers = {"Content-Type": "application/json"}
+    if settings.api_token:
+        headers["Authorization"] = f"Bearer {settings.api_token}"
+    req = urllib.request.Request(url, data=payload, method="POST", headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            detail = exc.read().decode("utf-8", errors="replace")[:240]
+        except Exception:
+            pass
+        if exc.code == 409:
+            raise Conflict(detail or "conversation_busy") from None
+        raise RuntimeError(f"cognition_introspect_api_http_{exc.code}: {detail}") from None
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"cognition_introspect_api_unreachable: {exc.reason}") from None
 
 
 def _dispatch_introspect_turn(
@@ -951,6 +993,7 @@ def run_introspect_round(
     *,
     persona_ids: list[str] | None = None,
     force: bool = False,
+    run_introspect_turn: Callable[..., dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """巡检所有活跃人格：先恢复与补发 deferred，再按每日闸门执行新一轮初筛。"""
     bg = daily_background_settings.get(settings)
@@ -958,7 +1001,9 @@ def run_introspect_round(
     if not force and not enabled:
         return {"enabled": False, "deferred": [], "runs": []}
 
-    deferred_res = dispatch_deferred_runs(settings, force=force)
+    deferred_res = dispatch_deferred_runs(
+        settings, force=force, run_introspect_turn=run_introspect_turn,
+    )
     conn = connect(settings.db_path)
     try:
         if persona_ids is None:
@@ -972,7 +1017,13 @@ def run_introspect_round(
         conn.close()
 
     runs = [
-        screen_and_introspect_persona(settings, pid, trigger_source="nightly", force=force)
+        screen_and_introspect_persona(
+            settings,
+            pid,
+            trigger_source="nightly",
+            force=force,
+            run_introspect_turn=run_introspect_turn,
+        )
         for pid in targets
     ]
     return {"enabled": enabled, "deferred": deferred_res, "runs": runs}
