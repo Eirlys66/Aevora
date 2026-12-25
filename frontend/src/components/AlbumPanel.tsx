@@ -136,7 +136,7 @@ export default function AlbumPanel({ personaId, conversations, onError, onJumpTo
       <AlbumSettings key={personaId} personaId={personaId} />
       <div className="daily-album-toolbar">
         <div className="daily-album-pills" role="group" aria-label="来源筛选">
-          {([["", "全部"], ["user_upload", "我发的"], ["model_generated", "人格发的"]] as const).map(([val, text]) => (
+          {([["", "全部"], ["user_upload", "我发的"], ["model_generated", "TA 发的"]] as const).map(([val, text]) => (
             <button
               key={val || "all"}
               type="button"
@@ -176,7 +176,7 @@ export default function AlbumPanel({ personaId, conversations, onError, onJumpTo
                 : <div className="daily-album-placeholder">…</div>}
               <figcaption>
                 <span className={`daily-album-origin ${item.origin}`}>
-                  {item.assistant_message_id ? "人格" : "我"}
+                  {item.assistant_message_id ? "TA" : "我"}
                 </span>
                 <time>{new Date(item.sent_at ?? item.created_at).toLocaleString()}</time>
               </figcaption>
@@ -198,7 +198,7 @@ export default function AlbumPanel({ personaId, conversations, onError, onJumpTo
         <div className="daily-album-lightbox">
           <header>
             <span>
-              {lightbox.assistant_message_id ? "人格发的" : "我发的"} · {new Date(lightbox.sent_at ?? lightbox.created_at).toLocaleString()}
+              {lightbox.assistant_message_id ? "TA 发的" : "我发的"} · {new Date(lightbox.sent_at ?? lightbox.created_at).toLocaleString()}
               {lightboxIndex >= 0 ? ` · ${lightboxIndex + 1} / ${items.length}` : ""}
             </span>
             <button className="daily-icon-btn" onClick={() => setLightbox(null)} aria-label="关闭查看大图">×</button>

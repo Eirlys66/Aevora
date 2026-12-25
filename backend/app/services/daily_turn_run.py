@@ -494,9 +494,10 @@ class _SendTurnRun:
         """先预留确定的主题／信封／工具内容，再把剩余预算交给自动召回。"""
         self.toolset, self.external_context = await asyncio.to_thread(
             daily_external_tools._load_external_context, self.settings, self.conversation_id, self.turn_id, self.persona_id)
-        from . import daily_album_tools
+        from . import daily_album_tools, daily_wechat_notify
         self.album_tools = daily_album_tools.definitions(self.conn, self.persona_id, bool(self.wake_meta))
-        self.first_tools = daily_tool_definitions.resident_builtin_tools(self.settings) + self.toolset.as_list() + self.album_tools
+        self.wechat_tools = daily_wechat_notify.definitions(self.settings, self.persona_id)
+        self.first_tools = daily_tool_definitions.resident_builtin_tools(self.settings) + self.toolset.as_list() + self.album_tools + self.wechat_tools
         # @主题正文是"已确定内容"：优先于新的自动召回（先预留本轮参考区，
         # 召回容量按剩余计算），装不下时预算检查会明确报错而非静默丢弃。
         self.topic_context = "\n\n".join(
@@ -509,6 +510,8 @@ class _SendTurnRun:
         # 再按剩余余量给自动召回——否则召回会把这点空间吃掉、块却已经成型。
         self.private_context = await asyncio.to_thread(
             daily_private_letters.build_context_block, self.settings, self.persona_id)
+        self.wechat_context = await asyncio.to_thread(
+            daily_wechat_notify.build_context_block, self.settings, self.persona_id)
         # 自动召回固定原子／摘要四路提名、RRF、精排与注入前版本复核。
         self.recall = await daily_recall_engine.prepare(
             self.settings, self.persona_id, self.conversation_id, self.turn_id, self.content, daily_model_io._request_model,
@@ -523,7 +526,7 @@ class _SendTurnRun:
                 # only the not-yet-selected automatic recall will fill it.
                 "\n\n".join(part for part in (self.shared_profile["context"],
                     "【本轮记忆参考】\n" + "\n\n".join(part for part in (
-                        self.topic_context, self.private_context) if part)) if part),
+                        self.topic_context, self.private_context, self.wechat_context) if part)) if part),
                 external_tool_context=self.external_context,
                 resident_context=self.resident_context,
                 direct_context=self.direct_context,
@@ -731,7 +734,7 @@ class _SendTurnRun:
             part for part in (
                 self.wake_context,
                 self.topic_context,
-                self.recall.get("context", ""), self.private_context) if part
+                self.recall.get("context", ""), self.private_context, self.wechat_context) if part
         )
         self.recall["context"] = "\n\n".join(part for part in (
             self.shared_profile["context"],
@@ -745,6 +748,8 @@ class _SendTurnRun:
         self.profile = dict(get_chat_profile(self.settings, chat_role))
         if self.album_tools:
             self.profile["_album_tools"] = self.album_tools
+        if self.wechat_tools:
+            self.profile["_wechat_tools"] = self.wechat_tools
         daily_tool_images.adapt_history(self.history, self.profile)
         if self.operation and self.operation["action"] != "retry":
             self.profile["_text_replacement"] = True

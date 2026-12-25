@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import * as api from "../api";
 import { useNotificationFeed } from "../ui/useNotificationFeed";
+import { notifyStarcoreChanged } from "../ui/useStarcoreCounts";
 
 const statusLabels: Record<string, string> = {
   waiting_confirmation: "等待确认",
@@ -136,7 +137,7 @@ export default function StarcoreAttention() {
       await api.readStarcoreAttention(unread.map((it) => it.id));
       const now = new Date().toISOString();
       setItems((prev) => prev.map((it) => ({ ...it, read_at: it.read_at ?? now })));
-      window.dispatchEvent(new Event("aevora-notifications-changed"));
+      notifyStarcoreChanged();
     } catch {
       setError("未能保存已读状态，请重试。任务状态未发生改变。");
     } finally {

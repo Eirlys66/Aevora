@@ -99,7 +99,7 @@ export default function Starcore() {
   }, [counts]);
   const effectiveWorkerOnline = workerOnline ?? (typeof counts?.worker_running === "boolean" ? counts.worker_running : null);
 
-  const attentionCount = counts?.attention?.total ?? counts?.action.total ?? 0;
+  const attentionCount = counts?.attention ? counts.attention.unread : (counts?.action.unread ?? counts?.action.total ?? 0);
   const replyUnread = counts?.reply.unread ?? 0;
 
   return (

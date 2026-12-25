@@ -68,12 +68,15 @@ export default function WelcomePage() {
           onLostPointerCapture={releaseCards}>
           <a className="welcome-starcore" href="#/starcore">
             <span className="welcome-starcore-visual" aria-hidden="true">
-              <TrainEntryIcon name="signal" lit={!!notices && notices.reply.unread + notices.action.total > 0} />
+              <TrainEntryIcon
+                name="signal"
+                lit={!!notices && (notices.reply.unread > 0 || (notices.attention ? notices.attention.unread > 0 : notices.action.total > 0))}
+              />
             </span>
             <span className="welcome-starcore-copy">
               <span className="welcome-card-title">星核 <span className="welcome-title-star" aria-hidden="true">✦</span></span>
               <span className="welcome-starcore-subtitle">查看回复与待办</span>
-              <span className="welcome-starcore-action"><span>{notices ? `${notices.reply.unread} 条未读回复 · ${notices.action.total} 项待处理` : "听见星光的回响"}</span><span className="welcome-arrow"><Arrow /></span></span>
+              <span className="welcome-starcore-action"><span>{notices ? `${notices.reply.unread} 条未读回复 · ${notices.attention?.total ?? notices.action.total} 项待处理` : "听见星光的回响"}</span><span className="welcome-arrow"><Arrow /></span></span>
             </span>
           </a>
 

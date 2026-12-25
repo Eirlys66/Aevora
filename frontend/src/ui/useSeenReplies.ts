@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { seeAssistantReplies } from "../api";
+import { notifyStarcoreChanged } from "./useStarcoreCounts";
 
 interface SeenSession {
   conversation: string;
@@ -80,7 +81,7 @@ export function useSeenReplies(conversation: string, messageIds: string[], enabl
               observed.delete(id);
             }
           }
-          window.dispatchEvent(new Event("aevora-notifications-changed"));
+          notifyStarcoreChanged();
         }
       } catch {
         if (!disposed) setError(true);

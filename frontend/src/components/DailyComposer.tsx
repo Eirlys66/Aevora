@@ -1,4 +1,4 @@
-import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import { ClipboardEvent, FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import type { DailyMessage } from "../api";
 import { ChatIcon } from "./ChatChrome";
 import { saveChatDraft } from "../ui/chatPreferences";
@@ -105,6 +105,50 @@ export function DailyComposer({
     onSubmit(draft);
   }
 
+  function handlePaste(event: ClipboardEvent<HTMLTextAreaElement>) {
+    if (busy || uploading) return;
+    const cd = event.clipboardData;
+    if (!cd) return;
+    const pastedImages: File[] = [];
+    const seen = new Set<string>();
+    const pushFile = (raw: File | null) => {
+      if (!raw || !raw.type.startsWith("image/")) return;
+      const sig = `${raw.name}:${raw.size}:${raw.type}`;
+      if (seen.has(sig)) return;
+      seen.add(sig);
+      if (raw.name && raw.name.trim()) {
+        pastedImages.push(raw);
+      } else {
+        const ext = (raw.type.split("/")[1] || "png").replace(/[^a-z0-9]/gi, "").toLowerCase() || "png";
+        pastedImages.push(new File([raw], `pasted-image-${Date.now()}.${ext}`, { type: raw.type }));
+      }
+    };
+    if (cd.items) {
+      for (let i = 0; i < cd.items.length; i += 1) {
+        const item = cd.items[i];
+        if (item.kind === "file" && item.type.startsWith("image/")) {
+          pushFile(item.getAsFile());
+        }
+      }
+    }
+    if (pastedImages.length === 0 && cd.files) {
+      for (let i = 0; i < cd.files.length; i += 1) {
+        pushFile(cd.files[i]);
+      }
+    }
+    if (pastedImages.length === 0) return;
+    if (!cd.getData("text/plain")) {
+      event.preventDefault();
+    }
+    if (typeof DataTransfer !== "undefined") {
+      const dt = new DataTransfer();
+      pastedImages.forEach((f) => dt.items.add(f));
+      onAddFiles(dt.files);
+    } else {
+      onAddFiles(pastedImages as unknown as FileList);
+    }
+  }
+
   return (
     <form className="daily-composer" hidden={hidden} onSubmit={handleFormSubmit}>
       {quote && quote.conversation_id === conversationId && <div className="message-draft-bar">
@@ -132,6 +176,7 @@ export function DailyComposer({
       </div>}
       <textarea
         value={draft} onChange={(event) => handleDraftChange(event.target.value)}
+        onPaste={handlePaste}
         placeholder={composerAssets.length > 0 ? "可补充文字，或直接发送附件…" : "发送消息…"}
         rows={1} maxLength={20000} aria-label="消息内容" onKeyDown={(event) => {
           if (event.nativeEvent.isComposing || event.key !== "Enter" || matchMedia("(pointer: coarse)").matches) return;

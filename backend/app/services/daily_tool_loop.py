@@ -385,7 +385,12 @@ class _MemoryToolRun:
             self.toolset_dirty = False
 
     def _exposed_tools(self) -> list[dict[str, Any]]:
-        exposed_tools = self.builtin_tools + self.toolset.as_list() + self.profile.get("_album_tools", [])
+        exposed_tools = (
+            self.builtin_tools
+            + self.toolset.as_list()
+            + self.profile.get("_album_tools", [])
+            + self.profile.get("_wechat_tools", [])
+        )
         if self.images.shareable:
             exposed_tools.append(daily_tool_images.SEND_IMAGE)
         return exposed_tools
@@ -607,9 +612,11 @@ class _MemoryToolRun:
                     if self.paused_reason:
                         return self.paused_reason
                     continue
-            from . import daily_album_tools
+            from . import daily_album_tools, daily_wechat_notify
             if tool_name in daily_album_tools.TOOLS:
                 reason = await daily_album_tools.dispatch(self, call, len(calls))
+            elif tool_name in daily_wechat_notify.TOOLS:
+                reason = await daily_wechat_notify.dispatch(self, call)
             elif tool_name == "send_image":
                 reason = self.images.dispatch(self, call, daily_external_tools._call_arguments(call),
                                               len(calls), response.get("content"))

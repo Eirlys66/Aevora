@@ -1,4 +1,5 @@
 import {useEffect, useRef, useState} from 'react';
+import { notifyStarcoreChanged } from './useStarcoreCounts';
 
 type Item = {id:string|number;read_at:string|null;updated_at:string};
 type Page<T,C> = {items:T[];next_before:C|null};
@@ -54,7 +55,7 @@ export function useNotificationFeed<T extends Item,C>(fetchPage:(before?:C,signa
         s.items=s.items.map(n=>ids.has(n.id)?{...n,read_at:n.read_at??new Date().toISOString()}:n);setItems(s.items);
       }
       s.reading=false;
-      window.dispatchEvent(new Event('aevora-notifications-changed'));
+      notifyStarcoreChanged();
     }catch{if(!s.disposed)setError('未能确认全部已读，请重试。任务状态没有改变。');}
     finally{s.reading=false;if(!s.disposed)setReading(false);}
   };

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import * as api from "../api";
 import { SavedToolDialog } from "./ChatPresentation";
+import { notifyStarcoreChanged } from "../ui/useStarcoreCounts";
 
 const UNIFIED_STATUS_LABELS: Record<string, string> = {
   pending: "等待执行",
@@ -455,7 +456,7 @@ export default function StarcoreActivities() {
       await api.readStarcoreActivities(unread.map((it) => it.id));
       const now = new Date().toISOString();
       setItems((prev) => prev.map((it) => ({ ...it, read_at: it.read_at ?? now })));
-      window.dispatchEvent(new Event("aevora-notifications-changed"));
+      notifyStarcoreChanged();
     } catch {
       setError("未能保存全部已读，请重试。");
     } finally {
