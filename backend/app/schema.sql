@@ -1511,11 +1511,39 @@ CREATE TABLE IF NOT EXISTS daily_tool_experiences (
                                   'draft', 'proposed', 'published', 'superseded', 'retired')),
         reviewed_at           TEXT,
         reviewed_by           TEXT,
-        created_at            TEXT NOT NULL
+        created_at            TEXT NOT NULL,
+        persona_id            TEXT,
+        scope                 TEXT NOT NULL DEFAULT 'shared' CHECK (scope IN ('personal', 'shared')),
+        author_kind           TEXT NOT NULL DEFAULT 'user' CHECK (author_kind IN ('user', 'ai', 'system')),
+        author_persona_id     TEXT,
+        source_experience_id  TEXT REFERENCES daily_tool_experiences (id) ON DELETE SET NULL,
+        revision              INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),
+        updated_at            TEXT,
+        retired_reason        TEXT,
+        idempotency_key       TEXT,
+        evidence_source       TEXT NOT NULL DEFAULT 'unverified' CHECK (evidence_source IN (
+                                  'execution_verified', 'execution_failed', 'user_correction', 'unverified')),
+        previous_body         TEXT,
+        previous_body_sha256  TEXT,
+        previous_revision     INTEGER,
+        previous_updated_at   TEXT,
+        previous_applies_sha256 TEXT,
+        previous_evidence_execution_id TEXT,
+        previous_evidence_source TEXT
     );
 
 CREATE INDEX IF NOT EXISTS idx_daily_tool_experiences_tool
         ON daily_tool_experiences (tool_id, status);
+
+CREATE INDEX IF NOT EXISTS idx_daily_tool_experiences_pkg_scope
+        ON daily_tool_experiences (package_id, scope, status);
+
+CREATE INDEX IF NOT EXISTS idx_daily_tool_experiences_persona
+        ON daily_tool_experiences (persona_id, package_id, status);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_daily_tool_experiences_idempotency
+        ON daily_tool_experiences (persona_id, package_id, idempotency_key)
+        WHERE idempotency_key IS NOT NULL;
 
 -- Tool selections are a convenience cache, never a grant or a cached credential.
 -- Every restored selection is filtered through the current persona grants/catalog.

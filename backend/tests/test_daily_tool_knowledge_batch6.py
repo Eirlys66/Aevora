@@ -222,14 +222,18 @@ def test_ai_experience_invisible_until_published(client, settings, monkeypatch):
 
     before = daily_toolset.build_toolset(settings, persona["id"])
     assert "置顶公告" not in before.guides
+    before_load = daily_toolset.describe_load(settings, persona["id"], package["id"])
+    assert not any("置顶公告" in n["body"] for n in before_load["experience_notes"])
 
     knowledge.review_experience(
         settings, note["id"], publish=True, actor="owner",
         expected_sha256=note["body_sha256"])
 
+    # Phase D1: 动态经验不再拼入系统提示词 guides，而是在工具查询结果中返回
     after = daily_toolset.build_toolset(settings, persona["id"])
-    assert "置顶公告" in after.guides
-    assert "经验（已审核）" in after.guides
+    assert after.guides == before.guides
+    after_load = daily_toolset.describe_load(settings, persona["id"], package["id"])
+    assert any("置顶公告" in n["body"] for n in after_load["experience_notes"])
 
 
 def test_experience_injection_is_capped(client, settings, monkeypatch):
@@ -238,11 +242,8 @@ def test_experience_injection_is_capped(client, settings, monkeypatch):
         knowledge.propose_experience(
             settings, package["id"], f"经验条目{index}", publish_now=True)
 
-    toolset = daily_toolset.build_toolset(settings, persona["id"])
-    rendered = [
-        line for line in toolset.guides.splitlines() if line.startswith("- 经验条目")
-    ]
-    assert len(rendered) == knowledge.MAX_EXPERIENCE_NOTES
+    loaded = daily_toolset.describe_load(settings, persona["id"], package["id"])
+    assert len(loaded["experience_notes"]) == knowledge.MAX_EXPERIENCE_NOTES
 
 
 def test_experience_requires_existing_tool(client, settings, monkeypatch):
@@ -277,7 +278,7 @@ def test_guide_parts_digest_matches_injected_text(client, settings, monkeypatch)
     assert len(toolset.guide_parts) == 1
     part = toolset.guide_parts[0]
     assert part["package_id"] == package["id"]
-    assert part["experiences"] == 1
+    assert part["experiences"] == 0
     assert part["chars"] > 0
     # 事件里存的就是这个摘要；它能对上的前提是块内容与这里一致。
     block = toolset.guides

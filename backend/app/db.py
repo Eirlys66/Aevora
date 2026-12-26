@@ -22,7 +22,7 @@ from urllib.parse import quote
 
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 # 当前完整基线；132→133显式快照导入，不自动改运行库。
-SCHEMA_VERSION = "146"
+SCHEMA_VERSION = "148"
 
 BUSY_TIMEOUT_MS = 5000
 

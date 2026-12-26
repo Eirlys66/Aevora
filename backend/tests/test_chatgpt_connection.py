@@ -448,6 +448,15 @@ def test_subscription_ignores_api_tool_unsupported_cache(client, settings, subsc
     transport(handler)
     response = client.post(f"/api/daily/conversations/{c['id']}/turns", json={"content": "你好", "idempotency_key": "cache-subscription-0001"})
     assert response.status_code == 200 and len(seen) == 1
+    conn = connect(settings.db_path)
+    try:
+        row = conn.execute("SELECT payload FROM daily_events WHERE conversation_id=? AND type='daily.model.usage'",
+                           (c["id"],)).fetchone()
+    finally:
+        conn.close()
+    usage = json.loads(row["payload"])
+    assert usage["chatgpt_cache"]["state"] == "unreported"
+    assert usage["cached_tokens"] is None and usage["chatgpt_cache"]["tool_count"] > 0
 
 
 def test_subscription_capacity_unknown_is_explicit_and_known_window_is_checked(client, subscription, monkeypatch):
@@ -508,3 +517,28 @@ def test_headerless_tool_result_uses_existing_function_validation(settings, subs
     assert result['tool_calls'][0]['id'] == 'headerless-tool'
     with pytest.raises(auth.ChatGPTError):
         asyncio.run(model.request(model_profile(settings, account), [{'role':'user','content':'合成工具测试'}]))
+
+
+@pytest.mark.parametrize("count,state", [(0, "miss"), (12, "hit"), (True, "invalid"),
+                                         (-1, "invalid"), (21, "invalid"), (None, "invalid")])
+def test_gpt_cache_diagnostics(settings, subscription, transport, count, state):
+    profile = model_profile(settings, subscription[0])
+    event = completed()
+    event["response"]["usage"]["input_tokens_details"] = {"cached_tokens": count}
+    transport(lambda req: httpx.Response(200, headers={"Content-Type": "text/event-stream"},
+                                         stream=Pieces([event])))
+    messages = [{"role": "system", "content": "private-persona"}, {"role": "user", "content": "private-chat"}]
+    tools = [{"type": "function", "function": {"name": "private-tool"}}]
+    result = asyncio.run(model.request(profile, messages, tools))
+    diag = result["_chatgpt_cache"]
+    assert diag["state"] == state and not diag["has_cache_key"]
+    assert all(x not in json.dumps(diag) for x in ("private-", "synthetic-access", profile["account_id"]))
+    messages.append({"role": "tool", "tool_call_id": "id", "content": "private-output"})
+    def check():
+        return model._cache_diagnostic(model.request_payload(profile, messages, tools), {})
+    assert check()["tools_tag"] == diag["tools_tag"] and check()["tool_outputs"] == 1
+    assert check()["first_developer_tag"] == diag["first_developer_tag"]
+    tools[0]["function"]["description"] = "changed"
+    assert check()["tools_tag"] != diag["tools_tag"]
+    messages[0]["content"] = "changed"
+    assert check()["first_developer_tag"] != diag["first_developer_tag"]

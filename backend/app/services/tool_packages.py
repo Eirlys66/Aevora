@@ -566,8 +566,37 @@ def _public_package(
         "last_error": str(row["last_check_error"] or ""),
         "persona_enabled": bool(preference["enabled"]) if preference else False,
         "fixed_injection": bool(preference) and str(preference["injection_mode"]) == "fixed",
+        "on_demand": bool(preference and preference["enabled"] and _read_on_demand_map(conn, persona_id).get(package_id, False)),
         "injection_mode": str(preference["injection_mode"]) if preference else "demand",
     }
+
+
+def _on_demand_meta_key(persona_id: str) -> str:
+    return f"tool_package_on_demand:{persona_id}"
+
+
+def _read_on_demand_map(conn: sqlite3.Connection, persona_id: str) -> dict[str, bool]:
+    row = conn.execute("SELECT value FROM meta WHERE key=?", (_on_demand_meta_key(persona_id),)).fetchone()
+    if not row:
+        return {}
+    try:
+        parsed = json.loads(row["value"])
+    except (TypeError, ValueError):
+        return {}
+    return {str(k): bool(v) for k, v in parsed.items()} if isinstance(parsed, dict) else {}
+
+
+def _write_on_demand(conn: sqlite3.Connection, persona_id: str, package_id: str, on_demand: bool, now: str) -> None:
+    current = _read_on_demand_map(conn, persona_id)
+    if on_demand:
+        current[str(package_id)] = True
+    else:
+        current.pop(str(package_id), None)
+    conn.execute(
+        "INSERT INTO meta(key,value,updated_at) VALUES(?,?,?) "
+        "ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
+        (_on_demand_meta_key(persona_id), json.dumps(current, ensure_ascii=False), now),
+    )
 
 
 def list_packages(settings: Settings, persona_id: str) -> list[dict[str, Any]]:
@@ -604,6 +633,7 @@ def get_runtime_packages(settings: Settings, persona_id: str) -> list[dict[str, 
                 " WHERE persona_id=? AND revoked_at IS NULL", (persona_id,),
             )
         }
+        on_demand_map = _read_on_demand_map(conn, persona_id)
         result: list[dict[str, Any]] = []
         for row in rows:
             package_id = str(row["id"])
@@ -621,13 +651,19 @@ def get_runtime_packages(settings: Settings, persona_id: str) -> list[dict[str, 
                     "description": tool["description"] or "",
                     "input_schema": json.loads(tool["input_schema"]),
                 })
+            authorized_tools = {str(t["tool_id"]): str(t["schema_sha256"]) for t in tools}
             result.append({
                 "id": package_id,
                 "label": row["name"],
                 "summary": row["purpose"] or "",
                 "instructions": _guide_body(conn, package_id),
-                "experience_notes": knowledge.published_experience_notes(conn, package_id),
+                "experience_notes": knowledge.published_experience_notes(
+                    conn, package_id, limit=None,
+                    authorized_tools=authorized_tools,
+                    persona_id=persona_id,
+                ),
                 "fixed_injection": str(row["persona_injection_mode"]) == "fixed",
+                "on_demand": bool(on_demand_map.get(package_id, False)),
                 "restricted_tools": _restrictions_of(row),
                 "tools": tools,
             })
@@ -1033,6 +1069,7 @@ def update_package(
 def set_persona_package(
     settings: Settings, persona_id: str, package_id: str,
     *, enabled: bool, fixed_injection: bool, allowed_tools: list[str],
+    on_demand: bool = False,
     expected_policy_revision: int | None = None,
 ) -> dict[str, Any]:
     ensure_legacy_imported(settings)
@@ -1075,6 +1112,7 @@ def set_persona_package(
                     " policy_revision=?, updated_at=? WHERE id=?",
                     (1 if enabled else 0, mode, revision, now, preference["id"]),
                 )
+            _write_on_demand(conn, persona_id, package_id, bool(enabled and on_demand), now)
             wanted_ids = {str(by_name[name]["id"]) for name in set(allowed_tools)}
             package_tool_ids = {str(tool["id"]) for tool in tools}
             existing = {
@@ -1101,7 +1139,14 @@ def set_persona_package(
                 conn.execute(
                     "INSERT INTO daily_tool_grants (id, persona_id, tool_id, approved_sha256,"
                     " action_class, policy, policy_revision, granted_at, revoked_at)"
-                    " VALUES (?,?,?,?,?,?,?,?,NULL)",
+                    " VALUES (?,?,?,?,?,?,?,?,NULL)"
+                    " ON CONFLICT(persona_id, tool_id) DO UPDATE SET"
+                    " approved_sha256=excluded.approved_sha256,"
+                    " action_class=excluded.action_class,"
+                    " policy=excluded.policy,"
+                    " policy_revision=excluded.policy_revision,"
+                    " granted_at=excluded.granted_at,"
+                    " revoked_at=NULL",
                     (_new_id("gr"), persona_id, tool_id, tool["schema_sha256"],
                      _action_class_of(tool), "allow", revision, now),
                 )
@@ -1260,6 +1305,30 @@ def _load_result(settings: Settings, ref: str | None) -> dict[str, Any] | None:
     return value if isinstance(value, dict) else None
 
 
+def _response_error_info(response: Any) -> tuple[bool, str | None, str | None]:
+    """Identify explicit tool-level failures (MCP isError=True or ok=False) without mutating payload."""
+    if not isinstance(response, dict):
+        return False, None, None
+    if response.get("isError") is True:
+        code = str(response.get("error_code") or "mcp_tool_error")[:80]
+        msg = ""
+        content = response.get("content")
+        if isinstance(content, list):
+            for part in content:
+                if isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str):
+                    msg = part["text"].strip()
+                    if msg:
+                        break
+        if not msg:
+            msg = str(response.get("error") or response.get("message") or "MCP 工具返回错误")
+        return True, code, msg[:500]
+    if response.get("ok") is False:
+        code = str(response.get("error_code") or "tool_error")[:80]
+        msg = str(response.get("error") or response.get("message") or "外部工具返回失败")[:500]
+        return True, code, msg
+    return False, None, None
+
+
 def _finish_execution(
     settings: Settings, execution_id: str, status: str, *,
     result_ref: str | None = None, excerpt: str | None = None,
@@ -1378,6 +1447,13 @@ def call_tool(
                         execution_ref, str(previous["id"]), replayed=True, status="succeeded")
                     return cached, True
                 raise Conflict("这次外部操作已完成，但旧结果已清理；为避免重复操作，系统不会再次执行")
+            if state == "failed" and _action_class_of(tool) != "read":
+                cached = _load_result(settings, previous["result_ref"])
+                if cached is not None:
+                    _fill_execution_ref(
+                        execution_ref, str(previous["id"]), replayed=True, status="failed")
+                    return cached, True
+                raise Conflict("此前相同参数的写操作已失败；为避免重复副作用，系统不会自动重放，请先核实或调整参数")
             if state in ("unknown", "running", "pending"):
                 raise Conflict("此前这次外部调用结果不确定，系统已阻止自动重放；请先检查远端状态")
 
@@ -1424,12 +1500,16 @@ def call_tool(
         _fill_execution_ref(execution_ref, execution_id, replayed=False, status="unknown")
         raise
     result_ref = _store_result(settings, execution_id, encoded)
+    is_err, err_code, err_msg = _response_error_info(response)
+    final_status = "failed" if is_err else "succeeded"
     _finish_execution(
-        settings, execution_id, "succeeded", result_ref=result_ref,
+        settings, execution_id, final_status, result_ref=result_ref,
         excerpt=encoded[:_RESULT_EXCERPT_CHARS],
         truncated=1 if len(encoded) > _RESULT_EXCERPT_CHARS else 0,
+        error_code=err_code,
+        error_message=err_msg,
     )
-    _fill_execution_ref(execution_ref, execution_id, replayed=False, status="succeeded")
+    _fill_execution_ref(execution_ref, execution_id, replayed=False, status=final_status)
     return response, False
 
 

@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import hashlib
 import json
+import secrets
 import logging
 from pathlib import Path
 
@@ -99,6 +101,39 @@ def request_payload(profile, messages, tools=None, *, tool_choice=None):
         if tool_choice is not None:
             payload["tool_choice"] = tool_choice
     return payload
+
+
+# Opaque, process-local comparison tags. Never send them to the provider.
+_CACHE_SALT = secrets.token_bytes(32)
+
+
+def _cache_diagnostic(payload, usage):
+    def tag(value):
+        raw = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
+        return hashlib.blake2b(raw, key=_CACHE_SALT, digest_size=10).hexdigest()
+
+    details = usage.get("input_tokens_details")
+    if details is None or isinstance(details, dict) and "cached_tokens" not in details:
+        state = "unreported"
+    else:
+        count = details.get("cached_tokens") if isinstance(details, dict) else None
+        total = usage.get("input_tokens")
+        if type(count) is not int or count < 0 or (type(total) is int and count > total):
+            state = "invalid"
+        else:
+            state = "hit" if count else "miss"
+    inputs = payload["input"]
+    first = inputs[0] if inputs and inputs[0].get("role") == "developer" else None
+    tools = payload.get("tools", [])
+    return {
+        "state": state, "process_tag": tag("process"),
+        "first_developer_tag": tag(first) if first else None,
+        "tools_tag": tag(tools), "tool_count": sum(len(t["tools"]) for t in tools),
+        "input_items": len(inputs), "tool_outputs": sum(
+            item.get("type") == "function_call_output" for item in inputs
+        ),
+        "has_cache_key": "prompt_cache_key" in payload,
+    }
 
 
 def _result(response, profile, tools):
@@ -217,6 +252,10 @@ async def request(profile, messages, tools=None, writer=None, *, on_accepted=Non
                 if not isinstance(terminal, dict):
                     raise chatgpt_auth.ChatGPTError("ChatGPT 连接中断，未确认回复完成，草稿已保留。", "chatgpt_stream_interrupted")
                 result = _result(terminal, profile, tools)
+                try:
+                    result["_chatgpt_cache"] = _cache_diagnostic(payload, terminal.get("usage") or {})
+                except Exception:
+                    log.warning("ChatGPT cache diagnostics unavailable")
                 if writer and not streamed and result["content"]:
                     writer.text(result["content"])
     except httpx.HTTPError:

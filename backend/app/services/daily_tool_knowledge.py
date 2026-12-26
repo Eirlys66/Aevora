@@ -35,6 +35,7 @@ from typing import Any
 from ..config import Settings
 from ..db import connect, tx
 from ..errors import Conflict, InvalidRequest, NotFound
+from . import daily_tool_experience_store as exp_store
 
 #: 指南正文上限。与 ``tool_packages._MAX_INSTRUCTIONS`` 对齐，避免同一份内容
 #: 从一条路径能进、从另一条路径被拒。
@@ -273,57 +274,27 @@ def propose_experience(
     actor: str = "owner",
     evidence_execution_id: str | None = None,
     publish_now: bool | None = None,
+    scope: str = "shared",
+    persona_id: str | None = None,
+    idempotency_key: str | None = None,
+    suggest_share: bool = False,
 ) -> dict[str, Any]:
-    """新增一条经验。
-
-    经验绑定到「具体工具 + 那一版 Schema 摘要」：``applies_sha256`` 记的是工具定义的
-    摘要，工具升级后旧经验仍留在库里，但注入侧可以据此判断是否还适用。
-    """
-    text = _normalize_body(body, limit=EXPERIENCE_MAX_CHARS, label="经验正文")
-    author, publish_now = _resolve_author(author, publish_now)
-    now = _now()
-    conn = connect(settings.db_path)
-    try:
-        with tx(conn):
-            _row_package(conn, package_id)
-            resolved_tool_id: str | None = None
-            applies: str | None = None
-            if tool_key:
-                tool = conn.execute(
-                    "SELECT id, schema_sha256 FROM daily_package_tools"
-                    " WHERE package_id=? AND tool_key=? AND retired_at IS NULL",
-                    (package_id, tool_key),
-                ).fetchone()
-                if tool is None:
-                    raise NotFound("这个包里没有该工具")
-                resolved_tool_id = str(tool["id"])
-                applies = str(tool["schema_sha256"])
-            elif tool_id:
-                tool = conn.execute(
-                    "SELECT id, schema_sha256 FROM daily_package_tools"
-                    " WHERE id=? AND package_id=? AND retired_at IS NULL",
-                    (tool_id, package_id),
-                ).fetchone()
-                if tool is None:
-                    raise NotFound("这个包里没有该工具")
-                resolved_tool_id = str(tool["id"])
-                applies = str(tool["schema_sha256"])
-            experience_id = f"ex_{_hex16()}"
-            status = "published" if publish_now else "proposed"
-            conn.execute(
-                "INSERT INTO daily_tool_experiences (id, package_id, tool_id, applies_sha256,"
-                " body, body_sha256, evidence_execution_id, status, reviewed_at, reviewed_by,"
-                " created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                (experience_id, package_id, resolved_tool_id, applies, text, _digest(text),
-                 evidence_execution_id, status, now if publish_now else None,
-                 actor if publish_now else None, now),
-            )
-            row = conn.execute(
-                "SELECT * FROM daily_tool_experiences WHERE id=?", (experience_id,),
-            ).fetchone()
-        return _public_experience(row)
-    finally:
-        conn.close()
+    """新增一条经验（兼容旧调用方默认 scope='shared'，同时支持 personal/shared 隔离）。"""
+    return exp_store.save_experience(
+        settings,
+        package_id,
+        body,
+        scope=scope,
+        persona_id=persona_id,
+        tool_key=tool_key,
+        tool_id=tool_id,
+        author_kind=author,
+        actor=actor,
+        evidence_execution_id=evidence_execution_id,
+        idempotency_key=idempotency_key,
+        publish_now=publish_now,
+        suggest_share=suggest_share,
+    )
 
 
 def review_experience(
@@ -386,36 +357,22 @@ def list_experiences(
 
 
 def published_experience_notes(
-    conn: sqlite3.Connection, package_id: str, limit: int = MAX_EXPERIENCE_NOTES,
+    conn: sqlite3.Connection,
+    package_id: str,
+    limit: int | None = MAX_EXPERIENCE_NOTES,
+    *,
+    authorized_tools: dict[str, str] | None = None,
+    target_tool_id: str | None = None,
+    persona_id: str | None = None,
 ) -> list[dict[str, Any]]:
-    """取要注入的经验。按注入上限裁剪，并守住合计字符数。
-
-    只取 ``published``——``proposed`` 里的东西是待审的，绝不能悄悄进上下文，否则
-    「AI 只能提议」这条不变量就白写了。
-    """
-    rows = conn.execute(
-        "SELECT id, body, body_sha256, tool_id FROM daily_tool_experiences"
-        " WHERE package_id=? AND status='published' ORDER BY created_at DESC",
-        (package_id,),
-    ).fetchall()
-    notes: list[dict[str, Any]] = []
-    total = 0
-    for row in rows:
-        body = str(row["body"]).strip()
-        if not body:
-            continue
-        if len(notes) >= limit:
-            break
-        if total + len(body) > MAX_EXPERIENCE_TOTAL_CHARS:
-            break
-        notes.append({
-            "id": str(row["id"]),
-            "body": body,
-            "body_sha256": str(row["body_sha256"]),
-            "tool_id": row["tool_id"],
-        })
-        total += len(body)
-    return notes
+    return exp_store.published_experience_notes(
+        conn,
+        package_id,
+        limit=limit,
+        authorized_tools=authorized_tools,
+        target_tool_id=target_tool_id,
+        persona_id=persona_id,
+    )
 
 
 def injection_snapshot(

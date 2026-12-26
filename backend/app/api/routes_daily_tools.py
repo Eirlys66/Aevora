@@ -3,8 +3,27 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Query, status
 from ..config import Settings
-from ..schemas import DailyToolApprovalDecision, DailyToolExperiencePropose, DailyToolGuidePropose, DailyToolKnowledgeReview, DailyToolPackageCreate, DailyToolPackagePreferenceUpdate, DailyToolPackageUpdate
-from ..services import daily_tool_approvals, daily_tool_knowledge, daily_tool_segments, tool_packages
+from ..schemas import (
+    DailyToolApprovalDecision,
+    DailyToolExperiencePropose,
+    DailyToolExperiencePublishShared,
+    DailyToolExperienceRetire,
+    DailyToolExperienceRevise,
+    DailyToolExperienceRollback,
+    DailyToolExperienceUnshare,
+    DailyToolGuidePropose,
+    DailyToolKnowledgeReview,
+    DailyToolPackageCreate,
+    DailyToolPackagePreferenceUpdate,
+    DailyToolPackageUpdate,
+)
+from ..services import (
+    daily_tool_approvals,
+    daily_tool_experience_store as exp_store,
+    daily_tool_knowledge,
+    daily_tool_segments,
+    tool_packages,
+)
 from ..db import connect, tx
 from .deps import settings_dep
 
@@ -77,11 +96,37 @@ def review_tool_guide(
 
 @router.get("/tool-packages/{package_id}/experiences")
 def list_tool_experiences(
-    package_id: str, include_all: bool = Query(default=False),
+    package_id: str,
+    include_all: bool = Query(default=False),
+    persona_id: str | None = Query(default=None),
+    tool_name: str | None = Query(default=None),
+    scope: str | None = Query(default=None),
+    status_filter: str | None = Query(default=None, alias="status"),
+    query: str | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=50),
+    cursor: int = Query(default=0, ge=0),
     settings: Settings = Depends(settings_dep),
 ) -> dict:
-    return {"experiences": daily_tool_knowledge.list_experiences(
-        settings, package_id, include_all=include_all)}
+    effective_status = status_filter or ("all" if include_all else "non_retired")
+    res = exp_store.query_experiences(
+        settings,
+        package_id=package_id,
+        persona_id=persona_id,
+        tool_name=tool_name,
+        scope=scope,
+        status_filter=effective_status,
+        query=query,
+        limit=limit,
+        cursor=cursor,
+    )
+    return {
+        "experiences": res["items"],
+        "total": res["total"],
+        "cursor": res["cursor"],
+        "next_cursor": res["next_cursor"],
+        "has_more": res["has_more"],
+        "counts": res["counts"],
+    }
 
 
 @router.post("/tool-packages/{package_id}/experiences", status_code=status.HTTP_201_CREATED)
@@ -92,7 +137,81 @@ def propose_tool_experience(
     return daily_tool_knowledge.propose_experience(
         settings, package_id, payload.body, tool_key=payload.tool_key,
         author=payload.author, evidence_execution_id=payload.evidence_execution_id,
-        publish_now=payload.publish_now)
+        publish_now=payload.publish_now, scope=payload.scope,
+        persona_id=payload.persona_id, suggest_share=payload.suggest_share,
+        idempotency_key=payload.idempotency_key,
+    )
+
+
+@router.get("/tool-experiences/{experience_id}")
+def get_tool_experience_detail(
+    experience_id: str, settings: Settings = Depends(settings_dep),
+) -> dict:
+    return exp_store.get_experience_detail(settings, experience_id)
+
+
+@router.patch("/tool-experiences/{experience_id}")
+def revise_tool_experience(
+    experience_id: str, payload: DailyToolExperienceRevise,
+    settings: Settings = Depends(settings_dep),
+) -> dict:
+    return exp_store.revise_experience(
+        settings, experience_id, payload.body, payload.expected_revision, actor_kind="user",
+    )
+
+
+@router.post("/tool-experiences/{experience_id}/retire")
+def retire_tool_experience(
+    experience_id: str, payload: DailyToolExperienceRetire,
+    settings: Settings = Depends(settings_dep),
+) -> dict:
+    return exp_store.retire_experience(
+        settings, experience_id,
+        expected_revision=payload.expected_revision,
+        reason=payload.reason,
+        actor_kind="user",
+    )
+
+
+@router.post("/tool-experiences/{experience_id}/restore")
+def restore_tool_experience(
+    experience_id: str, settings: Settings = Depends(settings_dep),
+) -> dict:
+    return exp_store.restore_experience(settings, experience_id, actor="owner")
+
+
+@router.post("/tool-experiences/{experience_id}/rollback")
+def rollback_tool_experience(
+    experience_id: str, payload: DailyToolExperienceRollback,
+    settings: Settings = Depends(settings_dep),
+) -> dict:
+    return exp_store.rollback_experience(
+        settings, experience_id, payload.expected_revision, actor_kind="user",
+    )
+
+
+@router.post("/tool-experiences/{experience_id}/publish-shared", status_code=status.HTTP_201_CREATED)
+def publish_shared_tool_experience(
+    experience_id: str, payload: DailyToolExperiencePublishShared,
+    settings: Settings = Depends(settings_dep),
+) -> dict:
+    return exp_store.publish_shared_from_personal(
+        settings, experience_id,
+        body=payload.body,
+        tool_key=payload.tool_key,
+        package_level=payload.package_level,
+        actor=payload.actor,
+    )
+
+
+@router.post("/tool-experiences/{experience_id}/unshare")
+def unshare_tool_experience(
+    experience_id: str, payload: DailyToolExperienceUnshare,
+    settings: Settings = Depends(settings_dep),
+) -> dict:
+    return exp_store.unshare_experience(
+        settings, experience_id, reason=payload.reason, actor=payload.actor,
+    )
 
 
 @router.post("/tool-experiences/{experience_id}/review")
@@ -118,7 +237,8 @@ def update_persona_tool_package(
 ) -> dict:
     return tool_packages.set_persona_package(
         settings, persona_id, package_id, enabled=payload.enabled,
-        fixed_injection=payload.fixed_injection, allowed_tools=payload.allowed_tools,
+        fixed_injection=payload.fixed_injection, on_demand=payload.on_demand,
+        allowed_tools=payload.allowed_tools,
         expected_policy_revision=payload.expected_policy_revision,
     )
 

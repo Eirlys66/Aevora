@@ -44,7 +44,9 @@ def test_upgrade_v144_to_v145_parity_idempotency_and_atomic_rollback(old_v144: P
     assert mod.upgrade(old_v144) == "upgraded"
     from migration_fixtures import load_upgrade
     assert load_upgrade(146).upgrade(old_v144) == "upgraded"
-    fresh = tmp_path / "fresh_v146.db"
+    assert load_upgrade(147).upgrade(old_v144) == "upgraded"
+    assert load_upgrade(148).upgrade(old_v144) == "upgraded"
+    fresh = tmp_path / "fresh_v148.db"
     init_db(fresh)
 
     with sqlite3.connect(old_v144) as c, sqlite3.connect(fresh) as n:
@@ -58,7 +60,7 @@ def test_upgrade_v144_to_v145_parity_idempotency_and_atomic_rollback(old_v144: P
             assert c.execute(sql_q, (idx,)).fetchone() == n.execute(sql_q, (idx,)).fetchone(), idx
         snapshot = list(c.iterdump())
 
-    assert load_upgrade(146).upgrade(old_v144) == "already_v146"
+    assert load_upgrade(148).upgrade(old_v144) == "already_v148"
     with sqlite3.connect(old_v144) as c:
         assert list(c.iterdump()) == snapshot
     init_db(old_v144)

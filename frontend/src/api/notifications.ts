@@ -200,7 +200,7 @@ export type LetterActivityStats = {
   issues: ActivityIssue[];
 };
 
-export type StarcoreActivityKind = "atomic" | "nightly" | "wake" | "cognition" | "user_profile" | "letter";
+export type StarcoreActivityKind = "atomic" | "nightly" | "wake" | "cognition" | "user_profile" | "letter" | "image_switch" | "tool_experience";
 
 export type StarcoreActivity = {
   id: string;
@@ -220,6 +220,7 @@ export type StarcoreActivity = {
   | { kind: "cognition"; stats: CognitionActivityStats }
   | { kind: "user_profile"; stats: UserProfileActivityStats }
   | { kind: "letter"; stats: LetterActivityStats }
+  | { kind: "image_switch" | "tool_experience"; stats: Pick<LetterActivityStats, "summary" | "issues" | "state" | "unified_status" | "needs_attention"> }
 );
 
 export type StarcoreActivityFilters = {

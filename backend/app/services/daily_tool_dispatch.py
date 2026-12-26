@@ -8,7 +8,7 @@ from typing import Any
 from ..config import Settings
 from ..db import connect
 from ..errors import InvalidRequest
-from . import daily_memory_import_tools, daily_attachment_tools, daily_autonomy_tools, daily_private_letters, daily_studio_tools, daily_web_tools, daily_worldbook
+from . import daily_memory_import_tools, daily_attachment_tools, daily_autonomy_tools, daily_private_letters, daily_studio_tools, daily_tool_experience_tools, daily_web_tools, daily_worldbook
 from . import daily_tool_memory_reads, daily_tool_cards, daily_tool_cognition, daily_conversations
 from .daily_tool_context import ToolContext
 
@@ -42,6 +42,12 @@ def _handle_autonomy_tool(state: ToolContext, name: str, args: dict[str, Any]) -
 
 def _handle_studio_tool(state: ToolContext, name: str, args: dict[str, Any]) -> dict[str, Any]:
     return daily_studio_tools.execute_tool(state.settings, state.persona_id, name, args)
+
+
+def _handle_tool_experience_tool(state: ToolContext, name: str, args: dict[str, Any]) -> dict[str, Any]:
+    return daily_tool_experience_tools.execute_tool(
+        state.settings, state.persona_id, name, args, turn_id=state.turn_id,
+    )
 
 
 def _handle_private_letter_tool(state: ToolContext, name: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -95,6 +101,8 @@ def _select_handler(name: str):
         return _handle_autonomy_tool
     if name in daily_studio_tools.TOOL_NAMES:
         return _handle_studio_tool
+    if name in daily_tool_experience_tools.TOOL_NAMES:
+        return _handle_tool_experience_tool
     if name in {"list_worldbook_sections", "read_worldbook_section"}:
         return _handle_worldbook_tool
     if name == "list_memories":

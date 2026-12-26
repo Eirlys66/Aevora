@@ -1,0 +1,16 @@
+#!/bin/sh
+# Keep the same PID for Aevora cancellation. Lock the stable installation directory,
+# not auth.json (which the CLI may replace) or the replaceable launcher inode.
+set -eu
+umask 077
+base=/usr/local/lib/aevora-codex
+studio=/srv/aevora-studio-codex
+case "${CODEX_HOME:-}" in
+  "$studio") ;;
+  /srv/aevora-image-codex)
+    [ -L "$CODEX_HOME/auth.json" ] && [ "$CODEX_HOME/auth.json" -ef "$studio/auth.json" ] || exit 78
+    set -- -c features.plugins=false -c features.unified_exec=false -c features.view_image=false "$@"
+    ;;
+  *) exit 78 ;;
+esac
+exec /usr/bin/flock -F -w 140 "$base" "$base/codex" "$@"

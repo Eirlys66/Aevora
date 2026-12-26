@@ -201,6 +201,7 @@ class DailyToolPackagePreferenceUpdate(BaseModel):
 
     enabled: bool
     fixed_injection: bool
+    on_demand: bool = False
     allowed_tools: list[str] = Field(max_length=100)
     expected_policy_revision: int | None = Field(default=None, ge=1)
 
@@ -220,7 +221,7 @@ class DailyToolGuidePropose(BaseModel):
 
 
 class DailyToolExperiencePropose(BaseModel):
-    """提议一条经验。``tool_key`` 指到具体工具，服务层会记下该工具当前的 Schema 摘要。"""
+    """新增或提议一条经验。``tool_key`` 指到具体工具，服务层会记下该工具当前的 Schema 摘要。"""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -229,6 +230,46 @@ class DailyToolExperiencePropose(BaseModel):
     author: str = Field(default="user", pattern="^(user|ai|system)$")
     evidence_execution_id: str | None = Field(default=None, max_length=80)
     publish_now: bool | None = None
+    scope: str = Field(default="shared", pattern="^(personal|shared)$")
+    persona_id: str | None = Field(default=None, max_length=80)
+    suggest_share: bool = False
+    idempotency_key: str | None = Field(default=None, max_length=128)
+
+
+class DailyToolExperienceRevise(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    body: str = Field(min_length=1, max_length=600)
+    expected_revision: int = Field(ge=1)
+
+
+class DailyToolExperienceRetire(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_revision: int | None = Field(default=None, ge=1)
+    reason: str = Field(default="", max_length=300)
+
+
+class DailyToolExperienceRollback(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_revision: int = Field(ge=1)
+
+
+class DailyToolExperiencePublishShared(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    body: str | None = Field(default=None, min_length=1, max_length=600)
+    tool_key: str | None = Field(default=None, max_length=120)
+    package_level: bool = False
+    actor: str = Field(default="owner", max_length=60)
+
+
+class DailyToolExperienceUnshare(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str = Field(default="用户撤销共享", max_length=300)
+    actor: str = Field(default="owner", max_length=60)
 
 
 class DailyToolKnowledgeReview(BaseModel):

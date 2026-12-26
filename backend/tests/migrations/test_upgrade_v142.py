@@ -32,6 +32,8 @@ def test_upgrade_messages(old139, tmp_path, monkeypatch):
     load_upgrade(144).upgrade(old139)
     load_upgrade(145).upgrade(old139)
     load_upgrade(146).upgrade(old139)
+    load_upgrade(147).upgrade(old139)
+    load_upgrade(148).upgrade(old139)
     init_db(old139)
     fresh = tmp_path / "fresh.db"
     init_db(fresh)

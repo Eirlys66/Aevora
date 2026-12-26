@@ -19,7 +19,7 @@ from .notification_activity_extra import summarize_cognition, summarize_letter, 
 from .daily_background_settings import read as background_settings
 
 
-_VALID_KINDS = frozenset({'atomic', 'nightly', 'wake', 'cognition', 'user_profile', 'letter'})
+_VALID_KINDS = frozenset({'atomic', 'nightly', 'wake', 'cognition', 'user_profile', 'letter', 'tool_experience', 'image_switch'})
 
 _SOURCES = """
 WITH activities AS (
@@ -48,6 +48,15 @@ WITH activities AS (
  SELECT 'letter',pl.id,pl.conversation_id,pl.persona_id,pl.created_at,pl.updated_at
  FROM daily_private_letters pl JOIN daily_personas p ON p.id=pl.persona_id
  WHERE p.status='active' AND pl.status='active'
+ UNION ALL
+ SELECT 'tool_experience',te.id,NULL,COALESCE(te.persona_id,te.author_persona_id),te.created_at,COALESCE(te.updated_at,te.created_at)
+ FROM daily_tool_experiences te
+ JOIN daily_tool_packages tp ON tp.id=te.package_id
+ WHERE tp.removed_at IS NULL
+ UNION ALL
+ SELECT 'image_switch',m.key,NULL,p.id,m.updated_at,m.updated_at
+ FROM meta m JOIN daily_personas p ON p.id=substr(m.key,25)
+ WHERE m.key GLOB 'image_switch:????-??-??:*' AND p.status='active'
 )
 """
 
@@ -151,6 +160,67 @@ def _nightly(conn, row, *, enabled):
     }
 
 
+def _summarize_tool_experience(conn, row):
+    exp = conn.execute(
+        "SELECT e.id, e.package_id, e.tool_id, e.scope, e.status, e.revision, e.author_kind,"
+        " e.applies_sha256, e.retired_reason, p.name AS package_name,"
+        " t.tool_key AS tool_name, t.schema_sha256 AS live_sha256, t.retired_at AS tool_retired_at"
+        " FROM daily_tool_experiences e"
+        " JOIN daily_tool_packages p ON p.id = e.package_id"
+        " LEFT JOIN daily_package_tools t ON t.id = e.tool_id AND t.package_id = e.package_id"
+        " WHERE e.id=?",
+        (row['source_id'],),
+    ).fetchone()
+    if exp is None:
+        return {'state': 'completed', 'unified_status': 'completed', 'summary': '工具经验记录', 'needs_attention': False, 'issues': []}
+    pkg_name = str(exp['package_name'] or exp['package_id'])
+    tool_label = str(exp['tool_name']) if exp['tool_name'] else '工具包通用'
+    scope_label = '共享' if str(exp['scope']) == 'shared' else '个人'
+    status = str(exp['status'])
+    rev = int(exp['revision'] or 1)
+    is_stale = bool(
+        exp['tool_id'] is not None and (
+            exp['tool_name'] is None
+            or exp['tool_retired_at'] is not None
+            or (exp['applies_sha256'] and exp['live_sha256'] and exp['applies_sha256'] != exp['live_sha256'])
+        )
+    )
+    if status == 'proposed':
+        summary = f"{pkg_name}（{tool_label}）待审核{scope_label}经验"
+        unified = 'waiting_confirmation'
+        needs_attention = True
+        exp_tab = 'proposed'
+    elif status == 'retired':
+        summary = f"{pkg_name}（{tool_label}）已停用{scope_label}经验"
+        unified = 'completed'
+        needs_attention = False
+        exp_tab = 'inactive'
+    elif is_stale:
+        summary = f"{pkg_name}（{tool_label}）工具升级导致{scope_label}经验失效"
+        unified = 'partial'
+        needs_attention = True
+        exp_tab = 'inactive'
+    elif rev > 1:
+        summary = f"{pkg_name}（{tool_label}）已修订{scope_label}经验（v{rev}）"
+        unified = 'completed'
+        needs_attention = False
+        exp_tab = 'shared' if str(exp['scope']) == 'shared' else 'personal'
+    else:
+        summary = f"{pkg_name}（{tool_label}）已保存{scope_label}经验"
+        unified = 'completed'
+        needs_attention = False
+        exp_tab = 'shared' if str(exp['scope']) == 'shared' else 'personal'
+    return {
+        'state': status,
+        'unified_status': unified,
+        'package_id': str(exp['package_id']),
+        'exp_tab': exp_tab,
+        'summary': summary,
+        'needs_attention': needs_attention,
+        'issues': [],
+    }
+
+
 def _target_for(row, stats):
     kind = row['kind']
     pid = row['persona_id']
@@ -169,6 +239,15 @@ def _target_for(row, stats):
         if cid:
             params['conversation'] = cid
         return '/daily/' + quote(pid, safe='') + '?' + urlencode(params)
+    if kind == 'tool_experience' and stats.get('package_id'):
+        if pid:
+            return '/daily/' + quote(pid, safe='') + '?' + urlencode({
+                'panel': 'tools',
+                'package_id': stats['package_id'],
+                'section': 'experiences',
+                'exp_tab': stats.get('exp_tab', 'personal'),
+            })
+        return '/daily'
     return None
 
 
@@ -230,6 +309,11 @@ def feed(settings, *, before=None, limit=20, persona_id=None, kind=None, status=
                 stats = summarize_user_profile(conn, row_d)
             elif r_kind == 'letter':
                 stats = summarize_letter(conn, row_d)
+            elif r_kind == 'image_switch':
+                stats = dict(state='recorded', unified_status='completed', issues=[],
+                             summary='Codex 额度已用完，今日首次切换到备用生图 API。已计入备用次数，出图结果请查看原会话或试画窗口。')
+            elif r_kind == 'tool_experience':
+                stats = _summarize_tool_experience(conn, row_d)
             else:
                 continue
 
@@ -316,6 +400,16 @@ def mark_read(settings, ids):
                 ).fetchone()
             elif kind == 'user_profile' and not cid:
                 found = conn.execute("SELECT 1 FROM daily_user_profile_jobs WHERE job_key=?", (source,)).fetchone()
+            elif kind == 'image_switch' and not cid:
+                found = conn.execute(
+                    "SELECT 1 FROM meta m JOIN daily_personas p ON p.id=substr(m.key,25) "
+                    "WHERE m.key=? AND m.key GLOB 'image_switch:????-??-??:*' AND p.status='active'", (source,),
+                ).fetchone()
+            elif kind == 'tool_experience' and not cid:
+                found = conn.execute(
+                    "SELECT 1 FROM daily_tool_experiences e JOIN daily_tool_packages p ON p.id=e.package_id "
+                    "WHERE e.id=? AND p.removed_at IS NULL", (source,),
+                ).fetchone()
             elif kind == 'letter':
                 found = conn.execute(
                     "SELECT 1 FROM daily_private_letters l JOIN daily_personas p ON p.id=l.persona_id "

@@ -126,3 +126,37 @@ def image_settings(persona_id: str, settings: Settings = Depends(settings_dep)):
 def update_image_settings(persona_id: str, patch: dict, settings: Settings = Depends(settings_dep)):
     from ..services.daily_image_settings import settings_view
     return settings_view(settings, persona_id, patch)
+
+
+class ImagePreview(BaseModel, extra="forbid"):
+    preview_token: str
+
+
+@router.post("/personas/{persona_id}/image-settings/preview")
+async def preview_image(persona_id: str, payload: ImagePreview, settings: Settings = Depends(settings_dep)):
+    import asyncio
+    import time
+    from fastapi.responses import JSONResponse
+    from ..errors import InvalidRequest
+    from ..services.daily_image_settings import reserve_preview
+    from ..services.daily_image_providers import ImageSourceError, render_jpeg
+
+    cfg = await asyncio.to_thread(reserve_preview, settings, persona_id, payload.preview_token)
+    start = time.monotonic()
+    try:
+        data = await render_jpeg(settings, cfg, "白纸中央的蓝色水彩圆形，白色背景，无文字。", "square", persona_id=persona_id)
+        result = {"image": base64.b64encode(data).decode("ascii")}
+    except InvalidRequest as exc:
+        result = {"error": exc.message}
+    except ImageSourceError as exc:
+        result = {"error": str(exc)}
+    except TimeoutError:
+        result = {"error": "试画超时，来源可能仍在处理，请先核对用量。"}
+    except Exception:
+        # Provider errors may contain keys, temporary image URLs or server paths.
+        if cfg["provider"] == "codex":
+            result = {"error": "未取得可用图片，请核对独立登录、账户生图权限和 CLI 输出。"}
+        else:
+            result = {"error": "未取得可用图片，请核对接口、模型、密钥和额度。"}
+    result.update(provider=cfg["provider"], backup=bool(cfg.get("_backup")), elapsed_ms=round((time.monotonic() - start) * 1000))
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})

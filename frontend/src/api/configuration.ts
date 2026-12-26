@@ -117,6 +117,7 @@ export interface DailyToolPackage {
   last_error: string;
   persona_enabled: boolean;
   fixed_injection: boolean;
+  on_demand?: boolean;
   status?: string;
   catalog_revision?: number;
   restricted_tools?: DailyToolPackageRestriction[];
@@ -135,7 +136,7 @@ export const createDailyToolPackage = (input: {
 });
 
 export const updateDailyToolPackage = (personaId: string, packageId: string, input: {
-  enabled: boolean; fixed_injection: boolean; allowed_tools: string[];
+  enabled: boolean; fixed_injection: boolean; on_demand?: boolean; allowed_tools: string[];
 }) => request<DailyToolPackage>(
   `/daily/personas/${encodeURIComponent(personaId)}/tool-packages/${encodeURIComponent(packageId)}`,
   { method: "PUT", body: JSON.stringify(input) },

@@ -60,6 +60,8 @@ def test_published_v135_is_rejected_before_upgrade_and_usable_after_v136(old_v13
     load_upgrade(144).upgrade(old_v135)
     load_upgrade(145).upgrade(old_v135)
     load_upgrade(146).upgrade(old_v135)
+    load_upgrade(147).upgrade(old_v135)
+    load_upgrade(148).upgrade(old_v135)
     init_db(old_v135)
 
 

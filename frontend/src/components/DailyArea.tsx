@@ -27,10 +27,36 @@ import { DailyMessageList } from "./DailyMessageList";
 import { DailyComposer, guessAssetKind, type ComposerAsset } from "./DailyComposer";
 import "./DailyChat.css";
 
-type Props = { personaId: string; initialConversationId?: string; initialMessageId?: string; initialPanel?: "models"|"memoryCenter"; initialMemoryKind?: "batch"|"topic"; initialMemoryId?: string; initialSettings?:"memory"; onBack: () => void; onError: (message: string | null) => void };
+type Props = {
+  personaId: string;
+  initialConversationId?: string;
+  initialMessageId?: string;
+  initialPanel?: "models" | "memoryCenter" | "tools";
+  initialMemoryKind?: "batch" | "topic";
+  initialMemoryId?: string;
+  initialSettings?: "memory";
+  initialPackageId?: string;
+  initialSection?: "experiences";
+  initialExpTab?: "personal" | "shared" | "proposed" | "inactive";
+  onBack: () => void;
+  onError: (message: string | null) => void;
+};
 
 
-export default function DailyArea({ personaId: requestedPersonaId, initialConversationId, initialMessageId, initialPanel, initialMemoryKind, initialMemoryId, initialSettings, onBack, onError }: Props) {
+export default function DailyArea({
+  personaId: requestedPersonaId,
+  initialConversationId,
+  initialMessageId,
+  initialPanel,
+  initialMemoryKind,
+  initialMemoryId,
+  initialSettings,
+  initialPackageId,
+  initialSection,
+  initialExpTab,
+  onBack,
+  onError,
+}: Props) {
   const [preferences] = useChatPreferences();
   const [theme] = useTheme();
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -131,6 +157,7 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
     openedNotificationTarget.current=true;
     if(initialPanel==="models")void openModels();
     else if(initialPanel==="memoryCenter")setPanel("memoryCenter");
+    else if(initialPanel==="tools")setPanel("tools");
     if(initialSettings)setSettingsPage(initialSettings);
   },[loading,personaId,initialPanel,initialSettings]);
 
@@ -1217,7 +1244,10 @@ export default function DailyArea({ personaId: requestedPersonaId, initialConver
         onCoreUpdated={(updated) => setPersonas((items) => items.map((item) => (item.id === updated.id ? updated : item)))}
         onOpenPrompts={(key) => { if (memoryCloseGuard.current()) { setPromptKey(key); setPanel("memoryPrompts"); } }}
         initialSelection={initialPanel === "memoryCenter" && initialMemoryKind && initialMemoryId ? { kind: initialMemoryKind, id: initialMemoryId, title: "通知关联记录" } : undefined}
-        initialKind={panel === "memoryCenter" && initialMemoryKind ? initialMemoryKind : panel === "topicDigest" ? "topic" : panel === "reflectionReview" ? "card" : panel === "cognitionReview" ? "cognition" : "batch"} />}
+        initialKind={panel === "memoryCenter" && initialMemoryKind ? initialMemoryKind : panel === "topicDigest" ? "topic" : panel === "reflectionReview" ? "card" : panel === "cognitionReview" ? "cognition" : "batch"}
+        initialPackageId={initialPackageId}
+        initialSection={initialSection}
+        initialExpTab={initialExpTab} />}
     </div>
   );
 }

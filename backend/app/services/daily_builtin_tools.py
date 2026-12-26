@@ -60,6 +60,10 @@ GROUPS = {
         "review_creation", "set_creation_visibility", "archive_creation",
         "ask_codex", "read_codex_chat", "get_codex_status", "interrupt_codex", "share_creation",
     })),
+    "tool_experience": ("管理自己的外部工具使用经验，包括记录经过实际验证的操作技巧、查询大致用法、修订错误经验和停用过时经验", frozenset({
+        "save_tool_experience", "list_tool_experiences",
+        "revise_tool_experience", "retire_tool_experience",
+    })),
 }
 RESERVED_NAMES = RESIDENT_NAMES | frozenset({LOAD_TOOL, CALL_TOOL}) | frozenset(
     name for _, names in GROUPS.values() for name in names)

@@ -157,7 +157,7 @@ def test_target_exact_schema_and_retained_data(old):
     upgrade143.upgrade(old['destination'])
     from test_upgrade_v144 import mod as upgrade144
     upgrade144.upgrade(old['destination'])
-    from migration_fixtures import load_upgrade as _lu145; _lu145(145).upgrade(old['destination']); _lu145(146).upgrade(old['destination'])
+    from migration_fixtures import load_upgrade as _lu145; _lu145(145).upgrade(old['destination']); _lu145(146).upgrade(old['destination']); _lu145(147).upgrade(old['destination']); _lu145(148).upgrade(old['destination'])
     init_db(old['destination'])
     with closing(connect(old['destination'])) as conn:
         assert conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == SCHEMA_VERSION
@@ -215,7 +215,7 @@ def test_legacy_staged_reset_then_real_api_and_worker(old,settings):
         upgrade143.upgrade(run.settings.db_path)
         from test_upgrade_v144 import mod as upgrade144
         upgrade144.upgrade(run.settings.db_path)
-        from migration_fixtures import load_upgrade as _lu145; _lu145(145).upgrade(run.settings.db_path); _lu145(146).upgrade(run.settings.db_path)
+        from migration_fixtures import load_upgrade as _lu145; _lu145(145).upgrade(run.settings.db_path); _lu145(146).upgrade(run.settings.db_path); _lu145(147).upgrade(run.settings.db_path); _lu145(148).upgrade(run.settings.db_path)
         run.start_api()
         run.configure('memory_processing','acceptance-atomic')
         assert run.sql("SELECT * FROM daily_distillations WHERE id='legacy-staged'") == []
@@ -476,7 +476,7 @@ def test_converted_database_starts_and_reset_t0_is_eligible(old,settings,monkeyp
     upgrade143.upgrade(target.db_path)
     from test_upgrade_v144 import mod as upgrade144
     upgrade144.upgrade(target.db_path)
-    from migration_fixtures import load_upgrade as _lu145; _lu145(145).upgrade(target.db_path); _lu145(146).upgrade(target.db_path)
+    from migration_fixtures import load_upgrade as _lu145; _lu145(145).upgrade(target.db_path); _lu145(146).upgrade(target.db_path); _lu145(147).upgrade(target.db_path); _lu145(148).upgrade(target.db_path)
     with closing(connect(target.db_path)) as conn:
         state=distill.pending_state(conn,old['one']['c'],0)
         assert len(state['undistilled'])>0
@@ -520,7 +520,7 @@ def test_reset_then_manual_distillation_index_and_recall(old,settings,monkeypatc
     upgrade143.upgrade(target.db_path)
     from test_upgrade_v144 import mod as upgrade144
     upgrade144.upgrade(target.db_path)
-    from migration_fixtures import load_upgrade as _lu145; _lu145(145).upgrade(target.db_path); _lu145(146).upgrade(target.db_path)
+    from migration_fixtures import load_upgrade as _lu145; _lu145(145).upgrade(target.db_path); _lu145(146).upgrade(target.db_path); _lu145(147).upgrade(target.db_path); _lu145(148).upgrade(target.db_path)
     # Save synthetic profiles through the same model config writer as the API.
     with closing(connect(target.db_path)) as conn:
         conn.execute("UPDATE daily_conversations SET distill_mode='manual' WHERE id=?",(old['one']['c'],))

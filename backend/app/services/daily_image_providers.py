@@ -12,9 +12,14 @@ import tempfile
 from urllib.parse import urlsplit
 
 from .daily_image_settings import cli_paths
+from .daily_image_fallback import ImageTurn, QuotaExhausted, after_rejection
 
 MAX_BYTES = 20 * 1024 * 1024
 SIZES = {"square":"1024x1024", "portrait":"1024x1536", "landscape":"1536x1024"}
+
+
+class ImageSourceError(ValueError):
+    """Only local, fixed messages suitable for display to the account owner."""
 
 
 def _https(url, body=None, key=None):
@@ -39,7 +44,8 @@ def _https(url, body=None, key=None):
         client.request("POST" if body else "GET", target, body, headers)
         response = client.getresponse()
         if response.status != 200:
-            raise ValueError(f"image request rejected (HTTP {response.status})")
+            step = "生图请求" if body else "图片下载"
+            raise ImageSourceError(f"{step}失败（HTTP {response.status}），请核对接口权限及用量。")
         limit = MAX_BYTES * 2 if body else MAX_BYTES
         data = response.read(limit + 1)
         if len(data) > limit:
@@ -63,6 +69,8 @@ def _artifact(item, work, home):
         raise ValueError("generation failed")
     if item.get("result"):
         return base64.b64decode(item["result"], validate=True)
+    if not item.get("savedPath"):
+        raise ImageSourceError("CLI 未交付图片数据或可读取的路径，仅有文件编号无法出图。")
     path = Path(item["savedPath"]).resolve(strict=True)
     if not (path.is_relative_to(work.resolve()) or path.is_relative_to(home.resolve() / "generated_images")):
         raise ValueError("invalid artifact location")
@@ -81,6 +89,7 @@ async def _exchange(proc, prompt, shape, work, home):
 
     await send("initialize", {"clientInfo":{"name":"aevora_images","version":"1"}}, 1)
     image = thread = None
+    progress = ImageTurn()
     while raw := await proc.stdout.readline():
         event = json.loads(raw)
         if "error" in event or ("method" in event and "id" in event):
@@ -97,13 +106,22 @@ async def _exchange(proc, prompt, shape, work, home):
             await send("turn/start", dict(threadId=thread, input=[dict(type="text",
                 text=f"Generate one {shape} image using image generation: {prompt}")]), 3)
         elif thread and params.get("threadId") == thread:
+            if method in ("item/started", "item/completed"):
+                progress.observe(method, params["item"])
             if method == "item/completed" and params["item"]["type"] == "imageGeneration":
+                if progress.failure:
+                    if progress.outputs > 1:
+                        raise ValueError("ambiguous image outcome")
+                    continue
                 if image is not None:
                     raise ValueError("multiple outputs")
                 image = _artifact(params["item"], work, home)
             if method == "turn/completed":
-                if params["turn"]["status"] != "completed" or not image:
-                    raise ValueError("missing output")
+                progress.finish(params["turn"])
+                if params["turn"]["status"] != "completed":
+                    raise ImageSourceError("CLI 任务未完成，请核对独立登录和账户额度。")
+                if not image:
+                    raise ImageSourceError("CLI 已完成但没有返回图片，请确认该账户和模型支持生图。")
                 return image
     raise ValueError("CLI disconnected")
 
@@ -133,3 +151,26 @@ async def generate(cfg, prompt, shape):
         if cfg["provider"] == "images":
             return await asyncio.to_thread(images_request, cfg, prompt, shape)
         return await codex_request(prompt, shape)
+
+
+async def render_jpeg(settings, cfg, prompt, shape, *, persona_id, turn_id=None):
+    async with asyncio.timeout(150):
+        try:
+            return await _render_once(settings, cfg, prompt, shape)
+        except QuotaExhausted as exc:
+            if cfg["provider"] != "codex":
+                raise
+            await asyncio.to_thread(after_rejection, settings, persona_id, cfg, exc.reset, turn_id)
+            return await _render_once(settings, cfg, prompt, shape)
+
+
+async def _render_once(settings, cfg, prompt, shape):
+    from . import daily_tool_images, tool_packages
+
+    if cfg["provider"] == "images":
+        key = await asyncio.to_thread(tool_packages._load_secret, settings, cfg["api_key"])
+        if not key:
+            raise ValueError("missing API key")
+        cfg = dict(cfg, api_key=key)
+    raw = await generate(cfg, prompt, shape)
+    return await asyncio.to_thread(daily_tool_images.encode_image_bytes, raw)

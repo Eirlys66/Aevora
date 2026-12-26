@@ -98,11 +98,9 @@ async def draw(run, args, count):
     fingerprint = hashlib.sha256(json.dumps([prompt,shape]).encode()).hexdigest()
     cfg, job = preferences.reserve(run.conn, run.persona_id, run.turn_id, wake, fingerprint, run.attempt_id)
     if not job.get("asset_id"):
-        if cfg["provider"] == "images":
-            from . import tool_packages
-            cfg["api_key"] = tool_packages._load_secret(run.settings, cfg["api_key"])
-        raw = await providers.generate(cfg, prompt, shape)
-        data = await asyncio.to_thread(daily_tool_images.encode_image_bytes, raw)
+        data = await providers.render_jpeg(run.settings, cfg, prompt, shape,
+                                           persona_id=run.persona_id, turn_id=run.turn_id)
+        job.update(provider=cfg["provider"], backup=bool(cfg.get("_backup")))
         asset = await asyncio.to_thread(daily_assets.register_generated_asset, run.settings,
                                         run.persona_id, run.conversation_id, data=data, mime_type="image/jpeg")
         job.update(asset_id=asset["id"], state="ready")

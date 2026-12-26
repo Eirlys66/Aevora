@@ -77,11 +77,16 @@ const assert = require('node:assert/strict');
         sent_at: '2026-12-16T00:00:00Z',
       })),
     }}));
-    let saved;
+    let saved, trials = 0;
+    await page.route('**/api/daily/personas/p1/image-settings/preview', route => {
+      assert.deepEqual(route.request().postDataJSON(), {preview_token:'ticket'+trials});
+      trials++;
+      return route.fulfill({json:{image:'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aK0sAAAAASUVORK5CYII=', elapsed_ms:1234, backup:trials===2}});
+    });
     await page.route('**/api/daily/personas/p1/image-settings', route => {
       if (route.request().method() === 'PUT') saved = route.request().postDataJSON();
       return route.fulfill({json:{album:false,generate:false,wake:false,provider:'codex',
-        daily_limit:3,base_url:'',model:'',cli_ready:false,has_key:false,...saved,api_key:undefined}});
+        daily_limit:3,base_url:'',model:'',cli_ready:true,backup_enabled:false,backup_limit:3,backup_used:Math.max(0,trials-1),codex_reset_at:null,has_key:!!saved,preview_token:'ticket'+trials,used_today:trials,...saved,api_key:undefined}});
     });
     await page.evaluate(() => window.showAlbum());
     await page.getByText('人格回看与生图').click();
@@ -91,10 +96,43 @@ const assert = require('node:assert/strict');
     await page.getByLabel('接口根地址').fill('https://images.example.org/v1');
     await page.getByLabel('生图模型').fill('test');
     await page.getByLabel('API 密钥').fill('test-key');
+    const preview = page.getByRole('button', {name:'试画一张'});
+    await expect(preview).toBeDisabled();
     await page.getByText('保存图片设置').click();
     await expect(page.getByText('已保存，下轮生效')).toBeVisible();
     assert(saved.album && saved.generate && !saved.wake && saved.api_key === 'test-key');
+    assert(!('preview_token' in saved));
     await expect(page.getByLabel('API 密钥')).toHaveValue('');
+    page.once('dialog', dialog => dialog.dismiss());
+    await preview.click();
+    assert.equal(trials, 0);
+    page.once('dialog', dialog => dialog.accept());
+    await preview.click();
+    await expect(page.getByText('试画成功（1.2 秒）')).toBeVisible();
+    await expect(page.getByAltText('生图来源试画结果')).toBeVisible();
+    await expect(page.getByText('今日 1 / 3')).toBeVisible();
+    assert.equal(trials, 1);
+    await page.getByLabel('生图来源').selectOption('codex');
+    const fallback = page.getByLabel('Codex 额度用完后自动使用备用 API');
+    await expect(fallback).not.toBeChecked();
+    await fallback.check();
+    await page.getByLabel('备用 API 每日上限').fill('1');
+    await expect(preview).toBeDisabled();
+    await page.getByText('保存图片设置').click();
+    await expect(page.getByText('已保存，下轮生效')).toBeVisible();
+    assert(saved.backup_enabled && saved.backup_limit === 1);
+    assert(!('backup_used' in saved) && !('codex_reset_at' in saved));
+    page.once('dialog', async dialog => {
+      assert(dialog.message().includes('备用 API'));
+      await dialog.accept();
+    });
+    await preview.click();
+    await expect(page.getByText('备用 API · 试画成功（1.2 秒）')).toBeVisible();
+    await expect(page.getByText(/其中备用 API 1 次/)).toBeVisible();
+    assert.equal(trials, 2);
+    await page.getByLabel('生图模型').fill('different');
+    await expect(preview).toBeDisabled();
+    await expect(page.getByAltText('生图来源试画结果')).toHaveCount(0);
     await page.getByText('人格回看与生图').click();
     await expect(page.locator('.daily-album-cell')).toHaveCount(2);
     await page.locator('.daily-album-cell').last().click();
@@ -111,7 +149,7 @@ const assert = require('node:assert/strict');
     await page.locator('.daily-album-cell').first().click();
     await expect(page.locator('.daily-album-lightbox [role="alert"]')).toContainText('原图加载失败');
     assert.deepEqual(errors, []);
-    console.log('附件浏览器检查 8 组通过：屏外不请求、进入视区加载、刷新复用、人格隔离、卸载回收、观察器清理、图片设置、同图分次原文及跳转；无页面异常。');
+    console.log('附件浏览器检查 9 组通过：屏外不请求、进入视区加载、刷新复用、人格隔离、卸载回收、观察器清理、图片设置、手动试画、同图分次原文及跳转；无页面异常。');
   } finally {
     await browser?.close();
     server.closeAllConnections();

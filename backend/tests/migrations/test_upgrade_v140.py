@@ -54,6 +54,8 @@ def test_preservation_structure_parity_and_no_write_replay(old139, tmp_path):
     load_upgrade(144).upgrade(old139)
     load_upgrade(145).upgrade(old139)
     load_upgrade(146).upgrade(old139)
+    load_upgrade(147).upgrade(old139)
+    load_upgrade(148).upgrade(old139)
     init_db(old139)
 
 

@@ -307,3 +307,12 @@
 }
 .album-options-foot button { min-height: 36px; padding: 0 16px; }
 .album-options-notice { font-size: 12px; color: var(--dm-muted, #6c6a5d); }
+.album-preview {
+  border: 1px solid var(--dm-line, rgba(162, 130, 67, 0.34));
+  border-radius: 10px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.album-preview:disabled { opacity: .55; cursor: default; }
+.album-preview-result { width: min(100%, 240px); border-radius: 12px; }

@@ -22,7 +22,7 @@ type AppRoute =
   | { page: "starcore" }
   | { page: "daily-home" }
   | { page: "daily-album" }
-  | { page: "daily-persona"; personaId: string; conversationId?: string; messageId?: string; panel?: "models"|"memoryCenter"; memoryKind?: "batch"|"topic"; item?:string; settings?:"memory" }
+  | { page: "daily-persona"; personaId: string; conversationId?: string; messageId?: string; panel?: "models"|"memoryCenter"|"tools"; memoryKind?: "batch"|"topic"; item?:string; settings?:"memory"; packageId?: string; section?: "experiences"; expTab?: "personal"|"shared"|"proposed"|"inactive" }
   | { page: "workspace"; tab: WorkspaceTab; personaId?: string; creationId?: string };
 
 function readRoute(): AppRoute {
@@ -55,7 +55,24 @@ function readRoute(): AppRoute {
     try {
       const personaId = decodeURIComponent(route.slice("/daily/".length));
       const params = new URLSearchParams(query);
-      if (personaId) return { page: "daily-persona", personaId, conversationId: params.get("conversation") || undefined, messageId: params.get("message") || undefined, panel: ["models","memoryCenter"].includes(params.get("panel")??"") ? params.get("panel") as "models"|"memoryCenter" : undefined, memoryKind: ["batch","topic"].includes(params.get("kind")??"") ? params.get("kind") as "batch"|"topic" : undefined, item: params.get("item")||undefined, settings: params.get("settings")==="memory"?"memory":undefined };
+      const rawPanel = params.get("panel") ?? "";
+      const rawExpTab = params.get("exp_tab") ?? "";
+      const expTab = (["personal", "shared", "proposed", "inactive"].includes(rawExpTab)
+        ? rawExpTab
+        : undefined) as "personal" | "shared" | "proposed" | "inactive" | undefined;
+      if (personaId) return {
+        page: "daily-persona",
+        personaId,
+        conversationId: params.get("conversation") || undefined,
+        messageId: params.get("message") || undefined,
+        panel: ["models", "memoryCenter", "tools"].includes(rawPanel) ? rawPanel as "models" | "memoryCenter" | "tools" : undefined,
+        memoryKind: ["batch", "topic"].includes(params.get("kind") ?? "") ? params.get("kind") as "batch" | "topic" : undefined,
+        item: params.get("item") || undefined,
+        settings: params.get("settings") === "memory" ? "memory" : undefined,
+        packageId: params.get("package_id") || undefined,
+        section: params.get("section") === "experiences" ? "experiences" : undefined,
+        expTab,
+      };
     } catch {
       return { page: "daily-home" };
     }
@@ -224,11 +241,12 @@ function WorkspaceApp() {
       /> : route.page === "daily-album" ? <DailyHomeAlbum
         onOpenMessage={(personaId, conversationId, messageId) => navigate(`/daily/${encodeURIComponent(personaId)}?${new URLSearchParams({ conversation: conversationId, message: messageId })}`)}
       /> : route.page === "daily-persona" ? <DailyArea
-        key={`${route.personaId}:${route.conversationId ?? ""}:${route.messageId ?? ""}:${route.panel??""}:${route.item??""}:${route.settings??""}`}
+        key={`${route.personaId}:${route.conversationId ?? ""}:${route.messageId ?? ""}:${route.panel??""}:${route.item??""}:${route.settings??""}:${route.packageId??""}:${route.section??""}:${route.expTab??""}`}
         personaId={route.personaId}
         initialConversationId={route.conversationId}
         initialMessageId={route.messageId}
         initialPanel={route.panel} initialMemoryKind={route.memoryKind} initialMemoryId={route.item} initialSettings={route.settings}
+        initialPackageId={route.packageId} initialSection={route.section} initialExpTab={route.expTab}
         onBack={() => navigate("/daily")}
         onError={setError}
       /> : workspaceTab === "studio" ? <WorkspaceStudioShell initialPersonaId={route.personaId} initialCreationId={route.creationId} /> : workspaceTab === "gallery" ? <WorkspaceGalleryShell /> : <div className={`cols view-${view}${workspaceFocus ? " cols-focused" : ""}`}>

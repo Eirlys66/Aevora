@@ -25,6 +25,8 @@ const KIND_LABELS: Record<string, string> = {
   cognition: "月度认知整理",
   user_profile: "共享用户近况",
   letter: "暗房信箱",
+  image_switch: "备用生图",
+  tool_experience: "工具经验",
 };
 
 const TOOL_STATUS_LABELS: Record<string, string> = {
@@ -504,6 +506,8 @@ export default function StarcoreActivities() {
           <option value="atomic">原子记忆整理</option>
           <option value="nightly">夜间主题整理</option>
           <option value="cognition">月度认知整理</option>
+          <option value="image_switch">备用生图</option>
+          <option value="tool_experience">工具经验</option>
           <option value="user_profile">共享用户近况</option>
           <option value="letter">暗房信箱</option>
         </select>
@@ -616,7 +620,7 @@ export default function StarcoreActivities() {
                     )}
                     {item.kind !== "wake" && item.target && (
                       <a href={`#${item.target}`}>
-                        {item.kind === "letter" ? "前往信箱" : "查看记忆"}{" "}
+                        {item.kind === "letter" ? "前往信箱" : item.kind === "tool_experience" ? "查看经验" : "查看记忆"}{" "}
                         <span aria-hidden="true">→</span>
                       </a>
                     )}

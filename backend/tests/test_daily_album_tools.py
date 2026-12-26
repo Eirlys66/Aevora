@@ -246,3 +246,79 @@ def test_image_settings_exposes_used_today_and_cli_issue(client, settings, monke
     r1 = client.get(f"/api/daily/personas/{persona['id']}/image-settings")
     assert r1.status_code == 200
     assert r1.json()["used_today"] == 1
+
+
+@pytest.mark.parametrize("source", ["codex", "images"])
+def test_preview_without_autonomy(client, settings, monkeypatch, source, tmp_path):
+    pid = client.post("/api/daily/personas", json={"label":"试画"}).json()["id"]
+    monkeypatch.setattr(prefs, "cli_paths", lambda: (tmp_path, tmp_path))
+    path = enable(client, pid, generate=False, album=False, provider=source, daily_limit=2)
+    calls = []
+
+    async def generate(cfg, prompt, shape):
+        calls.append((cfg["provider"], prompt, shape, cfg["api_key"]))
+        return base64.b64decode(photo()["data"])
+
+    monkeypatch.setattr(providers, "generate", generate)
+    ticket = {"preview_token":client.get(path).json()["preview_token"]}
+    with closing(connect(settings.db_path)) as conn:
+        count = conn.execute("SELECT COUNT(*) FROM daily_assets").fetchone()[0]
+        assert client.post(path+"/preview", json={**ticket,"prompt":"private"}).status_code == 422
+        result = client.post(path+"/preview", json=ticket)
+        assert result.status_code == 200 and result.headers["cache-control"] == "no-store"
+        assert base64.b64decode(result.json()["image"]).startswith(b"\xff\xd8")
+        assert conn.execute("SELECT COUNT(*) FROM daily_assets").fetchone()[0] == count
+        assert not conn.execute("SELECT key FROM meta WHERE key LIKE 'image_job:%'").fetchone()
+        assert client.post(path+"/preview", json=ticket).status_code == 422
+    assert len(calls) == 1 and calls[0][:3] == (source,"白纸中央的蓝色水彩圆形，白色背景，无文字。","square")
+    if source == "images":
+        assert calls[0][3] == "test-secret"
+    view = client.get(path).json()
+    assert not view["generate"] and view["used_today"] == 1
+    client.put(path, json={"model":"new-model"})
+    assert client.post(path+"/preview",json={"preview_token":view["preview_token"]}).status_code == 422
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("error", [TimeoutError(), ValueError("test-secret")])
+def test_preview_failure_consumes_shared_quota(client, settings, monkeypatch, error):
+    pid = client.post("/api/daily/personas", json={"label":"失败试画"}).json()["id"]
+    path = enable(client, pid)
+
+    async def fail(*args):
+        raise error
+
+    monkeypatch.setattr(providers, "generate", fail)
+    result = client.post(path+"/preview",json={"preview_token":client.get(path).json()["preview_token"]})
+    assert "error" in result.json() and "test-secret" not in result.text
+    assert ("超时" in result.json()["error"]) == isinstance(error, TimeoutError)
+    with closing(connect(settings.db_path)) as conn, pytest.raises(InvalidRequest, match="次数"):
+        prefs.reserve(conn, pid, "turn-1", False, "hash", "attempt")
+
+
+def test_parallel_preview_reservations(client, settings):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    pid = client.post("/api/daily/personas", json={"label":"并发试画"}).json()["id"]
+    path = enable(client, pid, daily_limit=3)
+    token = client.get(path).json()["preview_token"]
+    gate = Barrier(2)
+
+    def attempt():
+        gate.wait(timeout=5)
+        try:
+            prefs.reserve_preview(settings, pid, token)
+        except InvalidRequest:
+            return False
+        return True
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        workers = [pool.submit(attempt) for _ in range(2)]
+        assert sorted(worker.result() for worker in workers) == [False, True]
+    assert client.get(path).json()["used_today"] == 1
+
+
+def test_cli_file_id_is_not_a_delivered_image(tmp_path):
+    with pytest.raises(providers.ImageSourceError, match="文件编号"):
+        providers._artifact({"status":"completed", "fileId":"opaque"}, tmp_path, tmp_path)

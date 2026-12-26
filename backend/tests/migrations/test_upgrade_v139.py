@@ -55,6 +55,8 @@ def test_upgrade_preserves_source_and_read_state_and_replays_without_writes(old_
     load_upgrade(144).upgrade(old_v138)
     load_upgrade(145).upgrade(old_v138)
     load_upgrade(146).upgrade(old_v138)
+    load_upgrade(147).upgrade(old_v138)
+    load_upgrade(148).upgrade(old_v138)
     init_db(old_v138)
 
 

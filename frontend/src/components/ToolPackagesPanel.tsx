@@ -1,23 +1,37 @@
 import { FormEvent, useEffect, useState } from "react";
 import * as api from "../api";
 import type { DailyToolPackage } from "../api";
+import { ToolExperiencesSection } from "./ToolExperiencesSection";
 import "./ToolPackagesPanel.css";
 
-type Props = { personaId: string; onError: (message: string | null) => void };
-type Preference = { enabled: boolean; fixed_injection: boolean; allowed_tools: string[] };
+type Props = {
+  personaId: string;
+  initialPackageId?: string;
+  initialSection?: "experiences";
+  initialExpTab?: "personal" | "shared" | "proposed" | "inactive";
+  onError: (message: string | null) => void;
+};
+type Preference = { enabled: boolean; fixed_injection: boolean; on_demand: boolean; allowed_tools: string[] };
 
 const AUTO_COLLAPSE_THRESHOLD = 6;
 
 function isPackageDirty(item: DailyToolPackage, pref: Preference): boolean {
   if (pref.enabled !== item.persona_enabled) return true;
   if (pref.fixed_injection !== item.fixed_injection) return true;
+  if (pref.on_demand !== Boolean(item.on_demand)) return true;
   const orig = item.tools.filter((t) => t.allowed).map((t) => t.name).sort();
   const next = [...pref.allowed_tools].sort();
   if (orig.length !== next.length) return true;
   return orig.some((name, idx) => name !== next[idx]);
 }
 
-export default function ToolPackagesPanel({ personaId, onError }: Props) {
+export default function ToolPackagesPanel({
+  personaId,
+  initialPackageId,
+  initialSection,
+  initialExpTab,
+  onError,
+}: Props) {
   const [packages, setPackages] = useState<DailyToolPackage[]>([]);
   const [preferences, setPreferences] = useState<Record<string, Preference>>({});
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
@@ -28,6 +42,9 @@ export default function ToolPackagesPanel({ personaId, onError }: Props) {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
+  const missingTargetNotice =
+    !loading && Boolean(initialPackageId) && !packages.some((item) => item.id === initialPackageId);
+
   async function refresh() {
     setLoading(true);
     try {
@@ -36,6 +53,7 @@ export default function ToolPackagesPanel({ personaId, onError }: Props) {
       setPreferences(Object.fromEntries(items.map((item) => [item.id, {
         enabled: item.persona_enabled,
         fixed_injection: item.fixed_injection,
+        on_demand: Boolean(item.on_demand),
         allowed_tools: item.tools.filter((tool) => tool.allowed).map((tool) => tool.name),
       }])));
       setExpandedTools((prev) => {
@@ -75,6 +93,7 @@ export default function ToolPackagesPanel({ personaId, onError }: Props) {
         [item.id]: {
           enabled: updated.persona_enabled,
           fixed_injection: updated.fixed_injection,
+          on_demand: Boolean(updated.on_demand),
           allowed_tools: updated.tools.filter((tool) => tool.allowed).map((tool) => tool.name),
         },
       }));
@@ -177,6 +196,12 @@ export default function ToolPackagesPanel({ personaId, onError }: Props) {
         </form>
       )}
 
+      {missingTargetNotice && (
+        <p className="daily-model-error tp-alert" role="status">
+          通知指向的工具包已不存在或当前不可用，已为您展示当前可用工具包。
+        </p>
+      )}
+
       {loading ? (
         <div className="tp-empty">正在刷新工具目录…</div>
       ) : !packages.length ? (
@@ -184,7 +209,7 @@ export default function ToolPackagesPanel({ personaId, onError }: Props) {
       ) : (
         <div className="tp-list">
           {packages.map((item) => {
-            const pref = preferences[item.id] ?? { enabled: false, fixed_injection: false, allowed_tools: [] };
+            const pref = preferences[item.id] ?? { enabled: false, fixed_injection: false, on_demand: false, allowed_tools: [] };
             const allowedSet = new Set(pref.allowed_tools);
             const selectedCount = item.tools.filter((t) => allowedSet.has(t.name)).length;
             const totalCount = item.tools.length;
@@ -209,7 +234,7 @@ export default function ToolPackagesPanel({ personaId, onError }: Props) {
                   <div className="tp-card-title-group">
                     <strong>{item.label}</strong>
                     <span className={`tp-pill ${pref.enabled ? "tp-pill--on" : "tp-pill--off"}`}>
-                      {pref.enabled ? "已启用" : "未启用"}
+                      {pref.enabled ? (pref.on_demand ? "按需加载" : "常驻启用") : "未启用"}
                     </span>
                     <span className="tp-pill tp-pill--count">
                       已选 {selectedCount} / {totalCount}
@@ -233,10 +258,22 @@ export default function ToolPackagesPanel({ personaId, onError }: Props) {
                     onChange={(e) => update(item.id, {
                       enabled: e.target.checked,
                       fixed_injection: e.target.checked ? pref.fixed_injection : false,
+                      on_demand: e.target.checked ? pref.on_demand : false,
                     })}
                   />
                   <span>允许当前人格调用此工具包</span>
                 </label>
+
+                {pref.enabled && (
+                  <label className="tp-enable-row">
+                    <input
+                      type="checkbox"
+                      checked={pref.on_demand}
+                      onChange={(e) => update(item.id, { on_demand: e.target.checked })}
+                    />
+                    <span>收进按需目录（只在目录展示 1 行简介，不展开进工具列表、不破坏缓存前缀；需要时按需查参数或直接通过 call_package_tool 调用）</span>
+                  </label>
+                )}
 
                 <div className="tp-tools-box">
                   <div className="tp-tools-head">
@@ -334,6 +371,15 @@ export default function ToolPackagesPanel({ personaId, onError }: Props) {
                     </>
                   )}
                 </div>
+
+                <ToolExperiencesSection
+                  personaId={personaId}
+                  packageId={item.id}
+                  packageLabel={item.label}
+                  tools={item.tools}
+                  initialOpen={initialSection === "experiences" && initialPackageId === item.id}
+                  initialTab={initialPackageId === item.id && initialExpTab ? initialExpTab : "personal"}
+                />
 
                 <div className="tp-actions">
                   <button

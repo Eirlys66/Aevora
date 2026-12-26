@@ -38,5 +38,5 @@ def test_cognition_introspect_upgrade(old139, tmp_path):
         init_db(old139)
     from test_upgrade_v144 import mod as upgrade144
     upgrade144.upgrade(old139)
-    from migration_fixtures import load_upgrade as _lu145; _lu145(145).upgrade(old139); _lu145(146).upgrade(old139)
+    from migration_fixtures import load_upgrade as _lu145; _lu145(145).upgrade(old139); _lu145(146).upgrade(old139); _lu145(147).upgrade(old139); _lu145(148).upgrade(old139)
     init_db(old139)

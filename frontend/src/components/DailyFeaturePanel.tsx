@@ -18,6 +18,9 @@ type Props = {
   promptKey: string;
   initialKind: MemoryKind;
   initialSelection?: MemoryLink;
+  initialPackageId?: string;
+  initialSection?: "experiences";
+  initialExpTab?: "personal" | "shared" | "proposed" | "inactive";
   onCoreUpdated: (updated: DailyPersona) => void;
   registerMemoryGuard: (guard: () => boolean) => void;
   onModels: () => void;
@@ -41,7 +44,7 @@ const PANEL_TITLES: Record<Exclude<DailyPanel, "models">, string> = {
   album: "相册",
 };
 
-export default function DailyFeaturePanel({ panel, personaId, conversationId, conversations, promptKey, initialKind, initialSelection, onCoreUpdated, registerMemoryGuard, onModels, onOpenPrompts, jumpToMessage, closePanel, onError }: Props) {
+export default function DailyFeaturePanel({ panel, personaId, conversationId, conversations, promptKey, initialKind, initialSelection, initialPackageId, initialSection, initialExpTab, onCoreUpdated, registerMemoryGuard, onModels, onOpenPrompts, jumpToMessage, closePanel, onError }: Props) {
   return <ChatOverlay title={PANEL_TITLES[panel]} onClose={closePanel}>
         <section className={`daily-modal${panel === "worldbook" ? " daily-modal--worldbook" : ["memoryCenter", "topicDigest"].includes(panel) ? " daily-modal--memory" : ""}`}>
           <header><h2>{PANEL_TITLES[panel]}</h2><button className="daily-icon-btn" onClick={closePanel}>×</button></header>
@@ -64,7 +67,16 @@ export default function DailyFeaturePanel({ panel, personaId, conversationId, co
             key={personaId} personaId={personaId}
             conversations={conversations} onError={onError} onJumpToMessage={jumpToMessage}
           />}
-          {panel === "tools" && personaId && <ToolPackagesPanel key={personaId} personaId={personaId} onError={onError} />}
+          {panel === "tools" && personaId && (
+            <ToolPackagesPanel
+              key={personaId}
+              personaId={personaId}
+              initialPackageId={initialPackageId}
+              initialSection={initialSection}
+              initialExpTab={initialExpTab}
+              onError={onError}
+            />
+          )}
         </section>
       </ChatOverlay>;
 }

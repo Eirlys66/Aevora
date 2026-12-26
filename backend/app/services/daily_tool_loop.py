@@ -488,6 +488,8 @@ class _MemoryToolRun:
                 "model": self.profile["model"],
                 "reasoning_effort": self.profile.get("reasoning_effort", "default"),
             }
+            if self.profile.get("provider") == "chatgpt_subscription" and "_chatgpt_cache" in response:
+                usage_payload["chatgpt_cache"] = response["_chatgpt_cache"]
             if request_phase:
                 usage_payload["phase"] = request_phase
             if previous_tools:
