@@ -31,6 +31,7 @@
 from __future__ import annotations
 
 from ..clock import iso_utc
+from . import daily_persona_activity as activity_gate
 
 import hashlib
 import json
@@ -441,10 +442,11 @@ def claim_jobs(settings: Settings, *, limit: int = 4, worker_id: str = "recall-i
             _retire_legacy_jobs_tx(conn, now)
             candidates = conn.execute(
                 "SELECT id FROM daily_recall_index_jobs "
-                "WHERE (status IN ('pending','retry') "
+                "WHERE NOT EXISTS (SELECT 1 FROM meta WHERE key='persona_paused:' || daily_recall_index_jobs.persona_id) "
+                "AND ((status IN ('pending','retry') "
                 "       AND (next_retry_at IS NULL OR next_retry_at<=?) "
                 "       AND (lease_until IS NULL OR lease_until<?)) "
-                "   OR (status='running' AND lease_until IS NOT NULL AND lease_until<?) "
+                "   OR (status='running' AND lease_until IS NOT NULL AND lease_until<?)) "
                 "ORDER BY created_at LIMIT ?",
                 (now, now, now, limit),
             ).fetchall()
@@ -499,6 +501,13 @@ def run_index_round(settings: Settings, *, limit: int = 4) -> dict[str, int]:
 
 def run_job(settings: Settings, job: dict[str, Any]) -> str:
     """执行单个索引任务，返回结果分类（succeeded/retry/failed/superseded/lost）。"""
+    with activity_gate.activity(settings, job["persona_id"], "index") as allowed:
+        if not allowed:
+            return "lost"
+        return _run_active_job(settings, job)
+
+
+def _run_active_job(settings, job):
     job_id = str(job["id"])
     token = str(job["_token"])
     source_kind = str(job["source_kind"])
@@ -982,8 +991,9 @@ def backfill_missing_self_awareness(settings: Settings, *, limit: int = 200) -> 
     conn = connect(settings.db_path)
     try:
         rows = conn.execute(
-            "SELECT s.id FROM daily_self_awareness s "
+            "SELECT s.id, s.persona_id FROM daily_self_awareness s "
             "WHERE s.status='active' AND s.current_revision_id IS NOT NULL "
+            "AND NOT EXISTS (SELECT 1 FROM meta WHERE key='persona_paused:' || s.persona_id) "
             "AND NOT EXISTS ("
             "  SELECT 1 FROM daily_core_memory_t3_links l "
             "  JOIN daily_core_memories cm ON cm.id = l.core_memory_id "
@@ -1004,6 +1014,8 @@ def backfill_missing_self_awareness(settings: Settings, *, limit: int = 200) -> 
         count = 0
         with tx(conn):
             for r in rows:
+                if not activity_gate.enabled(conn, r["persona_id"]):
+                    continue
                 if enqueue_for_self_awareness(conn, settings, str(r["id"])):
                     count += 1
         return count
@@ -1054,6 +1066,8 @@ def requeue_stale_models(settings: Settings) -> dict[str, int]:
                     or str(src["sha256"]) != str(row["body_sha256"]):
                 continue
             with tx(conn):
+                if not activity_gate.enabled(conn, row["persona_id"]):
+                    continue
                 existing = conn.execute(
                     "SELECT id, status FROM daily_recall_index_jobs "
                     "WHERE source_kind=? AND entity_id=? AND target_revision_id=? "

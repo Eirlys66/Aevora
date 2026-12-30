@@ -155,7 +155,18 @@ def _seed_corpus(client, settings) -> dict[str, Any]:
     id_map: dict[str, str] = {}
     rev_map: dict[str, str] = {}
 
-    with closing(connect(settings.db_path)) as conn, tx(conn):
+    # 同分向量按 entity_id 决胜。按语料顺序固定原子编号，避免 C06 的
+    # 低阈值干扰项随机落在前 20 之外，令阈值对照变成候选缺失。
+    original_id = atomic_svc.new_id
+    ordinals = iter(range(len(spec_items)))
+
+    def corpus_id(prefix: str) -> str:
+        if prefix == "atom":
+            return f"atom_{next(ordinals):024x}"
+        return original_id(prefix)
+
+    with closing(connect(settings.db_path)) as conn, tx(conn), pytest.MonkeyPatch.context() as patch:
+        patch.setattr(atomic_svc, "new_id", corpus_id)
         conn.execute('PRAGMA defer_foreign_keys = ON')
         conn.execute(
             "INSERT INTO daily_distillations "
@@ -566,7 +577,9 @@ def test_m1_recall_baseline_and_sensitivity(client, settings):
     assert {r["id"]: r for r in sweep_limit_8}["C08_duplicate_summaries_crowding"]["auto"]["target_hit"] is True
     assert {r["id"]: r for r in sweep_limit_8}["C12_rerank_unavailable_single_path"]["auto"]["injected"] == []
     # Lowering threshold to 0.45 causes false recall on C06 unrelated chitchat & distractor leakage on C07
-    assert {r["id"]: r for r in sweep_thr_045}["C06_unrelated_chitchat"]["auto"]["false_recall"] is True
+    chitchat = {r["id"]: r for r in sweep_thr_045}["C06_unrelated_chitchat"]["auto"]
+    assert chitchat["false_recall"] is True
+    assert "atom_cat" in chitchat["injected"]
     assert {r["id"]: r for r in sweep_thr_045}["C07_related_but_different_event"]["auto"]["distractor_count"] >= 1
 
     dump_path = os.environ.get("AEVORA_M1_DUMP")

@@ -60,6 +60,13 @@ GROUPS = {
         "review_creation", "set_creation_visibility", "archive_creation",
         "ask_codex", "read_codex_chat", "get_codex_status", "interrupt_codex", "share_creation",
     })),
+    "reading": ("列车读书室共读工具：查看已授权共读书籍、恢复阅读前情、在防剧透边界内读正文和检索、查看与回复批注、更新本人进度及留书签", frozenset({
+        "reading_list_books", "reading_get_context", "reading_read_range", "reading_search",
+        "reading_list_notes", "reading_write_note", "reading_update_progress", "reading_leave_bookmark",
+        "reading_write_journal", "reading_list_journals", "reading_set_willingness",
+        "reading_list_invitations", "reading_send_invitation", "reading_respond_invitation",
+        "reading_get_stats", "reading_add_memorial_item",
+    })),
     "tool_experience": ("管理自己的外部工具使用经验，包括记录经过实际验证的操作技巧、查询大致用法、修订错误经验和停用过时经验", frozenset({
         "save_tool_experience", "list_tool_experiences",
         "revise_tool_experience", "retire_tool_experience",

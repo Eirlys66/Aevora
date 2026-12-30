@@ -239,6 +239,7 @@ class _MemoryToolRun:
             self.exec_names = set(daily_executor.EXEC_TOOL_NAMES)
         self.read_grants: set[tuple[str, str, int]] = set()
         self.topic_read_grants: set[str] = set()
+        self.reading_contexts: set[tuple[str, str, str, int]] = set()
         self.emotion_read_budget = {"used": 0}
         self.self_awareness_read_budget = {"used": 0}
         self.core_memory_read_budget = {"used": 0}
@@ -835,7 +836,7 @@ class _MemoryToolRun:
                 self.settings, self.persona_id, self.conversation_id, self.turn_id, self.memory_call_ordinal, call,
                 self.read_grants, self.topic_read_grants, available_reads, self.emotion_read_budget,
                 self.self_awareness_read_budget, self.core_memory_read_budget, self.memory_source_read_budget,
-                self.worldbook_snapshot,
+                self.worldbook_snapshot, self.reading_contexts,
             )
             if tool_name in daily_web_tools.TOOL_NAMES or tool_name in {"read_memory_sources", "list_memories", "list_topic_digests", "preview_creation"}:
                 # HTTP, local T0 scanning, and isolated browser preview must not block the stream.

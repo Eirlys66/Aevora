@@ -26,6 +26,7 @@ ROLE_TITLES = {
     "nightly_processing": "夜间整理模型",
     "cognition_processing": "认知处理模型",
     "user_profile": "用户近况维护模型",
+    "reading_processing": "阅读整理模型",
     "embedding": "向量模型",
     "reranker": "重排模型",
 }
@@ -126,7 +127,7 @@ def validate_provider_wall(profile: dict[str, Any], role: str) -> tuple[dict[str
     if role in {"embedding", "reranker"} or not profile.get("model") or not profile.get("base_url"):
         return None, ""
     _, hard = validate_token_limits(profile, retain=role in {"assistant_primary", "assistant_secondary"})
-    reserve = {"memory_processing": 8_000, "cognition_processing": 8_000, "user_profile": 4_096}.get(role, OUTPUT_RESERVE_TOKENS)
+    reserve = {"memory_processing": 8_000, "cognition_processing": 8_000, "reading_processing": 8_000, "user_profile": 4_096}.get(role, OUTPUT_RESERVE_TOKENS)
     window, source = resolve_model_window(profile)
     if window is None:
         log.warning("%s role=%s hard_input_tokens=%s", WINDOW_FALLBACK_NOTICE, role, hard)
@@ -219,7 +220,7 @@ def list_profiles(settings: Settings) -> list[dict[str, Any]]:
             } if role in chatgpt_connections.CHAT_ROLES else None,
             "enabled": bool(profile.get("model") and profile.get("base_url")),
             "used_in_daily_chat": role in {
-                "assistant_primary", "assistant_secondary", "memory_processing", "nightly_processing", "cognition_processing", "user_profile", "embedding", "reranker",
+                "assistant_primary", "assistant_secondary", "memory_processing", "nightly_processing", "cognition_processing", "user_profile", "reading_processing", "embedding", "reranker",
             },
             "max_input_tokens": validate_token_limits(profile, retain=role in {"assistant_primary", "assistant_secondary"})[0],
             "hard_input_tokens": validate_token_limits(profile, retain=role in {"assistant_primary", "assistant_secondary"})[1],

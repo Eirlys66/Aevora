@@ -51,6 +51,9 @@ const errors = [];
   const browser = await chromium.launch({ headless: true, args: ['--no-sandbox'] });
 
   let attentionUnread = 1;
+  let readingPage = false;
+  let revision = 1;
+  const receipts = [];
 
   try {
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' });
@@ -60,6 +63,25 @@ const errors = [];
       const ep = url.pathname.replace('/api', '');
       if (ep.includes('/assets/') && ep.endsWith('/file')) {
         await route.fulfill({ status: 200, contentType: 'image/png', body: PNG_1X1 });
+        return;
+      }
+      if (readingPage && ep === '/starcore/attention') {
+        if (req.method() === 'GET') {
+          const offset = Number(url.searchParams.get('offset') || 0);
+          const items = Array.from({ length: offset === 0 ? 50 : 1 }, (_, index) => ({
+            id: `attention:reading:${offset + index}:rev${revision}`,
+            source_type: 'reading_coread', status: 'waiting_confirmation', severity: 'medium',
+            title: `书中讨论 ${offset + index} 版本 ${revision}`, read_at: offset ? null : now,
+            where: '列车读书室', updated_at: now, diagnostics: {},
+          }));
+          await route.fulfill({ json: { total: 51, unread: 1, items } });
+          return;
+        }
+      }
+      if (readingPage && ep === '/starcore/attention/read' && req.method() === 'POST') {
+        receipts.push(...req.postDataJSON().ids);
+        revision++;
+        await route.fulfill({ json: { ok: true } });
         return;
       }
       if (ep === '/starcore/counts') {
@@ -180,6 +202,21 @@ const errors = [];
     await starPage.waitForFunction(() => document.querySelectorAll('.sc-tab-badge').length === 0);
     await homePage.bringToFront();
     await homePage.waitForFunction(() => document.querySelectorAll('.train-signal.is-lit').length === 0);
+
+    // A reply arrives while the previous page's receipt is in flight.
+    readingPage = true;
+    await starPage.bringToFront();
+    await starPage.evaluate(() => window.dispatchEvent(new Event('aevora-notifications-refresh')));
+    await starPage.getByRole('button', { name: '下一页', exact: true }).click();
+    await starPage.getByText('书中讨论 50 版本 1', { exact: false }).waitFor();
+    await starPage.getByRole('button', { name: '已展示项标为已读' }).click();
+    await starPage.getByText('书中讨论 50 版本 2', { exact: false }).waitFor();
+    await starPage.getByRole('button', { name: '已展示项标为已读' }).waitFor();
+    assert.deepEqual(receipts, ['attention:reading:50:rev1']);
+    await starPage.getByRole('button', { name: '上一页', exact: true }).click();
+    await starPage.getByText('书中讨论 0 版本 2', { exact: false }).waitFor();
+    await starPage.close();
+    readingPage = false;
 
     // ── #2 Paste image in DailyComposer ───────────────────────────
     const chatPage = await context.newPage();

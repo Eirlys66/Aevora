@@ -21,6 +21,7 @@ import urllib.parse
 import urllib.request
 from zoneinfo import ZoneInfo
 
+from . import daily_persona_activity as activity_gate
 from ..clock import utcnow, utcnow_iso
 from ..config import Settings
 from ..db import connect, tx
@@ -635,84 +636,87 @@ def dispatch_deferred_runs(
     results: list[dict[str, Any]] = []
     for run in deferred:
         pid = str(run["persona_id"])
-        run_id = str(run["id"])
-        prev_attempts, next_retry_at = _parse_wake_retry(run.get("reason"))
-        if not force and next_retry_at is not None and now < next_retry_at:
-            results.append({"run_id": run_id, "status": "deferred", "reason": "retry_backoff"})
-            continue
-        quotes = json.loads(run["selected_quotes_json"] or "[]")
-        conn = connect(settings.db_path)
-        try:
-            cid = _select_active_conversation(conn, pid)
-            if not cid:
+        with activity_gate.activity(settings, pid, "review") as allowed:
+            if not allowed:
+                continue
+            run_id = str(run["id"])
+            prev_attempts, next_retry_at = _parse_wake_retry(run.get("reason"))
+            if not force and next_retry_at is not None and now < next_retry_at:
+                results.append({"run_id": run_id, "status": "deferred", "reason": "retry_backoff"})
+                continue
+            quotes = json.loads(run["selected_quotes_json"] or "[]")
+            conn = connect(settings.db_path)
+            try:
+                cid = _select_active_conversation(conn, pid)
+                if not cid:
+                    with tx(conn):
+                        conn.execute(
+                            "UPDATE daily_cognition_introspect_runs SET status='skipped', reason='no_active_conversation', updated_at=? "
+                            "WHERE id=? AND status='deferred'",
+                            (utcnow_iso(), run_id),
+                        )
+                    results.append({"run_id": run_id, "status": "skipped", "reason": "no_active_conversation"})
+                    continue
+                if not force and _is_active_conversation_busy(conn, cid, now=now):
+                    results.append({"run_id": run_id, "status": "deferred", "reason": "conversation_busy"})
+                    continue
+                t3_briefs = _load_active_t3_briefs(conn, pid)
                 with tx(conn):
-                    conn.execute(
-                        "UPDATE daily_cognition_introspect_runs SET status='skipped', reason='no_active_conversation', updated_at=? "
+                    if conn.execute(
+                        "SELECT 1 FROM daily_cognition_introspect_runs WHERE persona_id=? AND status IN ('screening','waking') LIMIT 1",
+                        (pid,),
+                    ).fetchone() is not None:
+                        results.append({"run_id": run_id, "status": "deferred", "reason": "another_run_active"})
+                        continue
+                    claimed = conn.execute(
+                        "UPDATE daily_cognition_introspect_runs SET status='waking', conversation_id=?, updated_at=? "
                         "WHERE id=? AND status='deferred'",
-                        (utcnow_iso(), run_id),
-                    )
-                results.append({"run_id": run_id, "status": "skipped", "reason": "no_active_conversation"})
-                continue
-            if not force and _is_active_conversation_busy(conn, cid, now=now):
-                results.append({"run_id": run_id, "status": "deferred", "reason": "conversation_busy"})
-                continue
-            t3_briefs = _load_active_t3_briefs(conn, pid)
-            with tx(conn):
-                if conn.execute(
-                    "SELECT 1 FROM daily_cognition_introspect_runs WHERE persona_id=? AND status IN ('screening','waking') LIMIT 1",
-                    (pid,),
-                ).fetchone() is not None:
-                    results.append({"run_id": run_id, "status": "deferred", "reason": "another_run_active"})
-                    continue
-                claimed = conn.execute(
-                    "UPDATE daily_cognition_introspect_runs SET status='waking', conversation_id=?, updated_at=? "
-                    "WHERE id=? AND status='deferred'",
-                    (cid, utcnow_iso(), run_id),
-                ).rowcount
-                if not claimed:
-                    continue
-        finally:
-            conn.close()
+                        (cid, utcnow_iso(), run_id),
+                    ).rowcount
+                    if not claimed:
+                        continue
+            finally:
+                conn.close()
 
-        try:
-            turn_res = _dispatch_introspect_turn(
-                settings, run_id, pid, cid, quotes, t3_briefs,
-                run_introspect_turn=run_introspect_turn,
-            )
-            turn_id = str((turn_res.get("turn") or {}).get("id") or "")
-            conn = connect(settings.db_path)
             try:
-                with tx(conn):
-                    conn.execute(
-                        "UPDATE daily_cognition_introspect_runs SET status='completed', turn_id=?, updated_at=? WHERE id=?",
-                        (turn_id or None, utcnow_iso(), run_id),
-                    )
-            finally:
-                conn.close()
-            results.append({"run_id": run_id, "status": "completed", "turn_id": turn_id})
-        except Conflict:
-            preserved_reason = _preserve_defer_reason(prev_attempts, "conversation_busy")
-            conn = connect(settings.db_path)
-            try:
-                with tx(conn):
-                    conn.execute(
-                        "UPDATE daily_cognition_introspect_runs SET status='deferred', reason=?, updated_at=? WHERE id=?",
-                        (preserved_reason, utcnow_iso(), run_id),
-                    )
-            finally:
-                conn.close()
-            results.append({"run_id": run_id, "status": "deferred", "reason": preserved_reason})
-        except Exception as exc:
-            log.exception("夜间内省补发失败；run_id=%s persona_id=%s", run_id, pid)
-            conn = connect(settings.db_path)
-            try:
-                with tx(conn):
-                    new_status, new_reason = _record_wake_failure(
-                        conn, run_id, prev_attempts=prev_attempts, exc=exc, now=now,
-                    )
-            finally:
-                conn.close()
-            results.append({"run_id": run_id, "status": new_status, "reason": new_reason, "error": str(exc)[:200]})
+                turn_res = _dispatch_introspect_turn(
+                    settings, run_id, pid, cid, quotes, t3_briefs,
+                    run_introspect_turn=run_introspect_turn,
+                )
+                turn_id = str((turn_res.get("turn") or {}).get("id") or "")
+                conn = connect(settings.db_path)
+                try:
+                    with tx(conn):
+                        conn.execute(
+                            "UPDATE daily_cognition_introspect_runs SET status='completed', turn_id=?, updated_at=? WHERE id=?",
+                            (turn_id or None, utcnow_iso(), run_id),
+                        )
+                finally:
+                    conn.close()
+                results.append({"run_id": run_id, "status": "completed", "turn_id": turn_id})
+            except Conflict:
+                preserved_reason = _preserve_defer_reason(prev_attempts, "conversation_busy")
+                conn = connect(settings.db_path)
+                try:
+                    with tx(conn):
+                        conn.execute(
+                            "UPDATE daily_cognition_introspect_runs SET status='deferred', reason=?, updated_at=? WHERE id=?",
+                            (preserved_reason, utcnow_iso(), run_id),
+                        )
+                finally:
+                    conn.close()
+                results.append({"run_id": run_id, "status": "deferred", "reason": preserved_reason})
+            except Exception as exc:
+                log.exception("夜间内省补发失败；run_id=%s persona_id=%s", run_id, pid)
+                conn = connect(settings.db_path)
+                try:
+                    with tx(conn):
+                        new_status, new_reason = _record_wake_failure(
+                            conn, run_id, prev_attempts=prev_attempts, exc=exc, now=now,
+                        )
+                finally:
+                    conn.close()
+                results.append({"run_id": run_id, "status": new_status, "reason": new_reason, "error": str(exc)[:200]})
     return results
 
 
@@ -733,7 +737,14 @@ def _nightly_failure_count_today(conn, persona_id: str, run_date: str) -> int:
     ).fetchone()[0])
 
 
-def screen_and_introspect_persona(
+def screen_and_introspect_persona(settings, persona_id, **options):
+    with activity_gate.activity(settings, persona_id, "review") as allowed:
+        if not allowed:
+            return {"persona_id": persona_id, "status": "skipped", "reason": "persona_paused"}
+        return _screen_active_persona(settings, persona_id, **options)
+
+
+def _screen_active_persona(
     settings: Settings,
     persona_id: str,
     *,

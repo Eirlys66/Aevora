@@ -49,6 +49,13 @@ if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
   exit 65
 fi
 
+# 分片和 verify 共用提交中的递归清单。是否执行历史节点仍由 pytest 的 suite_policy 决定。
+if ! manifest="$(git -C "$REPO" -c core.quotePath=false ls-tree -r --name-only "$sha" -- backend/tests |
+    sed -n 's#^backend/##p' | grep -E '^tests/(.*/)?test_[^/]*\.py$' | sort)"; then
+  echo "无法生成 $sha 的后端测试文件清单，拒绝继续" >&2
+  exit 68
+fi
+
 # 默认一批 = 一个提交号；AEVORA_TEST_BATCH 只改标签，真伪仍由 HEAD 比对判定。
 batch="${AEVORA_TEST_BATCH:-$sha}"
 dir="$LOG_ROOT/$batch"
@@ -113,9 +120,8 @@ if [[ "$part" == verify ]]; then
 
   if [[ "$bad" == 0 ]]; then
     overlap="$(comm -12 <(sort "$dir/part-a.files") <(sort "$dir/part-b.files") | wc -l)"
-    union_diff="$(comm -3 <(sort -u "$dir/part-a.files" "$dir/part-b.files") \
-      <(git -C "$REPO" ls-tree -r --name-only "$recorded" -- backend/tests \
-        | sed -n 's#^backend/##p' | grep '^tests/test_.*\.py$' | sort) | wc -l)"
+    union_diff="$(comm -3 <(sort "$dir/part-a.files" "$dir/part-b.files") \
+      <(printf '%s\n' "$manifest") | wc -l)"
     [[ "$overlap" == 0 ]] || { echo "A／B 有 $overlap 个文件重叠" >&2; bad=1; }
     [[ "$union_diff" == 0 ]] || { echo "并集与 $recorded 的全量文件有 $union_diff 行差异" >&2; bad=1; }
   fi
@@ -132,7 +138,7 @@ if [[ "$part" == verify ]]; then
   echo "批次 $recorded（两片跑前／跑后工作区均干净、提交号未变，退出码均 0）"
   echo "  片 A：${pa:-?} passed，${sa:-0} skipped，文件 $(wc -l < "$dir/part-a.files")"
   echo "  片 B：${pb:-?} passed，${sb:-0} skipped，文件 $(wc -l < "$dir/part-b.files")"
-  echo "  重叠 0，并集与提交内 tests/test_*.py 一致"
+  echo "  重叠 0，并集与提交中 tests 下递归收集的 test_*.py 一致"
   echo "  合计：$(( ${pa:-0} + ${pb:-0} )) passed，$(( ${sa:-0} + ${sb:-0} )) skipped"
   exit 0
 fi
@@ -161,12 +167,8 @@ mkdir -p "$dir"
 [[ -f "$dir/HEAD" ]] || printf '%s\n' "$sha" > "$dir/HEAD"
 
 cd "$BACKEND" || exit 68
-mapfile -t files < <(ls tests/test_*.py)
+mapfile -t files <<< "$manifest"
 total=${#files[@]}
-if (( total == 0 )); then
-  echo "backend/tests 下没有 tests/test_*.py，拒绝继续" >&2
-  exit 68
-fi
 half=$(( (total + 1) / 2 ))
 if [[ "$part" == a ]]; then
   sel=("${files[@]:0:$half}")

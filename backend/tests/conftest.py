@@ -65,7 +65,7 @@ def isolated_settings(settings, empty_database):
     """Fresh test storage without requiring an HTTP client or another test first."""
     # Profiles and learned estimator coefficients are test data too. Keeping
     # them between otherwise fresh clients makes capacity tests order-dependent.
-    for name in ("model_profiles.json", "token_calibration.json", ".token_calibration.lock", "tool_secrets.json"):
+    for name in ("model_profiles.json", "model_api_presets.json", "token_calibration.json", ".token_calibration.lock", "tool_secrets.json"):
         (settings.db_path.parent / name).unlink(missing_ok=True)
     for suffix in ("", "-wal", "-shm"):
         candidate = Path(str(settings.db_path) + suffix)

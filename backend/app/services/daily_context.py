@@ -545,6 +545,32 @@ def _fold_worldbook_rows(
         folded.append({**row, "payload": {**payload, "content": out_content}})
     return folded
 
+
+def _append_tool_history(history: list[dict], replay_rows: list[dict]) -> None:
+    """按落库顺序还原调用和结果，不重新执行工具。"""
+    for row in replay_rows:
+        payload = row["payload"]
+        if row["kind"] == "tool_call_batch":
+            history.append({
+                "role": "assistant",
+                "content": payload.get("content"),
+                "tool_calls": payload.get("tool_calls") or [],
+                # DS thinking 强制要求回传历史 assistant 的
+                # reasoning_content（2026-12-08 turn_7cb68d09 跨
+                # attempt 恢复 400 取证）；落库时存了就回填。
+                **({"reasoning_content": payload["reasoning_content"]}
+                   if isinstance(payload.get("reasoning_content"), str) else {}),
+                **({"_response_items": payload["response_items"], "_response_scope": payload["response_scope"]}
+                   if payload.get("response_items") else {}),
+            })
+        else:
+            history.append({
+                "role": "tool",
+                "tool_call_id": payload.get("tool_call_id"),
+                "content": str(payload.get("content") or ""),
+            })
+
+
 def build_history(
     conn: sqlite3.Connection, settings: Settings, persona_id: str,
     undistilled: list[dict[str, Any]], *,
@@ -557,6 +583,7 @@ def build_history(
     - 每个回合的召回/主题背景拼进该回合 user 消息尾部（固定分隔来源
       标记），工具 transcript 以合法 assistant/tool_calls 与 tool result
       对重建在该回合 assistant 回复之前；不派发任何操作。
+    - 有可见留言的自主唤醒在留言前回放工具，不补入唤醒通知。
     - 来源已失效的背景不注入，返回 recovery 条目由调用方决定落库与提示。
     - 旧回合没有记录：纯文字兼容路径（行为与历史版本一致）。
     - 媒体（方案 §8.1，批四）：user 回合的图片按附件序重建为 ``image_url``
@@ -725,6 +752,31 @@ def build_history(
             return None
         return "\n".join(lines)
 
+    def _prepare_tool_history(turn_id, tool_rows):
+        if not tool_rows:
+            return [], []
+        # 补充审计 9235cab P1：跨 attempt 聚合后，正常 transcript 只
+        # 回放最新 completed attempt 的记录；较早失败 attempt 的记录
+        # 渲染恢复状态（重试不撤销已发生的操作，但失败尝试也不伪装
+        # 成成功对话）。最新有效 attempt 失败时全部渲染恢复状态。
+        replay_rows: list[dict[str, Any]] = []
+        recovery_rows: list[dict[str, Any]] = list(tool_rows)
+        if execution_status.get(turn_id) == "completed":
+            latest_no = max(int(r["attempt_no"]) for r in tool_rows)
+            replay_rows = [
+                r for r in tool_rows if int(r["attempt_no"]) == latest_no]
+            recovery_rows = [
+                r for r in tool_rows if int(r["attempt_no"]) < latest_no]
+        # 私密信件：写入参数与读取正文在历史里只留引用与回执（§六）。
+        # 正常回放与失败恢复两条路都要折——恢复状态也会贴工具原始结果。
+        replay_rows = daily_memory_history.fold_rows(conn, persona_id, replay_rows)
+        recovery_rows = daily_memory_history.fold_rows(conn, persona_id, recovery_rows)
+        replay_rows = _fold_private_rows(replay_rows, settings, persona_id)
+        recovery_rows = _fold_private_rows(recovery_rows, settings, persona_id)
+        replay_rows = _fold_worldbook_rows(replay_rows, worldbook_snapshot)
+        recovery_rows = _fold_worldbook_rows(recovery_rows, worldbook_snapshot)
+        return replay_rows, recovery_rows
+
     history: list[dict[str, Any]] = []
     visible: set[tuple[str, str, str, int]] = set()
     # 本次重建中已实际注入正文的主题段落键（跨回合累积）：后续去重引用
@@ -777,26 +829,7 @@ def build_history(
                         content + "\n\n" + "\n\n".join(bg_texts)
                         if content else "\n\n".join(bg_texts)
                     )
-            # 补充审计 9235cab P1：跨 attempt 聚合后，正常 transcript 只
-            # 回放最新 completed attempt 的记录；较早失败 attempt 的记录
-            # 渲染恢复状态（重试不撤销已发生的操作，但失败尝试也不伪装
-            # 成成功对话）。最新有效 attempt 失败时全部渲染恢复状态。
-            replay_rows: list[dict[str, Any]] = []
-            recovery_rows: list[dict[str, Any]] = list(tool_rows)
-            if tool_rows and execution_status.get(turn_id) == "completed":
-                latest_no = max(int(r["attempt_no"]) for r in tool_rows)
-                replay_rows = [
-                    r for r in tool_rows if int(r["attempt_no"]) == latest_no]
-                recovery_rows = [
-                    r for r in tool_rows if int(r["attempt_no"]) < latest_no]
-            # 私密信件：写入参数与读取正文在历史里只留引用与回执（§六）。
-            # 正常回放与失败恢复两条路都要折——恢复状态也会贴工具原始结果。
-            replay_rows = daily_memory_history.fold_rows(conn, persona_id, replay_rows)
-            recovery_rows = daily_memory_history.fold_rows(conn, persona_id, recovery_rows)
-            replay_rows = _fold_private_rows(replay_rows, settings, persona_id)
-            recovery_rows = _fold_private_rows(recovery_rows, settings, persona_id)
-            replay_rows = _fold_worldbook_rows(replay_rows, worldbook_snapshot)
-            recovery_rows = _fold_worldbook_rows(recovery_rows, worldbook_snapshot)
+            replay_rows, recovery_rows = _prepare_tool_history(turn_id, tool_rows)
             files = _assets_of(turn_id, item["message_id"], "user", "file")
             if files:
                 manifest = _file_manifest(files)
@@ -819,32 +852,14 @@ def build_history(
                 history.append({"role": role, "content": blocks})
             else:
                 history.append({"role": role, "content": content})
-            if replay_rows:
-                # 工具过程发生在本回合 user 消息之后、最终回复之前；按
-                # 落库顺序重建 assistant(tool_calls) → tool result 配对，
-                # 只重建消息，不派发任何操作。
-                for row in replay_rows:
-                    payload = row["payload"]
-                    if row["kind"] == "tool_call_batch":
-                        history.append({
-                            "role": "assistant",
-                            "content": payload.get("content"),
-                            "tool_calls": payload.get("tool_calls") or [],
-                            # DS thinking 强制要求回传历史 assistant 的
-                            # reasoning_content（2026-12-08 turn_7cb68d09 跨
-                            # attempt 恢复 400 取证）；落库时存了就回填。
-                            **({"reasoning_content": payload["reasoning_content"]}
-                               if isinstance(payload.get("reasoning_content"), str) else {}),
-                            **({"_response_items": payload["response_items"], "_response_scope": payload["response_scope"]}
-                               if payload.get("response_items") else {}),
-                        })
-                    else:
-                        history.append({
-                            "role": "tool",
-                            "tool_call_id": payload.get("tool_call_id"),
-                            "content": str(payload.get("content") or ""),
-                        })
+            _append_tool_history(history, replay_rows)
         else:
+            # 唤醒通知不进时间线。用可见留言作为回放位置，不伪造用户输入。
+            if item.get("turn_kind") == "autonomous_wake" and turn_id != current_turn_id:
+                rows = [r for r in history_items.get(turn_id, ())
+                        if r["kind"] in {"tool_call_batch", "tool_result"}]
+                replay_rows, _ = _prepare_tool_history(turn_id, rows)
+                _append_tool_history(history, replay_rows)
             history.append({"role": role, "content": content})
             generated = _assets_of(
                 turn_id, item["message_id"], "assistant", "image")

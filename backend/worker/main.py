@@ -30,6 +30,7 @@ from app.services import daily_model_log
 from app.services import daily_nightly
 from app.services import daily_recall_index
 from app.services import daily_user_profile_worker
+from app.services import reading_organize_worker
 from app.services import sqlite_maintenance
 from app.services import worker_heartbeat
 
@@ -231,6 +232,10 @@ def main() -> None:
     wake_loop.start()
     log.info("唤醒调度器已就绪，自然唤醒读取日常后台活动开关，预约沿用启动配置")
 
+    reading_org_loop = reading_organize_worker.ReadingOrganizeLoop(settings)
+    reading_org_loop.start()
+    log.info("读书室后台整理循环已就绪，默认关闭（仅在用户开启开关时独立消费整理队列，不唤醒人格）")
+
     heartbeat = worker_heartbeat.Heartbeat(
         settings,
         loops={
@@ -240,6 +245,7 @@ def main() -> None:
             "nightly_consolidation": settings.nightly_consolidation_enabled,
             "autonomous_wake": settings.autonomous_wake_enabled,
             "user_profile": False,
+            "reading_organize": False,
         },
     )
     heartbeat.start()
@@ -258,6 +264,7 @@ def main() -> None:
         if nightly_loop is not None:
             nightly_loop.stop()
         profile_loop.stop()
+        reading_org_loop.stop()
         heartbeat.stop()
 
 

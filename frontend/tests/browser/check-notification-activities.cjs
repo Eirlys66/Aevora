@@ -12,13 +12,21 @@ const reply={id:1,category:'reply',kind:'reply',title:'合成未读回复',body:
  fs.mkdirSync(out,{recursive:true});
  const bundle=await build({stdin:{resolveDir:path.resolve(__dirname,'../..'),loader:'tsx',contents:`
  import React,{useState} from 'react';import {createRoot} from 'react-dom/client';
+ import {useNotificationFeed} from './src/ui/useNotificationFeed';
+ import {getStarcoreActivities} from './src/api';
+ function FeedProbe(){
+  const feed=useNotificationFeed(getStarcoreActivities);
+  return <><output>{feed.items.map(item=>item.id).join(',')}</output>
+   {feed.cursor&&<button onClick={()=>feed.load('more')}>加载旧页</button>}
+   {feed.hasUpdates&&<button onClick={()=>feed.load()}>回到最新</button>}</>;
+ }
  import Starcore from './src/components/Starcore';import MemoryCenter from './src/components/MemoryCenter';
  import {useSeenReplies} from './src/ui/useSeenReplies';import AevoraDialog from './src/ui/AevoraDialog';
  function Seen(){const [open,setOpen]=useState(true);const seen=useSeenReplies('c1',['m1'],true);
  return <><span data-seen-reply="m1" style={{display:'block',height:1,width:1}}/>{seen.error&&<p role="status">同步失败<button onClick={seen.retry}>重试已读</button></p>}
  <button onClick={()=>setOpen(true)}>打开详情</button>{open&&<AevoraDialog title="工具详情" description="合成测试" onClose={()=>setOpen(false)}>遮挡的内容</AevoraDialog>}</>;}
  const which=new URLSearchParams(location.search).get('view');
- createRoot(document.getElementById('root')).render(which==='seen'?<Seen/>:which==='memory'?<MemoryCenter personaId="p1" onError={()=>{}}/>:<Starcore/>);
+ createRoot(document.getElementById('root')).render(which==='feed'?<FeedProbe/>:which==='seen'?<Seen/>:which==='memory'?<MemoryCenter personaId="p1" onError={()=>{}}/>:<Starcore/>);
  `},bundle:true,write:false,jsx:'automatic',format:'iife',loader:{'.css':'empty'}});
  const server=http.createServer((req,res)=>{res.setHeader('Content-Type',req.url==='/app.js'?'text/javascript':'text/html');res.end(req.url==='/app.js'?bundle.outputFiles[0].contents:'<div id="root"></div><script src="/app.js"></script>');});
  let browser,releaseReply,releaseAtomic;
@@ -63,8 +71,9 @@ const reply={id:1,category:'reply',kind:'reply',title:'合成未读回复',body:
    else if(p.endsWith('/memory-center/atomic')){
     const domain=u.searchParams.get('domain_id')||'all';
     if(domain==='work'&&holdAtomic){holdAtomic=false;await new Promise(r=>releaseAtomic=r);}
-    data={items:domain==='empty'?[]:[{id:domain,content:domain+'域的原子正文',domain_name:domain,revision_no:1,event_date:null,event_date_precision:'unknown',epistemic_status:'reported',triage_status:'pending'}],total:domain==='empty'?0:1};
+    data={items:domain==='empty'||(domain==='private'&&!privateAtoms)?[]:[{id:domain,content:domain+'域的原子正文',domain_name:domain,revision_no:1,event_date:null,event_date_precision:'unknown',epistemic_status:'reported',triage_status:'pending'}],total:domain==='empty'?0:1};
    }else if(p.endsWith('/items/topic')){
+    if(!u.searchParams.has('domain_id'))return route.fulfill({json:{items:[],total:0}});
     assert.equal(u.searchParams.get('domain_id'),'work');
     data={items:[{kind:'topic',id:'t1',title:'工作域主题正文入口',status:'active',created_at:stamp}],total:1};
    }else if(p.endsWith('/memory-center/atomic/work/revisions'))data={revisions:[]};
@@ -75,40 +84,58 @@ const reply={id:1,category:'reply',kind:'reply',title:'合成未读回复',body:
   });
   const origin='http://127.0.0.1:'+server.address().port;
   await page.goto(origin);await page.bringToFront();
-  await expect(page.locator('.starcore-activity')).toContainText('实际建立 3 批，完成 2 批，失败 1 批');
-  await expect(page.locator('.starcore-activity')).toContainText('发布 8 条原子记忆');
+  const activities=page.getByRole('region',{name:'后台动态'});
+  const refresh=()=>page.getByRole('button',{name:'刷新',exact:true}).click();
+  for(const metric of ['共 3 批','完成 2 批','失败 1 批','产出 8 条原子记忆']){
+   await expect(activities).toContainText(metric);
+  }
   checks.push('activity displays committed count categories');
   holdReply=true;await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
   await expect.poll(()=>!!releaseReply).toBe(true);
-  await page.getByRole('button',{name:'这些回复已读',exact:true}).click();
-  await expect(page.locator('.starcore-reply .starcore-notice')).toHaveCount(0);
+  const replies=page.getByRole('region',{name:'未读回复'});
+  await replies.getByRole('button',{name:'全部标为已读',exact:true}).click();
+  await expect(replies).toHaveCount(0);
   releaseReply();releaseReply=null;await page.waitForTimeout(200);
-  await page.getByRole('button',{name:'刷新动态',exact:true}).click();
-  await expect(page.locator('.starcore-reply .starcore-notice')).toHaveCount(0);
+  await refresh();
+  await expect(replies).toHaveCount(0);
   assert.deepEqual(seenRequests[0],{message_ids:['m1']});
   checks.push('explicit reply receipt survives delayed pre-read GET and refresh');
-  await page.locator('.starcore-activity').getByRole('button',{name:'已展示项标为已读'}).click();
-  await page.reload();await expect(page.locator('.starcore-activity .starcore-unread-dot')).toHaveCount(0);
+  await activities.getByRole('button',{name:'已展示项标为已读'}).click();
+  await expect.poll(()=>activityRead).toBe(true);
+  await page.reload();await expect(activities.locator('article')).toHaveCount(1);
+  await expect(activities.locator('.starcore-unread-dot')).toHaveCount(0);
   checks.push('activity read persists across page reload');
   await page.getByRole('button',{name:'查看更早的后台记录'}).click();
   await expect.poll(()=>expanded).toBe(true);
-  await expect(page.locator('.starcore-activity .starcore-notice')).toHaveCount(2);
+  await expect(activities.locator('article')).toHaveCount(2);
   newActivity=true;await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
-  await expect(page.locator('.starcore-activity').getByRole('button',{name:'有新动态，回到最新'})).toBeVisible();
-  await expect(page.locator('.starcore-activity .starcore-notice')).toHaveCount(2);
-  await page.locator('.starcore-activity').getByRole('button',{name:'有新动态，回到最新'}).click();
-  await expect(page.locator('.starcore-activity .starcore-notice')).toHaveCount(1);
-  checks.push('older pages keep position and expose new activity banner');
-  showNightly=true;await page.getByRole('button',{name:'刷新动态',exact:true}).click();
-  await expect(page.locator('.starcore-activity')).toContainText('规划 5 项，合并 1 项');
-  await expect(page.locator('.starcore-activity')).toContainText('已发布 2 版摘要');
-  await page.getByText('原子材料去向',{exact:true}).click();
-  await expect(page.locator('.starcore-activity')).toContainText('新增吸收 4 条，已被旧摘要覆盖 2 条，只审阅未吸收 1 条');
-  checks.push('nightly publication, no-change and disjoint material outcomes render');
-  await expect(page.locator('.starcore-activity')).toContainText('遇到问题的阶段：检查记忆依据');
-  await expect(page.locator('.starcore-activity')).toContainText('后台不会自动重试');
-  await expect(page.locator('.starcore-activity')).toContainText('夜间整理开关已关闭');
-  await expect(page.locator('.starcore-activity')).toContainText('无需重新生成');
+  await expect(activities.locator('article')).toHaveCount(2);
+  await refresh();
+  await expect(activities.locator('article')).toHaveCount(1);
+  checks.push('real activities retain earlier pages on focus until explicit refresh');
+  // 后台动态已改用筛选和手动刷新。独立验证共用 feed 的轮询与新动态提示状态。
+  newActivity=false;
+  await page.goto(origin+'?view=feed');
+  await page.getByText('加载旧页').click();
+  await expect(page.locator('output')).toHaveText('activity,older');
+  newActivity=true;await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  await expect(page.getByText('回到最新')).toBeVisible();
+  await expect(page.locator('output')).toHaveText('activity,older');
+  await page.getByText('回到最新').click();
+  await expect(page.locator('output')).toHaveText('newer');
+  checks.push('feed hook signals updates without replacing expanded pages');
+  showNightly=true;await page.goto(origin);
+  const night=activities.locator('article').filter({hasText:'夜间主题整理'});
+  await expect(night).toContainText('规划 4 项');
+  await expect(night).toContainText('发布 2 版摘要');
+  await expect(night).toContainText('无需改写 1 项');
+  await night.getByText(/^原子材料去向/).click();
+  await expect(night).toContainText(/新增吸收 4 条.*已被旧摘要覆盖 2 条.*只审阅未吸收 1 条/);
+  checks.push('nightly effective plans, publication, no-change and disjoint outcomes render');
+  for(const summary of await activities.locator('.starcore-issues summary').all())await summary.click();
+  for(const phrase of ['阶段：检查记忆依据','后台不会自动重试','夜间整理开关已关闭','无需重新生成']){
+   await expect(activities.getByText(phrase,{exact:false}).first()).toBeVisible();
+  }
   checks.push('readable failure stages, pause, staged output and disabled recovery render');
   seenRequests.length=0;failSeen=true;
   await page.goto(origin+'?view=seen');await page.bringToFront();
@@ -121,38 +148,58 @@ const reply={id:1,category:'reply',kind:'reply',title:'合成未读回复',body:
   await expect(page.getByRole('status')).toHaveCount(0);
   checks.push('actual modal prevents auto-read; failed receipt is visible and retry succeeds');
   await page.goto(origin+'?view=memory');
-  const domains=page.getByRole('region',{name:'按域查看记忆'});
-  await expect(domains).toContainText('原子 1 · 主题 1');
-  holdAtomic=true;await domains.getByRole('button',{name:/^工作域/}).click();
+  await page.setViewportSize({width:1440,height:950});
+  const stage=label=>page.locator('.memory-nav-groups').getByRole('button',{name:new RegExp('^'+label)}).click();
+  const domains=page.getByRole('region',{name:'按域筛选'});
+  const openFilters=async()=>{
+   if(!await domains.isVisible())await page.locator('.memory-filter-toggle').click();
+   await expect(domains).toBeVisible();
+  };
+  const domain=name=>domains.getByRole('button',{name:new RegExp('^'+name)});
+  await stage('原子记忆');await openFilters();
+  await expect(domain('工作域')).toContainText('1');
+  holdAtomic=true;await domain('工作域').click();
   await expect.poll(()=>!!releaseAtomic).toBe(true);
-  await domains.getByRole('button',{name:/^生活域/}).click();
+  await domain('生活域').click();
   await expect(page.locator('.atomic-panel')).toContainText('life域的原子正文');
   releaseAtomic();releaseAtomic=null;await page.waitForTimeout(150);
   await expect(page.locator('.atomic-panel')).not.toContainText('work域的原子正文');
   checks.push('domain navigation rejects late previous-domain atom list');
-  await domains.getByRole('button',{name:/^工作域/}).click();
-  await expect(page.locator('.atomic-panel')).toContainText('work域的原子正文');
-  await page.locator('.atomic-panel .memory-item-btn').click();
+  await domain('工作域').click();
+  await page.getByRole('button',{name:/work域的原子正文/}).click();
   await page.getByRole('button',{name:'编辑修订',exact:true}).click();
   await page.locator('.memory-detail textarea').fill('尚未保存的修订草稿');
-  page.once('dialog',d=>d.dismiss());await domains.getByRole('button',{name:/^生活域/}).click();
+  const discard=[];
+  const answer=accept=>page.once('dialog',async dialog=>{
+   discard.push(dialog.message());
+   if(accept)await dialog.accept();else await dialog.dismiss();
+  });
+  answer(false);await page.getByRole('button',{name:'重置',exact:true}).click();
   await expect(page.locator('.memory-detail textarea')).toHaveValue('尚未保存的修订草稿');
-  page.once('dialog',d=>d.accept());await domains.getByRole('button',{name:/^生活域/}).click();
+  answer(false);await domain('生活域').click();
+  await expect(page.locator('.memory-detail textarea')).toHaveValue('尚未保存的修订草稿');
+  answer(true);await domain('生活域').click();
+  assert.deepEqual(discard,Array(3).fill('放弃尚未保存的原子记忆修订？'));
   await expect(page.locator('.atomic-panel')).toContainText('life域的原子正文');
-  await domains.getByRole('button',{name:/^工作域/}).click();
+  await domain('工作域').click();
   await expect(page.locator('.atomic-panel')).toContainText('work域的原子正文');
   checks.push('domain switch preserves unsaved revision until explicitly discarded');
-  await domains.getByRole('button',{name:'主题摘要（1）',exact:true}).click();
-  await expect(page.locator('.memory-center > .memory-list')).toContainText('工作域主题正文入口');
-  await domains.getByRole('button',{name:/^空域/}).click();
+  await stage('主题摘要');await openFilters();
+  await expect(domain('工作域')).toContainText('1');
+  await expect(page.locator('.memory-list')).toContainText('工作域主题正文入口');
+  await stage('原子记忆');await openFilters();
+  await domain('空域').click();
   await expect(page.locator('.atomic-panel')).toContainText('当前筛选下还没有原子记忆');
-  await domains.getByRole('button',{name:/^私密域/}).click();
+  await domain('私密域').click();
+  await expect(page.locator('.atomic-panel')).toContainText('当前筛选下还没有原子记忆');
+  await stage('暗房信箱');
   await expect(page.getByRole('heading',{name:'暗房信箱',exact:true})).toBeVisible();
   checks.push('domain topic filter, zero-count domain and explicit private-mail entry');
   privateAtoms=true;await page.reload();
-  await domains.getByRole('button',{name:/^私密域/}).click();
+  await stage('原子记忆');await openFilters();
+  await domain('私密域').click();
   await expect(page.locator('.atomic-panel')).toContainText('private域的原子正文');
-  await domains.getByRole('button',{name:'进入暗房信箱',exact:true}).click();
+  await stage('暗房信箱');
   await expect(page.getByRole('heading',{name:'暗房信箱',exact:true})).toBeVisible();
   checks.push('owner private-domain atomic records remain browsable separately from letters');
   assert.deepEqual(errors,[]);

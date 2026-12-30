@@ -16,7 +16,8 @@ function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (val
 function Choices<T extends string>({ value, options, onChange, label }: { value: T; options: readonly (readonly [T, string])[]; onChange: (value: T) => void; label: string }) {
   return <div className="chat-choices" role="group" aria-label={label}>{options.map(([id, text]) => <button type="button" key={id} aria-pressed={value === id} onClick={() => onChange(id)}>{text}</button>)}</div>;
 }
-export default function ChatSettings({ onClose, onModels, onTools, conversationName, modeName, memoryControls, initialPage = "main" }: {
+export default function ChatSettings({ activity, onClose, onModels, onTools, conversationName, modeName, memoryControls, initialPage = "main" }: {
+  activity?: ReactNode;
   onClose: () => void; onModels: () => void; onTools: () => void; conversationName: string; modeName: string; memoryControls: ReactNode; initialPage?: Page;
 }) {
   const [page, setPage] = useState<Page>(initialPage);
@@ -44,6 +45,7 @@ export default function ChatSettings({ onClose, onModels, onTools, conversationN
     <header className="chat-page-heading"><button className="chat-icon-button" aria-label={page === "main" ? "返回聊天" : "返回设置"} onClick={() => page === "main" ? onClose() : setPage("main")}><ChatIcon name="back" /></button><h2>{titles[page]}</h2><span /></header>
     <div className="chat-page-content">
       {page === "main" && <>
+        {activity}
         <div className="chat-setting-panel">{row("自主唤醒与安静时段", "按人格设置", "autonomy")}</div>
         <BackgroundActivitySettings />
         <section className="chat-setting-group"><h3>外观与阅读<small>当前设备</small></h3><div className="chat-setting-panel">

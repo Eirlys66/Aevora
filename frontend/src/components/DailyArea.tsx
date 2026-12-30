@@ -1,3 +1,4 @@
+import PersonaActivitySetting from "./PersonaActivitySetting";
 import { ActionContext, EditComposer, reference } from "./MessageActions";
 import { useMessageActions } from "../ui/useMessageActions";
 import type { TurnOperation } from "../api/chat";
@@ -25,6 +26,7 @@ import { useTheme } from "../ui/useTheme";
 import { DISTILL_POLL_INTERVAL_MS, clearPendingTurn, readPendingTurn, savePendingTurn } from "../ui/dailyPendingTurn";
 import { DailyMessageList } from "./DailyMessageList";
 import { DailyComposer, guessAssetKind, type ComposerAsset } from "./DailyComposer";
+import SendInvitationModal from "./reading/SendInvitationModal";
 import "./DailyChat.css";
 
 type Props = {
@@ -63,6 +65,7 @@ export default function DailyArea({
   const [managedConversation, setManagedConversation] = useState<DailyConversation | null>(null);
   const [functionsOpen, setFunctionsOpen] = useState(false);
   const [settingsPage, setSettingsPage] = useState<"main" | "memory" | null>(null);
+  const [readingInviteOpen, setReadingInviteOpen] = useState(false);
   const [bindings, setBindings] = useState<api.DailyHomeBindings>({ soren: null, astar: null });
   const [personas, setPersonas] = useState<DailyPersona[]>([]);
   const [personaId, setPersonaId] = useState("");
@@ -84,6 +87,7 @@ export default function DailyArea({
   const [reconnecting, setReconnecting] = useState(false);
   const chatSubscription = useRef<AbortController | null>(null);
   const followBottom = useRef(true);
+  const lastStreamTop = useRef<number | null>(null);
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const [distillNotice, setDistillNotice] = useState<string | null>(null);
   const [distillFailure, setDistillFailure] = useState<string | null>(null);
@@ -272,6 +276,7 @@ export default function DailyArea({
     setContextNotice(null);
     scrollAnchor.current = null;
     followBottom.current = !pendingJump.current;
+    lastStreamTop.current = null;
 
     // 换会话：清空上一窗口的待发附件（回收本地预览），重置跳转目标。
     setComposerAssets((old) => {
@@ -467,6 +472,7 @@ export default function DailyArea({
     const anchor = scroller && Array.from(scroller.querySelectorAll<HTMLElement>("[id^='msg-']"))
       .find(element => element.getBoundingClientRect().bottom > scroller.getBoundingClientRect().top);
     followBottom.current = direction === "latest";
+    lastStreamTop.current = null;
     if (anchor && direction !== "latest") scrollAnchor.current = { id: anchor.id, top: anchor.getBoundingClientRect().top };
     try { await loadHistory(direction); }
     catch (error) { onError(error instanceof Error ? error.message : "历史消息加载失败，请重试"); }
@@ -475,7 +481,16 @@ export default function DailyArea({
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (document.querySelector('.chat-tool-modal')) { followBottom.current=false; return; }
-    if (followBottom.current) bottomRef.current?.scrollIntoView({ behavior: "auto" });
+    const scroller = messageScroller.current;
+    if (!followBottom.current || !scroller) return;
+    // scroll 可能晚于本次文字更新。区分主动上翻和新增文字自然撑高列表。
+    if (lastStreamTop.current !== null && scroller.scrollTop < lastStreamTop.current &&
+        scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop >= 100) {
+      followBottom.current = false;
+      return;
+    }
+    bottomRef.current?.scrollIntoView({ behavior: "auto" });
+    lastStreamTop.current = liveStream ? scroller.scrollTop : null;
   }, [messages, busy, liveStream?.seq]);
   // 相册跳转：消息列表就绪后把目标消息滚到视口中央（覆盖自动滚底）。
   useEffect(() => {
@@ -802,6 +817,7 @@ export default function DailyArea({
     },
     begin: () => {
       onError(null); setBusy(true); setLiveStream(null); setSubmission(null);
+      lastStreamTop.current = null;
       followBottom.current = true;
     },
     end: () => {setBusy(false); setReconnecting(false);},
@@ -926,6 +942,7 @@ export default function DailyArea({
     pendingRef.current = { conversationId, content, key, assetIds, quoteKey };
     savePendingTurn(conversationId, content, key, assetIds, false, quoteKey);
     setSubmission({ content, assetCount: assetIds.length });
+    lastStreamTop.current = null;
     setBusy(true); followBottom.current = true;
     if (draftEditVersion.current === submittedDraftVersion) {
       saveChatDraft(conversationId, ""); seedDraft(conversationId, "");
@@ -1028,6 +1045,7 @@ export default function DailyArea({
   const english = card === "soren" ? "Soren" : card === "astar" ? "Astar" : undefined;
   const name = selectedPersona?.label ?? "日常对话";
   function openFeature(next: DailyPanel) {
+    if (next === "readingRoom") { setFunctionsOpen(false); window.location.hash = `/reading?persona=${encodeURIComponent(personaId)}`; return; }
     if (next === "models") { void openModels(); return; }
     setPanel(next);
   }
@@ -1099,7 +1117,9 @@ export default function DailyArea({
           </div>
         </div>}
 
-        <ToolApprovalPanel key={`approvals:${conversationId}`} conversationId={conversationId} onResume={stream => void followApprovedCommand(stream)} />
+        <ToolApprovalPanel key={`approvals:${conversationId}`} conversationId={conversationId}
+          active={busy || !!(liveStream && !terminal(liveStream))}
+          onResume={stream => void followApprovedCommand(stream)} />
         {toolWarnings.length > 0 && <details className="daily-card-reminder daily-tool-warning">
           <summary>工具加载 warning · {toolWarnings.length} 项，聊天可继续</summary>
           <ul>{toolWarnings.map((message, index) => <li key={index}>{message}</li>)}</ul>
@@ -1125,6 +1145,7 @@ export default function DailyArea({
               const element = event.currentTarget;
               const dist = element.scrollHeight - element.scrollTop - element.clientHeight;
               followBottom.current = dist < 100;
+              lastStreamTop.current = followBottom.current && liveStream ? element.scrollTop : null;
               setShowScrollToBottom(dist > 240);
             }}>
               {history.hasOlder && <div className="chat-history-control"><button className="daily-secondary" disabled={history.loading} onClick={() => void browseHistory("older")}>{history.loading ? "正在加载…" : "加载更早消息"}</button></div>}
@@ -1139,6 +1160,7 @@ export default function DailyArea({
                 avatarName={name}
                 processDetail={preferences.processDetail}
                 autoCollapse={preferences.autoCollapse}
+                onInvitationUpdated={(mid, next) => setMessages(messages.map((m) => (m.id === mid ? { ...m, reading_invitation: next } : m)))}
               />
               </ActionContext.Provider>
               {busy && submission && (!liveStream || !liveStream.user_message_id || !messages.some((m) => m.id === liveStream.user_message_id)) && (
@@ -1164,12 +1186,16 @@ export default function DailyArea({
               stop={()=>void api.stopDailyTurn(conversationId).catch(e=>onError(e.message))}
               submit={(text, assets, topics)=>void actions.replace(actions.edit!, "edit_resend", text, assets, topics)}/>}
             {showScrollToBottom && <button type="button" className="chat-scroll-bottom" aria-label="回到底部" title="回到底部" onClick={() => {
+              lastStreamTop.current = null;
               followBottom.current = true;
               setShowScrollToBottom(false);
               const el = messageScroller.current;
               if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
             }}>↓</button>}
-            <DailyComposer
+            {selectedPersona?.activity_enabled === false ?
+              <button type="button" className="daily-secondary" onClick={() => setSettingsPage("main")}>
+                人格已暂停 · 前往设置恢复运行
+              </button> : <DailyComposer
               hidden={!!actions.edit}
               quote={actions.quote}
               cancelQuote={()=>actions.setQuote(null)}
@@ -1202,12 +1228,21 @@ export default function DailyArea({
                   savePendingTurn(conversationId, pending.content, pending.key, pending.assetIds, true, pending.quoteKey);
                 }
               }}
+              onOpenReadingInvite={personaId ? () => setReadingInviteOpen(true) : undefined}
               onSubmit={(rawDraft) => void attemptSend(false, rawDraft)}
-            />
+            />}
           </>
         )}
       </main>
 
+      {readingInviteOpen && personaId && (
+        <SendInvitationModal
+          fixedPersonaId={personaId}
+          conversationId={conversationId || null}
+          onClose={() => setReadingInviteOpen(false)}
+          onSent={(inv) => { if (conversationId && inv.conversation_id === conversationId) void refreshHistory(conversationId); else if (inv.conversation_id) setConversationId(inv.conversation_id); }}
+        />
+      )}
       {drawerOpen && <ConversationDrawer name={name} english={english} card={card} conversations={conversations} activeId={conversationId} loading={loading}
         onClose={() => setDrawerOpen(false)} onSelect={(id) => { setConversationId(id); setDrawerOpen(false); }}
         onManage={conversation => { setDrawerOpen(false); setManagedConversation(conversation); }}
@@ -1216,6 +1251,9 @@ export default function DailyArea({
       {functionsOpen && <ChatFunctionCenter name={name} card={card} theme={theme} onClose={() => setFunctionsOpen(false)} onOpen={openFeature} />}
       {settingsPage && <ChatSettings key={settingsPage} initialPage={settingsPage} onClose={() => setSettingsPage(null)}
         onModels={() => void openModels()} onTools={() => setPanel("tools")}
+        activity={selectedPersona && <PersonaActivitySetting key={selectedPersona.id} persona={selectedPersona}
+          changed={(id, enabled) => setPersonas(items => items.map(item =>
+            item.id === id ? { ...item, activity_enabled: enabled } : item))} />}
         conversationName={activeConversation?.title || (conversationId ? "新会话" : "")} modeName={MEMORY_MODE_LABELS[savedMode]} memoryControls={memoryControls} />}
       {managedConversation?.persona_id === personaId && <ConversationManageDialog key={managedConversation.id} conversation={managedConversation}
         deletionBlocked={managedConversation.id === conversationId && (busy || manualBusy)}
@@ -1241,10 +1279,11 @@ export default function DailyArea({
         conversations={conversations} promptKey={promptKey} onError={onError} closePanel={closePanel}
         registerMemoryGuard={registerMemoryGuard} jumpToMessage={jumpToMessage}
         onModels={() => { if (memoryCloseGuard.current()) void openModels(); }}
-        onCoreUpdated={(updated) => setPersonas((items) => items.map((item) => (item.id === updated.id ? updated : item)))}
+        onCoreUpdated={(updated) => setPersonas((items) => items.map((item) => (item.id === updated.id ? { ...item, ...updated } : item)))}
         onOpenPrompts={(key) => { if (memoryCloseGuard.current()) { setPromptKey(key); setPanel("memoryPrompts"); } }}
         initialSelection={initialPanel === "memoryCenter" && initialMemoryKind && initialMemoryId ? { kind: initialMemoryKind, id: initialMemoryId, title: "通知关联记录" } : undefined}
         initialKind={panel === "memoryCenter" && initialMemoryKind ? initialMemoryKind : panel === "topicDigest" ? "topic" : panel === "reflectionReview" ? "card" : panel === "cognitionReview" ? "cognition" : "batch"}
+        initialKindExplicit={initialPanel === "memoryCenter" && Boolean(initialMemoryKind)}
         initialPackageId={initialPackageId}
         initialSection={initialSection}
         initialExpTab={initialExpTab} />}

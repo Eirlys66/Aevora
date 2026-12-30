@@ -2485,3 +2485,756 @@ CREATE TABLE IF NOT EXISTS studio_persona_controls (
 
 CREATE INDEX IF NOT EXISTS idx_studio_persona_controls_disabled
     ON studio_persona_controls (enabled, updated_at DESC);
+
+-- ── 列车读书室（v149，一期：安静阅读） ────────────────────────
+
+CREATE TABLE IF NOT EXISTS reading_books (
+    id                  TEXT PRIMARY KEY,
+    title               TEXT NOT NULL,
+    author              TEXT NOT NULL DEFAULT '',
+    format              TEXT NOT NULL CHECK (format IN ('epub', 'txt')),
+    source_sha256       TEXT NOT NULL,
+    source_filename     TEXT NOT NULL DEFAULT '',
+    source_file_relpath TEXT,
+    current_version_id  TEXT,
+    cover_relpath       TEXT,
+    cover_mime_type     TEXT,
+    owner_status        TEXT NOT NULL DEFAULT 'want_to_read'
+                        CHECK (owner_status IN ('want_to_read', 'reading', 'paused', 'finished')),
+    category            TEXT NOT NULL DEFAULT '',
+    tags_json           TEXT NOT NULL DEFAULT '[]'
+                        CHECK (json_valid(tags_json) AND json_type(tags_json) = 'array'),
+    description         TEXT NOT NULL DEFAULT '',
+    import_status       TEXT NOT NULL DEFAULT 'ready'
+                        CHECK (import_status IN ('pending', 'ready', 'failed')),
+    import_error        TEXT NOT NULL DEFAULT '',
+    txt_encoding        TEXT,
+    txt_chapter_pattern TEXT,
+    visibility          TEXT NOT NULL DEFAULT 'private'
+                        CHECK (visibility IN ('private', 'shared')),
+    deleted_at          TEXT,
+    created_at          TEXT NOT NULL,
+    updated_at          TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_reading_books_sha256
+    ON reading_books (source_sha256)
+    WHERE deleted_at IS NULL;
+
+CREATE INDEX IF NOT EXISTS idx_reading_books_updated
+    ON reading_books (deleted_at, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS reading_book_versions (
+    id                 TEXT PRIMARY KEY,
+    book_id            TEXT NOT NULL REFERENCES reading_books (id) ON DELETE CASCADE,
+    version_number     INTEGER NOT NULL CHECK (version_number >= 1),
+    source_sha256      TEXT NOT NULL,
+    parse_options_json TEXT NOT NULL DEFAULT '{}'
+                       CHECK (json_valid(parse_options_json) AND json_type(parse_options_json) = 'object'),
+    chapter_count      INTEGER NOT NULL DEFAULT 0 CHECK (chapter_count >= 0),
+    paragraph_count    INTEGER NOT NULL DEFAULT 0 CHECK (paragraph_count >= 0),
+    total_chars        INTEGER NOT NULL DEFAULT 0 CHECK (total_chars >= 0),
+    toc_json           TEXT NOT NULL DEFAULT '[]'
+                       CHECK (json_valid(toc_json) AND json_type(toc_json) = 'array'),
+    created_at         TEXT NOT NULL,
+    UNIQUE (book_id, version_number)
+);
+
+CREATE INDEX IF NOT EXISTS idx_reading_versions_book
+    ON reading_book_versions (book_id, version_number DESC);
+
+CREATE TABLE IF NOT EXISTS reading_chapters (
+    id              TEXT PRIMARY KEY,
+    version_id      TEXT NOT NULL REFERENCES reading_book_versions (id) ON DELETE CASCADE,
+    book_id         TEXT NOT NULL REFERENCES reading_books (id) ON DELETE CASCADE,
+    chapter_index   INTEGER NOT NULL CHECK (chapter_index >= 0),
+    title           TEXT NOT NULL,
+    href            TEXT NOT NULL DEFAULT '',
+    paragraph_start INTEGER NOT NULL CHECK (paragraph_start >= 0),
+    paragraph_count INTEGER NOT NULL CHECK (paragraph_count >= 0),
+    char_count      INTEGER NOT NULL DEFAULT 0 CHECK (char_count >= 0),
+    UNIQUE (version_id, chapter_index)
+);
+
+CREATE INDEX IF NOT EXISTS idx_reading_chapters_version
+    ON reading_chapters (version_id, chapter_index ASC);
+
+CREATE TABLE IF NOT EXISTS reading_paragraphs (
+    id                 TEXT PRIMARY KEY,
+    version_id         TEXT NOT NULL REFERENCES reading_book_versions (id) ON DELETE CASCADE,
+    chapter_id         TEXT NOT NULL REFERENCES reading_chapters (id) ON DELETE CASCADE,
+    book_id            TEXT NOT NULL REFERENCES reading_books (id) ON DELETE CASCADE,
+    chapter_index      INTEGER NOT NULL CHECK (chapter_index >= 0),
+    para_index         INTEGER NOT NULL CHECK (para_index >= 0),
+    chapter_para_index INTEGER NOT NULL CHECK (chapter_para_index >= 0),
+    block_type         TEXT NOT NULL DEFAULT 'p'
+                       CHECK (block_type IN ('p', 'h1', 'h2', 'h3', 'blockquote', 'image', 'hr')),
+    text               TEXT NOT NULL DEFAULT '',
+    char_count         INTEGER NOT NULL DEFAULT 0 CHECK (char_count >= 0),
+    resource_id        TEXT,
+    image_alt          TEXT NOT NULL DEFAULT '',
+    UNIQUE (version_id, para_index)
+);
+
+CREATE INDEX IF NOT EXISTS idx_reading_paragraphs_chapter
+    ON reading_paragraphs (version_id, chapter_index ASC, chapter_para_index ASC);
+
+CREATE INDEX IF NOT EXISTS idx_reading_paragraphs_book
+    ON reading_paragraphs (book_id, version_id, para_index ASC);
+
+CREATE TABLE IF NOT EXISTS reading_resources (
+    id         TEXT PRIMARY KEY,
+    book_id    TEXT NOT NULL REFERENCES reading_books (id) ON DELETE CASCADE,
+    version_id TEXT NOT NULL REFERENCES reading_book_versions (id) ON DELETE CASCADE,
+    orig_href  TEXT NOT NULL,
+    mime_type  TEXT NOT NULL,
+    rel_path   TEXT NOT NULL,
+    byte_size  INTEGER NOT NULL CHECK (byte_size >= 0),
+    sha256     TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_reading_resources_version
+    ON reading_resources (version_id, orig_href);
+
+CREATE TABLE IF NOT EXISTS reading_spaces (
+    id                       TEXT PRIMARY KEY,
+    book_id                  TEXT NOT NULL REFERENCES reading_books (id) ON DELETE CASCADE,
+    space_kind               TEXT NOT NULL CHECK (space_kind IN ('solo', 'coread', 'persona_own')),
+    persona_id               TEXT REFERENCES daily_personas (id) ON DELETE CASCADE,
+    status                   TEXT NOT NULL DEFAULT 'active'
+                             CHECK (status IN ('active', 'revoked', 'archived')),
+    reading_status           TEXT NOT NULL DEFAULT 'want_to_read'
+                             CHECK (reading_status IN ('want_to_read', 'reading', 'paused', 'finished')),
+    persona_access_allowed   INTEGER NOT NULL DEFAULT 0 CHECK (persona_access_allowed IN (0, 1)),
+    boundary_mode            TEXT NOT NULL DEFAULT 'accompany'
+                             CHECK (boundary_mode IN ('accompany', 'independent')),
+    allow_ahead              INTEGER NOT NULL DEFAULT 0 CHECK (allow_ahead IN (0, 1)),
+    persona_visible_in_shelf INTEGER NOT NULL DEFAULT 0 CHECK (persona_visible_in_shelf IN (0, 1)),
+    current_round            INTEGER NOT NULL DEFAULT 1 CHECK (current_round >= 1),
+    perm_version             INTEGER NOT NULL DEFAULT 1 CHECK (perm_version >= 1),
+    auto_organize_enabled    INTEGER NOT NULL DEFAULT 0 CHECK (auto_organize_enabled IN (0, 1)),
+    free_reading_enabled     INTEGER NOT NULL DEFAULT 0 CHECK (free_reading_enabled IN (0, 1)),
+    allow_auto_note          INTEGER NOT NULL DEFAULT 1 CHECK (allow_auto_note IN (0, 1)),
+    allow_auto_reply         INTEGER NOT NULL DEFAULT 1 CHECK (allow_auto_reply IN (0, 1)),
+    persona_reading_state    TEXT NOT NULL DEFAULT 'active'
+                             CHECK (persona_reading_state IN ('active', 'paused_by_persona', 'shelved_by_persona')),
+    created_at               TEXT NOT NULL,
+    updated_at               TEXT NOT NULL
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_reading_spaces_solo
+    ON reading_spaces (book_id)
+    WHERE space_kind = 'solo';
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_reading_spaces_persona
+    ON reading_spaces (book_id, persona_id)
+    WHERE persona_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_reading_spaces_lookup
+    ON reading_spaces (space_kind, persona_id, status, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS reading_progress (
+    id                     TEXT PRIMARY KEY,
+    space_id               TEXT NOT NULL REFERENCES reading_spaces (id) ON DELETE CASCADE,
+    book_id                TEXT NOT NULL REFERENCES reading_books (id) ON DELETE CASCADE,
+    version_id             TEXT NOT NULL REFERENCES reading_book_versions (id) ON DELETE CASCADE,
+    reader_kind            TEXT NOT NULL CHECK (reader_kind IN ('user', 'persona')),
+    reader_id              TEXT NOT NULL,
+    chapter_index          INTEGER NOT NULL DEFAULT 0 CHECK (chapter_index >= 0),
+    para_index             INTEGER NOT NULL DEFAULT 0 CHECK (para_index >= 0),
+    char_offset            INTEGER NOT NULL DEFAULT 0 CHECK (char_offset >= 0),
+    quote_preview          TEXT NOT NULL DEFAULT '',
+    prefix_context         TEXT NOT NULL DEFAULT '',
+    suffix_context         TEXT NOT NULL DEFAULT '',
+    anchor_status          TEXT NOT NULL DEFAULT 'exact'
+                           CHECK (anchor_status IN ('exact', 'relocated', 'unmatched')),
+    furthest_chapter_index INTEGER NOT NULL DEFAULT 0 CHECK (furthest_chapter_index >= 0),
+    furthest_para_index    INTEGER NOT NULL DEFAULT 0 CHECK (furthest_para_index >= 0),
+    furthest_char_offset   INTEGER NOT NULL DEFAULT 0 CHECK (furthest_char_offset >= 0),
+    read_ranges_json       TEXT NOT NULL DEFAULT '[]'
+                           CHECK (json_valid(read_ranges_json) AND json_type(read_ranges_json) = 'array'),
+    progress_ratio         REAL NOT NULL DEFAULT 0.0 CHECK (progress_ratio >= 0.0 AND progress_ratio <= 1.0),
+    revision               INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),
+    updated_at             TEXT NOT NULL,
+    read_spans_json        TEXT NOT NULL DEFAULT '[]'
+                           CHECK (json_valid(read_spans_json) AND json_type(read_spans_json) = 'array'),
+    UNIQUE (space_id, reader_kind, reader_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_reading_progress_space
+    ON reading_progress (space_id, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS reading_highlights (
+    id                TEXT PRIMARY KEY,
+    space_id          TEXT NOT NULL REFERENCES reading_spaces (id) ON DELETE CASCADE,
+    book_id           TEXT NOT NULL REFERENCES reading_books (id) ON DELETE CASCADE,
+    version_id        TEXT NOT NULL REFERENCES reading_book_versions (id) ON DELETE CASCADE,
+    round_number      INTEGER NOT NULL DEFAULT 1 CHECK (round_number >= 1),
+    author_kind       TEXT NOT NULL CHECK (author_kind IN ('user', 'persona')),
+    author_id         TEXT NOT NULL,
+    style             TEXT NOT NULL DEFAULT 'highlight'
+                      CHECK (style IN ('highlight', 'underline', 'wavy')),
+    color_key         TEXT NOT NULL DEFAULT 'brass',
+    is_excerpt        INTEGER NOT NULL DEFAULT 0 CHECK (is_excerpt IN (0, 1)),
+    visibility        TEXT NOT NULL DEFAULT 'space'
+                      CHECK (visibility IN ('private', 'space')),
+    chapter_index     INTEGER NOT NULL CHECK (chapter_index >= 0),
+    start_para_index  INTEGER NOT NULL CHECK (start_para_index >= 0),
+    start_char_offset INTEGER NOT NULL CHECK (start_char_offset >= 0),
+    end_para_index    INTEGER NOT NULL CHECK (end_para_index >= 0),
+    end_char_offset   INTEGER NOT NULL CHECK (end_char_offset >= 0),
+    quote_text        TEXT NOT NULL,
+    quote_sha256      TEXT NOT NULL,
+    prefix_context    TEXT NOT NULL DEFAULT '',
+    suffix_context    TEXT NOT NULL DEFAULT '',
+    note_text         TEXT NOT NULL DEFAULT '',
+    anchor_status     TEXT NOT NULL DEFAULT 'exact'
+                      CHECK (anchor_status IN ('exact', 'relocated', 'unmatched')),
+    idempotency_key   TEXT,
+    deleted_at        TEXT,
+    created_at        TEXT NOT NULL,
+    updated_at        TEXT NOT NULL
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_reading_highlights_idemp
+    ON reading_highlights (space_id, idempotency_key)
+    WHERE idempotency_key IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_reading_highlights_range
+    ON reading_highlights (space_id, deleted_at, start_para_index, end_para_index);
+
+CREATE INDEX IF NOT EXISTS idx_reading_highlights_excerpt
+    ON reading_highlights (is_excerpt, deleted_at, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS reading_preferences (
+    book_id                 TEXT PRIMARY KEY,
+    theme_key               TEXT NOT NULL DEFAULT 'follow'
+                            CHECK (theme_key IN ('follow', 'ember', 'parchment', 'moonlight', 'pine', 'deep_sea', 'ink_night')),
+    layout_mode             TEXT NOT NULL DEFAULT 'scroll'
+                            CHECK (layout_mode IN ('scroll', 'paged')),
+    page_columns            INTEGER NOT NULL DEFAULT 1 CHECK (page_columns IN (1, 2)),
+    font_family             TEXT NOT NULL DEFAULT 'serif',
+    custom_font_id          TEXT,
+    custom_font_name        TEXT NOT NULL DEFAULT '',
+    font_size               INTEGER NOT NULL DEFAULT 18 CHECK (font_size >= 12 AND font_size <= 36),
+    line_height             REAL NOT NULL DEFAULT 1.85 CHECK (line_height >= 1.2 AND line_height <= 3.0),
+    paragraph_spacing       INTEGER NOT NULL DEFAULT 14 CHECK (paragraph_spacing >= 0 AND paragraph_spacing <= 48),
+    page_margin             INTEGER NOT NULL DEFAULT 24 CHECK (page_margin >= 8 AND page_margin <= 96),
+    brightness              REAL NOT NULL DEFAULT 1.0 CHECK (brightness >= 0.45 AND brightness <= 1.15),
+    user_highlight_color    TEXT NOT NULL DEFAULT 'brass',
+    persona_highlight_color TEXT NOT NULL DEFAULT 'sage',
+    hide_annotations        INTEGER NOT NULL DEFAULT 0 CHECK (hide_annotations IN (0, 1)),
+    hide_partner_position   INTEGER NOT NULL DEFAULT 0 CHECK (hide_partner_position IN (0, 1)),
+    updated_at              TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS reading_recommendations (
+    id         TEXT PRIMARY KEY,
+    book_id    TEXT REFERENCES reading_books (id) ON DELETE SET NULL,
+    title      TEXT NOT NULL,
+    author     TEXT NOT NULL DEFAULT '',
+    reason     TEXT NOT NULL DEFAULT '',
+    from_kind  TEXT NOT NULL CHECK (from_kind IN ('user', 'persona')),
+    from_id    TEXT NOT NULL,
+    to_kind    TEXT NOT NULL CHECK (to_kind IN ('user', 'persona')),
+    to_id      TEXT NOT NULL,
+    status     TEXT NOT NULL DEFAULT 'pending'
+               CHECK (status IN ('pending', 'accepted', 'dismissed')),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_reading_recommendations_status
+    ON reading_recommendations (status, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS reading_custom_fonts (
+    id         TEXT PRIMARY KEY,
+    name       TEXT NOT NULL,
+    rel_path   TEXT NOT NULL,
+    mime_type  TEXT NOT NULL,
+    byte_size  INTEGER NOT NULL CHECK (byte_size > 0),
+    created_at TEXT NOT NULL
+);
+
+-- ── 列车读书室（v150，二期：同页共读） ────────────────────────
+
+CREATE TABLE IF NOT EXISTS reading_annotations (
+    id                     TEXT PRIMARY KEY,
+    highlight_id           TEXT NOT NULL REFERENCES reading_highlights (id) ON DELETE CASCADE,
+    space_id               TEXT NOT NULL REFERENCES reading_spaces (id) ON DELETE CASCADE,
+    book_id                TEXT NOT NULL REFERENCES reading_books (id) ON DELETE CASCADE,
+    round_number           INTEGER NOT NULL DEFAULT 1 CHECK (round_number >= 1),
+    parent_id              TEXT REFERENCES reading_annotations (id) ON DELETE CASCADE,
+    author_kind            TEXT NOT NULL CHECK (author_kind IN ('user', 'persona')),
+    author_id              TEXT NOT NULL,
+    body                   TEXT NOT NULL,
+    interaction_mode       TEXT NOT NULL DEFAULT 'note'
+                           CHECK (interaction_mode IN ('note', 'leave_for_partner', 'ask_now', 'partner_reply')),
+    visibility             TEXT NOT NULL DEFAULT 'space'
+                           CHECK (visibility IN ('private', 'space')),
+    reply_state            TEXT NOT NULL DEFAULT 'none'
+                           CHECK (reply_state IN ('none', 'pending_partner', 'replied', 'seen')),
+    pending_for_persona_id TEXT,
+    idempotency_key        TEXT,
+    deleted_at             TEXT,
+    created_at             TEXT NOT NULL,
+    updated_at             TEXT NOT NULL
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_reading_annotations_idemp
+    ON reading_annotations (space_id, idempotency_key)
+    WHERE idempotency_key IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_reading_annotations_thread
+    ON reading_annotations (highlight_id, deleted_at, created_at ASC);
+
+CREATE INDEX IF NOT EXISTS idx_reading_annotations_pending
+    ON reading_annotations (pending_for_persona_id, reply_state, deleted_at);
+
+CREATE TABLE IF NOT EXISTS reading_bookmarks (
+    id                  TEXT PRIMARY KEY,
+    space_id            TEXT NOT NULL REFERENCES reading_spaces (id) ON DELETE CASCADE,
+    book_id             TEXT NOT NULL REFERENCES reading_books (id) ON DELETE CASCADE,
+    version_id          TEXT NOT NULL REFERENCES reading_book_versions (id) ON DELETE CASCADE,
+    round_number        INTEGER NOT NULL DEFAULT 1 CHECK (round_number >= 1),
+    kind                TEXT NOT NULL DEFAULT 'wait' CHECK (kind IN ('wait', 'note')),
+    proposer_kind       TEXT NOT NULL CHECK (proposer_kind IN ('user', 'persona')),
+    proposer_id         TEXT NOT NULL,
+    waiting_for_kind    TEXT NOT NULL DEFAULT 'persona'
+                        CHECK (waiting_for_kind IN ('user', 'persona', 'both')),
+    chapter_index       INTEGER NOT NULL CHECK (chapter_index >= 0),
+    para_index          INTEGER NOT NULL CHECK (para_index >= 0),
+    char_offset         INTEGER NOT NULL DEFAULT 0 CHECK (char_offset >= 0),
+    quote_preview       TEXT NOT NULL DEFAULT '',
+    message             TEXT NOT NULL DEFAULT '',
+    status              TEXT NOT NULL DEFAULT 'active'
+                        CHECK (status IN ('active', 'partner_arrived', 'both_arrived', 'released', 'cancelled')),
+    arrived_notified_at TEXT,
+    released_by_kind    TEXT,
+    released_at         TEXT,
+    idempotency_key     TEXT,
+    created_at          TEXT NOT NULL,
+    updated_at          TEXT NOT NULL
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_reading_bookmarks_idemp
+    ON reading_bookmarks (space_id, idempotency_key)
+    WHERE idempotency_key IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_reading_bookmarks_active
+    ON reading_bookmarks (space_id, kind, status, para_index ASC, char_offset ASC);
+
+CREATE TABLE IF NOT EXISTS reading_door_locks (
+    scope_key       TEXT PRIMARY KEY,
+    is_locked       INTEGER NOT NULL DEFAULT 0 CHECK (is_locked IN (0, 1)),
+    lock_kind       TEXT NOT NULL DEFAULT 'open'
+                    CHECK (lock_kind IN ('open', 'manual', 'scheduled_pause')),
+    reason          TEXT NOT NULL DEFAULT '',
+    resume_at       TEXT,
+    resume_timezone TEXT NOT NULL DEFAULT 'Asia/Shanghai',
+    lock_version    INTEGER NOT NULL DEFAULT 1 CHECK (lock_version >= 1),
+    updated_by      TEXT NOT NULL DEFAULT 'owner',
+    updated_at      TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS reading_notifications (
+    id                 TEXT PRIMARY KEY,
+    space_id           TEXT NOT NULL REFERENCES reading_spaces (id) ON DELETE CASCADE,
+    book_id            TEXT NOT NULL REFERENCES reading_books (id) ON DELETE CASCADE,
+    persona_id         TEXT,
+    thread_key         TEXT NOT NULL,
+    kind               TEXT NOT NULL CHECK (kind IN ('reply', 'bookmark_arrived', 'note')),
+    highlight_id       TEXT,
+    bookmark_id        TEXT,
+    event_count        INTEGER NOT NULL DEFAULT 1 CHECK (event_count >= 1),
+    status             TEXT NOT NULL DEFAULT 'unread'
+                       CHECK (status IN ('unread', 'seen', 'replied', 'dismissed')),
+    preview_hidden     INTEGER NOT NULL DEFAULT 0 CHECK (preview_hidden IN (0, 1)),
+    latest_actor_label TEXT NOT NULL DEFAULT '',
+    latest_snippet     TEXT NOT NULL DEFAULT '',
+    opened_at          TEXT,
+    created_at         TEXT NOT NULL,
+    updated_at         TEXT NOT NULL,
+    UNIQUE (space_id, thread_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_reading_notifications_status
+    ON reading_notifications (status, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS reading_chat_links (
+    id              TEXT PRIMARY KEY,
+    space_id        TEXT NOT NULL REFERENCES reading_spaces (id) ON DELETE CASCADE,
+    book_id         TEXT NOT NULL REFERENCES reading_books (id) ON DELETE CASCADE,
+    highlight_id    TEXT NOT NULL REFERENCES reading_highlights (id) ON DELETE CASCADE,
+    persona_id      TEXT NOT NULL,
+    conversation_id TEXT NOT NULL,
+    message_id      TEXT NOT NULL,
+    chapter_index   INTEGER NOT NULL CHECK (chapter_index >= 0),
+    para_index      INTEGER NOT NULL CHECK (para_index >= 0),
+    char_offset     INTEGER NOT NULL DEFAULT 0 CHECK (char_offset >= 0),
+    quote_text      TEXT NOT NULL DEFAULT '',
+    created_at      TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_reading_chat_links_conv
+    ON reading_chat_links (conversation_id, created_at DESC);
+
+-- ================= 列车读书室 · 第三期 长篇续读（v151） =================
+
+CREATE TABLE IF NOT EXISTS reading_rounds (
+    id            TEXT PRIMARY KEY,
+    space_id      TEXT NOT NULL REFERENCES reading_spaces (id) ON DELETE CASCADE,
+    book_id       TEXT NOT NULL REFERENCES reading_books (id) ON DELETE CASCADE,
+    version_id    TEXT NOT NULL REFERENCES reading_book_versions (id) ON DELETE CASCADE,
+    round_number  INTEGER NOT NULL CHECK (round_number >= 1),
+    status        TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'completed')),
+    snapshot_json TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(snapshot_json)),
+    started_at    TEXT NOT NULL,
+    completed_at  TEXT,
+    created_at    TEXT NOT NULL,
+    updated_at    TEXT NOT NULL,
+    UNIQUE (space_id, round_number)
+);
+
+CREATE INDEX IF NOT EXISTS idx_reading_rounds_space
+    ON reading_rounds (space_id, round_number DESC);
+
+CREATE TABLE IF NOT EXISTS reading_chapter_summaries (
+    id                 TEXT PRIMARY KEY,
+    space_id           TEXT NOT NULL REFERENCES reading_spaces (id) ON DELETE CASCADE,
+    book_id            TEXT NOT NULL REFERENCES reading_books (id) ON DELETE CASCADE,
+    version_id         TEXT NOT NULL REFERENCES reading_book_versions (id) ON DELETE CASCADE,
+    round_number       INTEGER NOT NULL DEFAULT 1 CHECK (round_number >= 1),
+    chapter_index      INTEGER NOT NULL CHECK (chapter_index >= 0),
+    chapter_title      TEXT NOT NULL DEFAULT '',
+    covered_end_para   INTEGER NOT NULL DEFAULT 0 CHECK (covered_end_para >= 0),
+    covered_end_char   INTEGER NOT NULL DEFAULT 0 CHECK (covered_end_char >= 0),
+    summary_text       TEXT NOT NULL,
+    key_points_json    TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(key_points_json)),
+    sources_json       TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(sources_json)),
+    model_role         TEXT NOT NULL DEFAULT 'reading_processing',
+    model_name         TEXT NOT NULL DEFAULT '',
+    is_manual_override INTEGER NOT NULL DEFAULT 0 CHECK (is_manual_override IN (0, 1)),
+    is_stale           INTEGER NOT NULL DEFAULT 0 CHECK (is_stale IN (0, 1)),
+    generated_at       TEXT NOT NULL,
+    updated_at         TEXT NOT NULL,
+    UNIQUE (space_id, version_id, round_number, chapter_index)
+);
+
+CREATE INDEX IF NOT EXISTS idx_reading_ch_sum_lookup
+    ON reading_chapter_summaries (space_id, round_number, chapter_index ASC);
+
+CREATE TABLE IF NOT EXISTS reading_stage_summaries (
+    id                  TEXT PRIMARY KEY,
+    space_id            TEXT NOT NULL REFERENCES reading_spaces (id) ON DELETE CASCADE,
+    book_id             TEXT NOT NULL REFERENCES reading_books (id) ON DELETE CASCADE,
+    version_id          TEXT NOT NULL REFERENCES reading_book_versions (id) ON DELETE CASCADE,
+    round_number        INTEGER NOT NULL DEFAULT 1 CHECK (round_number >= 1),
+    stage_start_chapter INTEGER NOT NULL CHECK (stage_start_chapter >= 0),
+    stage_end_chapter   INTEGER NOT NULL CHECK (stage_end_chapter >= stage_start_chapter),
+    covered_end_para    INTEGER NOT NULL DEFAULT 0 CHECK (covered_end_para >= 0),
+    covered_end_char    INTEGER NOT NULL DEFAULT 0 CHECK (covered_end_char >= 0),
+    summary_text        TEXT NOT NULL,
+    sources_json        TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(sources_json)),
+    model_role          TEXT NOT NULL DEFAULT 'reading_processing',
+    model_name          TEXT NOT NULL DEFAULT '',
+    is_manual_override  INTEGER NOT NULL DEFAULT 0 CHECK (is_manual_override IN (0, 1)),
+    is_stale            INTEGER NOT NULL DEFAULT 0 CHECK (is_stale IN (0, 1)),
+    generated_at        TEXT NOT NULL,
+    updated_at          TEXT NOT NULL,
+    UNIQUE (space_id, version_id, round_number, stage_start_chapter, stage_end_chapter)
+);
+
+CREATE INDEX IF NOT EXISTS idx_reading_stage_sum_lookup
+    ON reading_stage_summaries (space_id, round_number, stage_start_chapter ASC);
+
+CREATE TABLE IF NOT EXISTS reading_fact_versions (
+    id                 TEXT PRIMARY KEY,
+    space_id           TEXT NOT NULL REFERENCES reading_spaces (id) ON DELETE CASCADE,
+    book_id            TEXT NOT NULL REFERENCES reading_books (id) ON DELETE CASCADE,
+    version_id         TEXT NOT NULL REFERENCES reading_book_versions (id) ON DELETE CASCADE,
+    round_number       INTEGER NOT NULL DEFAULT 1 CHECK (round_number >= 1),
+    entity_kind        TEXT NOT NULL DEFAULT 'character'
+                       CHECK (entity_kind IN ('character', 'event', 'setting', 'relationship', 'clue')),
+    entity_name        TEXT NOT NULL,
+    fact_key           TEXT NOT NULL,
+    fact_value         TEXT NOT NULL,
+    known_at_chapter   INTEGER NOT NULL CHECK (known_at_chapter >= 0),
+    known_at_para      INTEGER NOT NULL CHECK (known_at_para >= 0),
+    known_at_char      INTEGER NOT NULL DEFAULT 0 CHECK (known_at_char >= 0),
+    fact_version       INTEGER NOT NULL DEFAULT 1 CHECK (fact_version >= 1),
+    supersedes_id      TEXT REFERENCES reading_fact_versions (id) ON DELETE SET NULL,
+    source_excerpt     TEXT NOT NULL DEFAULT '',
+    source_summary_id  TEXT,
+    is_manual_override INTEGER NOT NULL DEFAULT 0 CHECK (is_manual_override IN (0, 1)),
+    deleted_at         TEXT,
+    created_at         TEXT NOT NULL,
+    updated_at         TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_reading_facts_entity
+    ON reading_fact_versions (space_id, version_id, round_number, entity_name, fact_key, fact_version DESC);
+
+CREATE INDEX IF NOT EXISTS idx_reading_facts_pos
+    ON reading_fact_versions (space_id, known_at_chapter, known_at_para, known_at_char);
+
+CREATE TABLE IF NOT EXISTS reading_annotation_digests (
+    id                 TEXT PRIMARY KEY,
+    space_id           TEXT NOT NULL REFERENCES reading_spaces (id) ON DELETE CASCADE,
+    book_id            TEXT NOT NULL REFERENCES reading_books (id) ON DELETE CASCADE,
+    version_id         TEXT NOT NULL REFERENCES reading_book_versions (id) ON DELETE CASCADE,
+    round_number       INTEGER NOT NULL DEFAULT 1 CHECK (round_number >= 1),
+    scope_kind         TEXT NOT NULL DEFAULT 'space' CHECK (scope_kind IN ('space', 'chapter')),
+    chapter_index      INTEGER,
+    covered_end_para   INTEGER NOT NULL DEFAULT 0 CHECK (covered_end_para >= 0),
+    covered_end_char   INTEGER NOT NULL DEFAULT 0 CHECK (covered_end_char >= 0),
+    digest_text        TEXT NOT NULL,
+    open_threads_json  TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(open_threads_json)),
+    sources_json       TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(sources_json)),
+    model_role         TEXT NOT NULL DEFAULT 'reading_processing',
+    model_name         TEXT NOT NULL DEFAULT '',
+    is_manual_override INTEGER NOT NULL DEFAULT 0 CHECK (is_manual_override IN (0, 1)),
+    is_stale           INTEGER NOT NULL DEFAULT 0 CHECK (is_stale IN (0, 1)),
+    generated_at       TEXT NOT NULL,
+    updated_at         TEXT NOT NULL
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_reading_ann_digest_unique
+    ON reading_annotation_digests (space_id, version_id, round_number, scope_kind, COALESCE(chapter_index, -1));
+
+CREATE TABLE IF NOT EXISTS reading_journals (
+    id                   TEXT PRIMARY KEY,
+    space_id             TEXT NOT NULL REFERENCES reading_spaces (id) ON DELETE CASCADE,
+    book_id              TEXT NOT NULL REFERENCES reading_books (id) ON DELETE CASCADE,
+    version_id           TEXT NOT NULL REFERENCES reading_book_versions (id) ON DELETE CASCADE,
+    round_number         INTEGER NOT NULL DEFAULT 1 CHECK (round_number >= 1),
+    author_kind          TEXT NOT NULL CHECK (author_kind IN ('user', 'persona')),
+    author_id            TEXT NOT NULL,
+    visibility           TEXT NOT NULL DEFAULT 'space' CHECK (visibility IN ('private', 'space')),
+    title                TEXT NOT NULL DEFAULT '',
+    body                 TEXT NOT NULL,
+    anchor_chapter_index INTEGER,
+    anchor_para_index    INTEGER,
+    anchor_char_offset   INTEGER NOT NULL DEFAULT 0 CHECK (anchor_char_offset >= 0),
+    covered_end_para     INTEGER,
+    covered_end_char     INTEGER,
+    sources_json         TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(sources_json)),
+    model_role           TEXT NOT NULL DEFAULT '',
+    model_name           TEXT NOT NULL DEFAULT '',
+    is_generated         INTEGER NOT NULL DEFAULT 0 CHECK (is_generated IN (0, 1)),
+    deleted_at           TEXT,
+    created_at           TEXT NOT NULL,
+    updated_at           TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_reading_journals_lookup
+    ON reading_journals (space_id, round_number, author_kind, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS reading_processing_records (
+    id              TEXT PRIMARY KEY,
+    space_id        TEXT NOT NULL REFERENCES reading_spaces (id) ON DELETE CASCADE,
+    book_id         TEXT NOT NULL REFERENCES reading_books (id) ON DELETE CASCADE,
+    version_id      TEXT NOT NULL REFERENCES reading_book_versions (id) ON DELETE CASCADE,
+    round_number    INTEGER NOT NULL DEFAULT 1 CHECK (round_number >= 1),
+    actor_kind      TEXT NOT NULL CHECK (actor_kind IN ('user', 'persona', 'system')),
+    actor_id        TEXT NOT NULL,
+    engagement_kind TEXT NOT NULL CHECK (engagement_kind IN ('organized', 'skimmed', 'deep_read', 'disclosure_ack')),
+    target_kind     TEXT NOT NULL DEFAULT '',
+    target_id       TEXT NOT NULL DEFAULT '',
+    chapter_index   INTEGER,
+    detail_json     TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(detail_json)),
+    created_at      TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_reading_proc_records_lookup
+    ON reading_processing_records (space_id, engagement_kind, created_at DESC);
+
+-- ================= 列车读书室 · 第三期收尾（v152） =================
+
+CREATE TABLE IF NOT EXISTS reading_organize_jobs (
+    id             TEXT PRIMARY KEY,
+    space_id       TEXT NOT NULL REFERENCES reading_spaces (id) ON DELETE CASCADE,
+    book_id        TEXT NOT NULL REFERENCES reading_books (id) ON DELETE CASCADE,
+    version_id     TEXT NOT NULL REFERENCES reading_book_versions (id) ON DELETE CASCADE,
+    round_number   INTEGER NOT NULL DEFAULT 1 CHECK (round_number >= 1),
+    chapter_index  INTEGER NOT NULL CHECK (chapter_index >= 0),
+    status         TEXT NOT NULL DEFAULT 'queued'
+                   CHECK (status IN ('queued', 'running', 'succeeded', 'failed', 'skipped_manual')),
+    attempts       INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+    last_error     TEXT NOT NULL DEFAULT '',
+    summary_id     TEXT,
+    claimed_by     TEXT NOT NULL DEFAULT '',
+    claimed_at     TEXT,
+    created_at     TEXT NOT NULL,
+    updated_at     TEXT NOT NULL,
+    UNIQUE (space_id, version_id, round_number, chapter_index)
+);
+
+CREATE INDEX IF NOT EXISTS idx_reading_org_jobs_lookup
+    ON reading_organize_jobs (space_id, round_number, status, chapter_index ASC);
+
+-- ================= 列车读书室 · 第四期开篇按章开放（v153） =================
+
+CREATE TABLE IF NOT EXISTS reading_opened_chapters (
+    space_id        TEXT NOT NULL REFERENCES reading_spaces (id) ON DELETE CASCADE,
+    book_id         TEXT NOT NULL REFERENCES reading_books (id) ON DELETE CASCADE,
+    version_id      TEXT NOT NULL REFERENCES reading_book_versions (id) ON DELETE CASCADE,
+    round_number    INTEGER NOT NULL DEFAULT 1 CHECK (round_number >= 1),
+    chapter_index   INTEGER NOT NULL CHECK (chapter_index >= 0),
+    opened_by_kind  TEXT NOT NULL DEFAULT 'user' CHECK (opened_by_kind IN ('user')),
+    opened_by_id    TEXT NOT NULL DEFAULT 'owner',
+    first_opened_at TEXT NOT NULL,
+    last_opened_at  TEXT NOT NULL,
+    PRIMARY KEY (space_id, version_id, round_number, chapter_index)
+);
+
+CREATE INDEX IF NOT EXISTS idx_reading_opened_chapters_lookup
+    ON reading_opened_chapters (space_id, version_id, round_number, chapter_index ASC);
+
+-- ================= 列车读书室 · 第四期 B 自主阅读与额度（v154） =================
+
+CREATE TABLE IF NOT EXISTS reading_autonomy_policies (
+    persona_id              TEXT PRIMARY KEY REFERENCES daily_personas (id) ON DELETE CASCADE,
+    enabled                 INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
+    allow_auto_note         INTEGER NOT NULL DEFAULT 1 CHECK (allow_auto_note IN (0, 1)),
+    allow_auto_reply        INTEGER NOT NULL DEFAULT 1 CHECK (allow_auto_reply IN (0, 1)),
+    allow_daily_mention     INTEGER NOT NULL DEFAULT 1 CHECK (allow_daily_mention IN (0, 1)),
+    quiet_hours_respect     INTEGER NOT NULL DEFAULT 1 CHECK (quiet_hours_respect IN (0, 1)),
+    allowed_window_enabled  INTEGER NOT NULL DEFAULT 0 CHECK (allowed_window_enabled IN (0, 1)),
+    allowed_window_start    TEXT NOT NULL DEFAULT '08:00',
+    allowed_window_end      TEXT NOT NULL DEFAULT '23:00',
+    timezone                TEXT NOT NULL DEFAULT 'Asia/Shanghai',
+    daily_session_limit     INTEGER NOT NULL DEFAULT 3 CHECK (daily_session_limit >= 0),
+    daily_char_limit        INTEGER NOT NULL DEFAULT 30000 CHECK (daily_char_limit >= 0),
+    per_session_char_limit  INTEGER NOT NULL DEFAULT 12000 CHECK (per_session_char_limit >= 0),
+    daily_cost_limit_usd    REAL NOT NULL DEFAULT 0.50 CHECK (daily_cost_limit_usd >= 0),
+    updated_at              TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS reading_autonomy_usage (
+    id                  TEXT PRIMARY KEY,
+    persona_id          TEXT NOT NULL REFERENCES daily_personas (id) ON DELETE CASCADE,
+    local_date          TEXT NOT NULL,
+    space_id            TEXT REFERENCES reading_spaces (id) ON DELETE SET NULL,
+    wake_source         TEXT NOT NULL DEFAULT 'natural',
+    action_kind         TEXT NOT NULL,
+    chars_consumed      INTEGER NOT NULL DEFAULT 0 CHECK (chars_consumed >= 0),
+    estimated_cost_usd  REAL NOT NULL DEFAULT 0.0 CHECK (estimated_cost_usd >= 0),
+    session_key         TEXT NOT NULL DEFAULT '',
+    detail_json         TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(detail_json)),
+    created_at          TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_reading_autonomy_usage_day
+    ON reading_autonomy_usage (persona_id, local_date, created_at DESC);
+
+-- ================= 列车读书室 · 第四期 C 双向共读邀请与邀请簿（v155） =================
+
+CREATE TABLE IF NOT EXISTS reading_invitations (
+    id                  TEXT PRIMARY KEY,
+    book_id             TEXT REFERENCES reading_books (id) ON DELETE SET NULL,
+    book_version_id     TEXT,
+    persona_id          TEXT NOT NULL REFERENCES daily_personas (id) ON DELETE CASCADE,
+    sender_kind         TEXT NOT NULL CHECK (sender_kind IN ('user', 'persona')),
+    sender_id           TEXT NOT NULL,
+    recipient_kind      TEXT NOT NULL CHECK (recipient_kind IN ('user', 'persona')),
+    recipient_id        TEXT NOT NULL,
+    status              TEXT NOT NULL DEFAULT 'pending'
+                        CHECK (status IN ('pending', 'later', 'accepted', 'declined')),
+    invitation_text     TEXT NOT NULL,
+    book_snapshot_json  TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(book_snapshot_json)),
+    conversation_id     TEXT REFERENCES daily_conversations (id) ON DELETE SET NULL,
+    chat_message_id     TEXT,
+    chat_message_role   TEXT CHECK (chat_message_role IS NULL OR chat_message_role IN ('user', 'assistant')),
+    space_id            TEXT REFERENCES reading_spaces (id) ON DELETE SET NULL,
+    idempotency_key     TEXT,
+    accepted_at         TEXT,
+    created_at          TEXT NOT NULL,
+    updated_at          TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_reading_invitations_persona_time
+    ON reading_invitations (persona_id, created_at DESC, id DESC);
+
+CREATE INDEX IF NOT EXISTS idx_reading_invitations_book_persona
+    ON reading_invitations (persona_id, book_id, created_at ASC);
+
+CREATE INDEX IF NOT EXISTS idx_reading_invitations_chat_msg
+    ON reading_invitations (conversation_id, chat_message_id);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_reading_invitations_idem
+    ON reading_invitations (sender_kind, persona_id, idempotency_key)
+    WHERE idempotency_key IS NOT NULL AND idempotency_key <> '';
+
+CREATE TABLE IF NOT EXISTS reading_invitation_events (
+    id              TEXT PRIMARY KEY,
+    invitation_id   TEXT NOT NULL REFERENCES reading_invitations (id) ON DELETE CASCADE,
+    actor_kind      TEXT NOT NULL CHECK (actor_kind IN ('user', 'persona')),
+    actor_id        TEXT NOT NULL,
+    action          TEXT NOT NULL CHECK (action IN ('sent', 'accepted', 'later', 'declined')),
+    note            TEXT NOT NULL DEFAULT '',
+    created_at      TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_reading_inv_events_inv
+    ON reading_invitation_events (invitation_id, created_at ASC, id ASC);
+
+-- ================= 列车读书室 · 第四期 D 统计、纪念页与共同完成记录（v156） =================
+
+CREATE TABLE IF NOT EXISTS reading_activity_sessions (
+    id                   TEXT PRIMARY KEY,
+    space_id             TEXT NOT NULL REFERENCES reading_spaces (id) ON DELETE CASCADE,
+    book_id              TEXT NOT NULL REFERENCES reading_books (id) ON DELETE CASCADE,
+    persona_id           TEXT REFERENCES daily_personas (id) ON DELETE CASCADE,
+    actor_kind           TEXT NOT NULL CHECK (actor_kind IN ('user', 'persona')),
+    actor_id             TEXT NOT NULL,
+    local_date           TEXT NOT NULL,
+    engagement_kind      TEXT NOT NULL CHECK (engagement_kind IN ('deep_read', 'skimmed')),
+    active_seconds       INTEGER NOT NULL DEFAULT 0 CHECK (active_seconds >= 0),
+    chars_processed      INTEGER NOT NULL DEFAULT 0 CHECK (chars_processed >= 0),
+    paragraphs_processed INTEGER NOT NULL DEFAULT 0 CHECK (paragraphs_processed >= 0),
+    latency_ms           INTEGER NOT NULL DEFAULT 0 CHECK (latency_ms >= 0),
+    chapter_index        INTEGER,
+    created_at           TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_reading_activity_space_date
+    ON reading_activity_sessions (space_id, local_date DESC);
+
+CREATE INDEX IF NOT EXISTS idx_reading_activity_persona_date
+    ON reading_activity_sessions (persona_id, local_date DESC);
+
+CREATE TABLE IF NOT EXISTS reading_memorial_items (
+    id                TEXT PRIMARY KEY,
+    space_id          TEXT NOT NULL REFERENCES reading_spaces (id) ON DELETE CASCADE,
+    book_id           TEXT NOT NULL REFERENCES reading_books (id) ON DELETE CASCADE,
+    persona_id        TEXT REFERENCES daily_personas (id) ON DELETE CASCADE,
+    kind              TEXT NOT NULL CHECK (kind IN ('favorite_quote', 'favorite_character', 'first_divergence', 'book_review', 'one_liner')),
+    author_kind       TEXT NOT NULL CHECK (author_kind IN ('user', 'persona', 'both')),
+    author_id         TEXT NOT NULL,
+    title             TEXT NOT NULL DEFAULT '',
+    body              TEXT NOT NULL,
+    source_kind       TEXT NOT NULL DEFAULT '' CHECK (source_kind IN ('', 'highlight', 'annotation', 'journal', 'bookmark', 'invitation')),
+    source_id         TEXT,
+    anchor_para_index INTEGER,
+    is_hidden         INTEGER NOT NULL DEFAULT 0 CHECK (is_hidden IN (0, 1)),
+    created_at        TEXT NOT NULL,
+    updated_at        TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_reading_memorial_space
+    ON reading_memorial_items (space_id, is_hidden, kind, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS reading_completion_records (
+    id            TEXT PRIMARY KEY,
+    space_id      TEXT NOT NULL REFERENCES reading_spaces (id) ON DELETE CASCADE,
+    book_id       TEXT NOT NULL REFERENCES reading_books (id) ON DELETE CASCADE,
+    version_id    TEXT NOT NULL REFERENCES reading_book_versions (id) ON DELETE CASCADE,
+    round_number  INTEGER NOT NULL DEFAULT 1 CHECK (round_number >= 1),
+    reader_kind   TEXT NOT NULL CHECK (reader_kind IN ('user', 'persona')),
+    reader_id     TEXT NOT NULL,
+    completed_at  TEXT NOT NULL,
+    evidence_note TEXT NOT NULL DEFAULT '',
+    UNIQUE (space_id, round_number, reader_kind, reader_id)
+);

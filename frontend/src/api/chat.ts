@@ -1,6 +1,7 @@
 /** Daily conversations, turns, distillation status and chat presentation streams. */
 import { BASE, getApiToken, request, throwApiError } from "./client";
 import type { DailyMessageAsset } from "./assets";
+import type { ReadingInvitation } from "./readingInvitations";
 
 export type DailyDistillMode = "retain" | "idle" | "manual";
 
@@ -55,6 +56,7 @@ export interface DailyMessage {
   tool_call_count?: number;
   presentation_attempts?: ChatPresentationAttempt[];
   usage?: DailyMessageUsage;
+  reading_invitation?: ReadingInvitation;
 }
 
 export interface DailyMessageUsageRequest {

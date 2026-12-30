@@ -3,7 +3,7 @@ import * as api from "../api";
 import type {MemoryPrompt} from "../api";
 import "./MemoryPrompts.css";
 
-const roleLabels: Record<string,string> = {"memory_processing / user_profile":"记忆处理模型／近况维护模型",cognition_processing:"认知处理模型",user_profile:"用户近况维护模型",memory_processing:"记忆处理模型",nightly_processing:"夜间整理模型",assistant_primary:"主聊天模型",reranker:"精排模型"};
+const roleLabels: Record<string,string> = {"memory_processing / user_profile":"记忆处理模型／近况维护模型",cognition_processing:"认知处理模型",user_profile:"用户近况维护模型",memory_processing:"记忆处理模型",nightly_processing:"夜间整理模型",reading_processing:"阅读整理模型",assistant_primary:"主聊天模型",reranker:"精排模型"};
 const errorText = (e: unknown) => e instanceof Error ? e.message : "操作失败，请重试";
 const dateText = (s: string | null) => !s || s === "builtin" ? "系统默认" : new Date(s).toLocaleString("zh-CN");
 

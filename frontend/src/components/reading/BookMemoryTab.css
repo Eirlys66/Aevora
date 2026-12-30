@@ -1,0 +1,21 @@
+.rr-side-panel .rr-mem-tabs { display: grid; grid-template-columns: 1fr 1fr; }
+.rr-memory-index { min-width: 0; font-size: 13px; line-height: 1.65; overflow-wrap: anywhere; }
+.rr-memory-index header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.rr-memory-index header .rr-btn { flex: none; font-size: 12px; }
+.rr-memory-index header strong, .rr-memory-index h4 { font: 600 16px/1.55 "Noto Serif SC", "Songti SC", "AevoraUISans", serif; }
+.rr-memory-index h4 { margin: 16px 0 4px; }
+.rr-memory-index nav { display: flex; border-bottom: 1px solid var(--rr-border); margin: 8px 0 14px; }
+.rr-memory-index nav button { flex: 1; background: transparent; font: inherit; padding: 8px 2px; color: var(--rr-muted); cursor: pointer; border: none; border-bottom: 2px solid transparent; }
+.rr-memory-index nav button[aria-pressed=true] { color: var(--rr-ink); border-color: var(--rr-brass); font-weight: 700; }
+.rr-memory-index p { margin: 7px 0; color: var(--rr-muted); font-size: 12px; }
+.rr-memory-index .rr-input { width: 100%; box-sizing: border-box; }
+.rr-index-section { border-top: 1px solid var(--rr-border); }
+.rr-memory-index summary { display: flow-root list-item; cursor: pointer; padding: 11px 0; font-weight: 600; }
+.rr-memory-index summary::marker { color: var(--rr-brass); }
+.rr-memory-index summary small { float: right; font-size: 12px; color: var(--rr-muted); font-weight: 400; padding-left: 6px; }
+.rr-index-row { margin-left: 12px; border-top: 1px dotted var(--rr-border); }
+.rr-index-row summary { font-weight: 400; }
+.rr-memory-index blockquote { margin: 5px 0 14px; border-left: 2px solid var(--rr-brass); padding: 4px 0 4px 10px; white-space: pre-wrap; line-height: 1.85; }
+.rr-index-meter { background: var(--rr-surface-alt); padding: 10px 12px 4px; border: 1px solid var(--rr-border); margin: 12px 0; }
+.rr-index-meter meter { width: 100%; display: block; accent-color: var(--rr-primary); }
+.rr-index-meter meter::-webkit-meter-optimum-value { background: var(--rr-brass); }

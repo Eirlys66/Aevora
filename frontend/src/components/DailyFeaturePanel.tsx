@@ -17,6 +17,7 @@ type Props = {
   conversations: DailyConversation[];
   promptKey: string;
   initialKind: MemoryKind;
+  initialKindExplicit?: boolean;
   initialSelection?: MemoryLink;
   initialPackageId?: string;
   initialSection?: "experiences";
@@ -42,9 +43,10 @@ const PANEL_TITLES: Record<Exclude<DailyPanel, "models">, string> = {
   reflectionReview: "反思整理",
   cognitionReview: "认知与整理",
   album: "相册",
+  readingRoom: "读书室",
 };
 
-export default function DailyFeaturePanel({ panel, personaId, conversationId, conversations, promptKey, initialKind, initialSelection, initialPackageId, initialSection, initialExpTab, onCoreUpdated, registerMemoryGuard, onModels, onOpenPrompts, jumpToMessage, closePanel, onError }: Props) {
+export default function DailyFeaturePanel({ panel, personaId, conversationId, conversations, promptKey, initialKind, initialKindExplicit, initialSelection, initialPackageId, initialSection, initialExpTab, onCoreUpdated, registerMemoryGuard, onModels, onOpenPrompts, jumpToMessage, closePanel, onError }: Props) {
   return <ChatOverlay title={PANEL_TITLES[panel]} onClose={closePanel}>
         <section className={`daily-modal${panel === "worldbook" ? " daily-modal--worldbook" : ["memoryCenter", "topicDigest"].includes(panel) ? " daily-modal--memory" : ""}`}>
           <header><h2>{PANEL_TITLES[panel]}</h2><button className="daily-icon-btn" onClick={closePanel}>×</button></header>
@@ -58,7 +60,8 @@ export default function DailyFeaturePanel({ panel, personaId, conversationId, co
           )}
           {["memoryCenter","topicDigest"].includes(panel) && personaId && <MemoryCenter key={`${personaId}:${panel}`} personaId={personaId} conversationId={conversationId} onError={onError} onCloseGuard={registerMemoryGuard} onOpenPrompts={onOpenPrompts}
             initialSelection={initialSelection}
-            initialKind={initialKind} />}
+            initialKind={initialKind}
+            initialKindExplicit={initialKindExplicit} />}
           {["greenhouse","reflectionReview","cognitionReview"].includes(panel) && personaId && <GreenhousePanel key={`${personaId}:greenhouse`} personaId={personaId} onError={onError} onModels={onModels} />}
           {panel === "userProfile" && <UserProfilePanel onCloseGuard={registerMemoryGuard} onOpenPrompts={onOpenPrompts} onModels={onModels}/> }
           {panel === "memoryPrompts" && <MemoryPrompts initialKey={promptKey} onCloseGuard={registerMemoryGuard}/>}

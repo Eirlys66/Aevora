@@ -22,7 +22,7 @@ export function guessAssetKind(file: File): "image" | "file" {
 
 export function DailyComposer({
   conversationId, draftSeed, composerAssets, busy, uploading, preserveDraft, sendMode,
-  onRemoveAsset, onAddFiles, onStop, onSubmit, onEdit, hidden, quote, cancelQuote,
+  onRemoveAsset, onAddFiles, onStop, onSubmit, onEdit, hidden, quote, cancelQuote, onOpenReadingInvite,
 }: {
   hidden: boolean;
   quote: DailyMessage | null;
@@ -39,6 +39,7 @@ export function DailyComposer({
   onStop: () => void;
   onSubmit: (rawDraft: string) => void;
   onEdit: () => void;
+  onOpenReadingInvite?: () => void;
 }) {
   const [draft, setDraft] = useState("");
   const [attachmentsOpen, setAttachmentsOpen] = useState(false);
@@ -197,6 +198,14 @@ export function DailyComposer({
             type="button" className={`daily-icon-btn chat-attachment-choice ${attachmentsOpen ? "is-open" : ""}`} title="添加文件" aria-label="添加文件"
             disabled={busy || uploading} onClick={() => document.getElementById("daily-file-input")?.click()}
           ><ChatIcon name="file" /></button>
+          {onOpenReadingInvite && (
+            <button
+              type="button" className={`daily-icon-btn chat-attachment-choice ${attachmentsOpen ? "is-open" : ""}`}
+              title="发送共读邀请" aria-label="发送共读邀请"
+              disabled={busy || uploading}
+              onClick={() => { setAttachmentsOpen(false); onOpenReadingInvite(); }}
+            >笺</button>
+          )}
           <input
             id="daily-image-input" type="file" accept="image/jpeg,image/png,image/gif,image/webp"
             multiple hidden disabled={busy || uploading}

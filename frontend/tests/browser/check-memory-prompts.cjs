@@ -15,9 +15,9 @@ async function openCenter(page,label='记忆总览'){
   await page.getByRole('button',{name:'打开会话列表',exact:true}).click();
   await page.getByRole('button',{name:'功能中心',exact:true}).click();
   await page.getByRole('button',{name:new RegExp(`^${label}`)}).click();
-  await expect(page.locator(label === '记忆提示词' ? '.prompt-editor' : '.memory-stages')).toBeVisible();
+  await expect(page.locator(label === '记忆提示词' ? '.prompt-editor' : '.memory-nav-groups')).toBeVisible();
 }
-async function stage(page,label){await page.locator('.memory-stages').getByRole('button',{name:new RegExp(`^${label}`)}).click();await expect(page.locator('.memory-list button').first()).toBeVisible();}
+async function stage(page,label){await page.locator('.memory-nav-groups').getByRole('button',{name:new RegExp(`^${label}`)}).click();await expect(page.locator('.memory-list button').first()).toBeVisible();}
 async function selectPrompt(page,label){if(await page.getByLabel('选择提示词环节',{exact:true}).isVisible())await page.getByLabel('选择提示词环节',{exact:true}).selectOption({label});else await page.locator('.prompt-nav').getByRole('button',{name:label,exact:true}).click();}
 
 (async()=>{
@@ -115,8 +115,9 @@ with TestClient(create_app(),headers={'Authorization':'Bearer '+s.api_token}) as
   check('并发编辑提示冲突并保留草稿，明确重新读取后才更新');
   await page.keyboard.press('Escape');await expect(page.getByRole('dialog',{name:'功能中心',exact:true})).toBeVisible();
   await page.getByRole('button',{name:/^记忆总览/}).click();
-  await expect(page.locator('.memory-stages')).toBeVisible();
-  await page.locator('.memory-stages').getByRole('button',{name:/主题摘要/}).click();
+  await expect(page.locator('.memory-nav-groups')).toBeVisible();
+  await page.locator('.memory-nav-groups').getByRole('button',{name:/主题摘要/}).click();
+  await page.getByRole('button',{name:/^筛选/}).click();
   await page.getByRole('button',{name:'查看本阶段提示词',exact:true}).click();await expect(page.locator('.prompt-editor h3')).toHaveText('夜间主题摘要生成');
   check('记忆总览对应阶段可直接打开提示词；世界书仍独立');
   // Save only changes prose, never the synthetic memories or source messages.

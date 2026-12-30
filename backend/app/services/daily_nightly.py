@@ -24,6 +24,7 @@ from datetime import datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from . import daily_persona_activity as activity_gate
 from ..clock import utcnow_iso
 from ..config import Settings
 from ..db import connect
@@ -373,55 +374,61 @@ def run_nightly_round(
 
     rounds: list[dict[str, Any]] = []
     for pid in _persona_ids(settings, persona_id):
-        conn = connect(settings.db_path)
-        try:
-            recovered = _recover_unfinished(settings, pid)
-            decision = _decide_new_run(settings, conn, pid)
-        finally:
-            conn.close()
-
-        # 当日新规划（或强制）才进入 规划→执行 链路；已存在未终结运行则续跑。
-        executed: dict[str, Any] | None = None
-        action = decision.get("action")
-        run_id = decision.get("run_id")
-        should_execute = (action == "planning" or (force and action is None)
-                          or (action == "existing" and decision.get("status") in ("planning", "executing")))
-        if should_execute and run_id and run_id not in recovered["attempted_runs"]:
-            recovered["attempted_runs"].append(run_id)
+        with activity_gate.activity(settings, pid, "night") as allowed:
+            if not allowed:
+                continue
+            conn = connect(settings.db_path)
             try:
-                if action == "planning" or (force and action is None):
-                    token = _run_lease_token(settings, run_id, pid)
-                    _plan_step1(settings, pid, run_id, token)
-                    executed = _execute_step2(settings, pid, run_id)
-                    _settle_run(settings, pid, run_id)
-                else:
-                    _resume_run(settings, pid, run_id, decision["status"])
-                    executed = {"run_id": run_id, "resumed": True}
-            except Exception as exc:  # noqa: BLE001
-                conn = connect(settings.db_path)
+                recovered = _recover_unfinished(settings, pid)
+                decision = _decide_new_run(settings, conn, pid)
+            finally:
+                conn.close()
+
+            # 当日新规划（或强制）才进入 规划→执行 链路；已存在未终结运行则续跑。
+            executed: dict[str, Any] | None = None
+            action = decision.get("action")
+            run_id = decision.get("run_id")
+            should_execute = (action == "planning" or (force and action is None)
+                              or (action == "existing" and decision.get("status") in ("planning", "executing")))
+            if should_execute and run_id and run_id not in recovered["attempted_runs"]:
+                recovered["attempted_runs"].append(run_id)
                 try:
-                    run = conn.execute(
-                        "SELECT fail_count FROM daily_nightly_runs WHERE id=? AND persona_id=?",
-                        (run_id, pid),
-                    ).fetchone()
-                    if run is None:
-                        raise
-                    _record_resume_failure(conn, pid, run_id, run, exc, recovered)
-                finally:
-                    conn.close()
-        rounds.append({"persona_id": pid, "recovered": recovered,
-                       "decision": decision, "executed": executed})
+                    if action == "planning" or (force and action is None):
+                        token = _run_lease_token(settings, run_id, pid)
+                        _plan_step1(settings, pid, run_id, token)
+                        executed = _execute_step2(settings, pid, run_id)
+                        _settle_run(settings, pid, run_id)
+                    else:
+                        _resume_run(settings, pid, run_id, decision["status"])
+                        executed = {"run_id": run_id, "resumed": True}
+                except Exception as exc:  # noqa: BLE001
+                    conn = connect(settings.db_path)
+                    try:
+                        run = conn.execute(
+                            "SELECT fail_count FROM daily_nightly_runs WHERE id=? AND persona_id=?",
+                            (run_id, pid),
+                        ).fetchone()
+                        if run is None:
+                            raise
+                        _record_resume_failure(conn, pid, run_id, run, exc, recovered)
+                    finally:
+                        conn.close()
+            rounds.append({"persona_id": pid, "recovered": recovered,
+                           "decision": decision, "executed": executed})
 
     # 每日任务全部处理完再检查存量。零新增、已跑过的日轮次也可触发，不改变原轮次状态。
     if not force:
         from . import daily_topic_review
         for item in rounds:
-            try:
-                review = daily_topic_review.run_due(settings, item["persona_id"], _now_local(settings))
-                if review:
-                    item["topic_review"] = review
-            except Exception as exc:
-                log.warning("topic_review_unavailable error=%s", type(exc).__name__)
+            with activity_gate.activity(settings, item["persona_id"], "night") as allowed:
+                if not allowed:
+                    continue
+                try:
+                    review = daily_topic_review.run_due(settings, item["persona_id"], _now_local(settings))
+                    if review:
+                        item["topic_review"] = review
+                except Exception as exc:
+                    log.warning("topic_review_unavailable error=%s", type(exc).__name__)
     introspect_summary: dict[str, Any] = {"enabled": False, "deferred": [], "runs": []}
     try:
         from . import daily_cognition_introspect

@@ -264,3 +264,5 @@ export type {
   TopicReviewRun,
   TopicReviewsResponse,
 } from "./api/memory";
+export * from "./api/reading";
+export * from "./api/readingCoread";

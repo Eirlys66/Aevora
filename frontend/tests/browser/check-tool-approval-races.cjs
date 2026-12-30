@@ -10,13 +10,14 @@ const stream={conversation_id:'a',turn_id:'turn-a',attempt_id:'resumed'};
  let items=[],readFail=false,afterDecisionFail=false,mode='stream',postWait=0,holdNext=false,held=[],readDelay=0,offset=0;
  const compiled=await build({stdin:{resolveDir:path.resolve(__dirname,'../..'),loader:'tsx',contents:`
  import React from 'react';import {createRoot} from 'react-dom/client';import Panel from './src/components/ToolApprovalPanel';
- const root=createRoot(document.getElementById('root'));window.resumed=[];window.show=id=>root.render(<Panel conversationId={id} onResume={s=>window.resumed.push(s)}/>);window.show('a');
+ const root=createRoot(document.getElementById('root'));window.resumed=[];window.show=(id,active=false)=>root.render(<Panel active={active} conversationId={id} onResume={s=>window.resumed.push(s)}/>);window.show('a');
  `},bundle:true,write:false,jsx:'automatic',format:'iife',loader:{'.css':'empty'}});
  const json=(res,value,code=200)=>{if(res.destroyed)return;res.writeHead(code,{'content-type':'application/json'});res.end(JSON.stringify(value));};
  const server=http.createServer(async(req,res)=>{
   if(req.url==='/app.js'){res.setHeader('content-type','text/javascript');res.end(compiled.outputFiles[0].contents);return;}
   if(req.url.startsWith('/api/')){
    if(req.method==='POST'){
+    req.setEncoding('utf8');
     let body='';for await(const b of req)body+=b;posts.push({url:req.url,...JSON.parse(body)});
     const item=items.find(i=>req.url.endsWith('/'+i.id));await new Promise(r=>setTimeout(r,postWait));
     if(!item){json(res,{error:{message:'synthetic missing approval'}},404);return;}
@@ -72,6 +73,14 @@ const stream={conversation_id:'a',turn_id:'turn-a',attempt_id:'resumed'};
    items=[];await reload();await page.waitForTimeout(100);items=[card('discovery-'+run)];const at=Date.now();
    await expect(page.getByRole('button',{name:'同意并执行'})).toBeVisible({timeout:2400});discovery.push(Date.now()-at);
   }checks.push('前台新审批保持两秒兜底发现（3次）');
+  items=[];await reload();await page.waitForTimeout(300);
+  const idleStart=reads.length;await page.waitForTimeout(9500);
+  assert.equal(reads.length-idleStart,3);
+  items=[card('stream')];await page.evaluate(()=>window.show('a',true));
+  await expect(page.getByRole('button',{name:'同意并执行'})).toBeVisible({timeout:1000});
+  items=[];await page.evaluate(()=>window.show('a',false));
+  await expect(page.getByRole('button',{name:'同意并执行'})).toHaveCount(0,{timeout:1000});
+  checks.push('连续空闲降频，开始及结束生成立即检查');
   items=[card('rejected',{status:'rejected',actionable:false}),card('interrupted',{status:'approved',actionable:false,resumed_attempt_id:'resumed',resume_status:'failed'})];await reload();
   await page.locator('summary').click();await expect(page.getByText(/续答已中断/)).toBeVisible();await expect(page.getByRole('button',{name:'同意并执行'})).toHaveCount(0);assert.equal(await page.evaluate(()=>window.resumed.length),0);checks.push('拒绝和续答中断不自动重启，不提供重复执行入口');
   offset=3600000;items=[card('server-expired')];await reload();await page.locator('summary').click();await expect(page.getByText(/run_shell · 已过期/)).toBeVisible();checks.push('回前台与初读均按服务器时间判定过期');

@@ -340,7 +340,7 @@ def test_retained_tail_falls_back_when_block_line_hit(client, settings, monkeypa
         # 把工作窗口压到 2000：12 个回合的工具记录（每条约 3000+ tokens）
         # 远超阻塞线 0.85×2000，按条数保留装不下 → 兜底生效。
         monkeypatch.setattr(dd, 'get_chat_profile',
-                            lambda s: {'max_input_tokens': 2000})
+                            lambda s, role=None: {'max_input_tokens': 2000})
         state = dd.pending_state(conn, conversation['id'], 40)
         assert state['retain_compressed'] is not None
         assert state['retain_compressed']['reason'] == 'retained_tail_at_block_line'

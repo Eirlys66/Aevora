@@ -15,9 +15,9 @@ async function openCenter(page,label='记忆总览'){
   await page.getByRole('button',{name:'打开会话列表',exact:true}).click();
   await page.getByRole('button',{name:'功能中心',exact:true}).click();
   await page.getByRole('button',{name:new RegExp(`^${label}`)}).click();
-  await expect(page.locator('.memory-stages')).toBeVisible();
+  await expect(page.locator('.memory-nav-groups')).toBeVisible();
 }
-async function stage(page,label){await page.locator('.memory-stages').getByRole('button',{name:new RegExp(`^${label}`)}).click();await expect(page.locator('.memory-list button').first()).toBeVisible();}
+async function stage(page,label){await page.locator('.memory-nav-groups').getByRole('button',{name:new RegExp(`^${label}`)}).click();await expect(page.locator('.atomic-panel .am-card-body-btn').first()).toBeVisible();}
 (async()=>{
   const seeded=spawnSync(python,['-c',`
 import json
@@ -46,7 +46,7 @@ with TestClient(create_app(),headers={'Authorization':'Bearer '+s.api_token}) as
   page.on('pageerror',e=>errors.push(e.message));
   page.on('request',r=>{if(!r.url().startsWith(origin)&&!r.url().startsWith('data:'))unexpected.push(r.url());});
   await page.goto(`${origin}/#/daily/${data.p}`); await openCenter(page); await stage(page,'原子记忆');
-  const item = name => page.locator('.atomic-panel .memory-item-btn').filter({hasText:name});
+  const item = name => page.locator('.atomic-panel .am-card-body-btn').filter({hasText:name});
   const body=page.locator('.memory-body');
   const back=()=>page.getByRole('button',{name:'返回列表',exact:true}).click();
   function deferred(){let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};}

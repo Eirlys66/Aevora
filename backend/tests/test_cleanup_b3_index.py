@@ -57,7 +57,7 @@ def test_old_queued_work_terminates_despite_retry_delay(settings, case, monkeypa
     if entry == 'claim':
         assert index.claim_jobs(settings) == []
     else:
-        assert index.requeue_stale_models(settings) == {'requeued': 0}
+        assert index.requeue_stale_models(settings) == {'requeued': 0, 'backfilled_t3': 0}
     current = read(settings, old['id'])
     assert (current['status'], current['last_error']) == ('superseded','retired_source')
     assert current['lease_token'] is current['lease_until'] is current['next_retry_at'] is None

@@ -52,6 +52,7 @@ function createRecoveryFixture() {
     if (ep.startsWith('/api/')) {
       let raw = '';
       if (req.method !== 'GET' && req.method !== 'HEAD') {
+        req.setEncoding('utf8');
         for await (const c of req) raw += c;
       }
       state.reqs.push({method: req.method, path: ep, at: Date.now()});

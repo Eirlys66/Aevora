@@ -37,7 +37,7 @@ async function openCenter(page) {
 }
 
 const lettersStage = (page) => page.locator('.memory-stages').getByRole('button', { name: /^暗房信箱/ });
-const badgeText = async (page) => ((await lettersStage(page).locator('small').textContent()) || '').trim();
+const badgeText = async (page) => ((await page.locator('button[data-kind=letters] small').textContent()) || '').trim();
 
 (async () => {
   // 造数据：两个人格，五种信件状态（含一条归档、一条删除前的候选）。
@@ -157,6 +157,7 @@ with TestClient(create_app(), headers={'Authorization': 'Bearer ' + s.api_token}
   check('任意状态都能归档/删除：归档与删除后立即退出列表');
 
   // 离开信箱后，角标仍要跟着真实状态走（外部新写的信 + 窗口重新聚焦）。
+  await page.getByRole('button', {name:/档案室/}).click();
   await page.locator('.memory-stages').getByRole('button', { name: /^整理批次/ }).click();
   const seeded2 = spawnSync(python, ['-c', `
 from app.config import get_settings

@@ -11,7 +11,7 @@ function instrument(){
  new PerformanceObserver(entries=>m.longTasks.push(...entries.getEntries().map(e=>({start:e.startTime,duration:e.duration})))).observe({entryTypes:['longtask']});
  const native=window.fetch;window.fetch=async function(...args){const start=performance.now(),response=await native.apply(this,args);
   const record={url:String(args[0]),start,headers:performance.now()-start,status:response.status,fixtureWait:Number(response.headers.get('X-Fixture-Wait-Ms')||0)};
-  m.requests.push(record);if(!record.url.endsWith('/stream'))response.clone().text().then(body=>{record.bytes=new TextEncoder().encode(body).length;record.total=performance.now()-start;});return response;};
+  m.requests.push(record);if(!record.url.endsWith('/stream'))response.clone().text().then(body=>{record.bytes=new TextEncoder().encode(body).length;record.total=performance.now()-start;}).catch(error=>{if(error.name!=="AbortError")throw error;record.aborted=true;});return response;};
  let previous=new WeakSet();
  window.__REACT_DEVTOOLS_GLOBAL_HOOK__={supportsFiber:true,inject:()=>1,onCommitFiberUnmount(){},onCommitFiberRoot(_id,root){
   const next=new WeakSet();m.commits++;function visit(f){if(!f)return;next.add(f);const p=f.memoizedProps||{};

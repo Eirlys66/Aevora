@@ -69,6 +69,7 @@ def _persona(row, *, chat_model_role: str = "assistant_primary") -> dict[str, An
         "user_persona": row["user_persona"],
         "core_revision": int(row["core_revision"]),
         "status": row["status"],
+        "activity_enabled": bool(row["activity_enabled"]) if "activity_enabled" in row.keys() else True,
         "chat_model_role": chat_model_role if chat_model_role in CHAT_MODEL_ROLES else "assistant_primary",
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
@@ -87,7 +88,8 @@ def list_personas(settings: Settings) -> list[dict[str, Any]]:
         return [
             _persona(row, chat_model_role=role_map.get(str(row["id"]), "assistant_primary"))
             for row in conn.execute(
-                "SELECT id, label, ai_persona, user_persona, core_revision, status, created_at, updated_at "
+                "SELECT id, label, ai_persona, user_persona, core_revision, status, created_at, updated_at, "
+                "NOT EXISTS (SELECT 1 FROM meta WHERE key='persona_paused:' || daily_personas.id) AS activity_enabled "
                 "FROM daily_personas WHERE status='active' ORDER BY created_at, id"
             )
         ]

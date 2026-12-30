@@ -114,7 +114,7 @@ const checks = [];
       assert.equal(metrics.overflowY, false, `No vertical overflow on mobile: ${JSON.stringify(metrics)}`);
       assert.equal(metrics.hotspots.length, 6);
       assert.ok(metrics.hotspots.every((h) => h.insideStage), `Hotspots out of stage: ${JSON.stringify(metrics.hotspots)}`);
-      assert.deepEqual(metrics.dock, ['主题摘要', '模型配置', '域', '记忆提示词']);
+      assert.deepEqual(metrics.dock, ['读书室', '主题摘要', '模型配置', '域', '记忆提示词']);
       await page.screenshot({ path: path.join(OUT, 'soren-light-mobile.png') });
       checks.push(`soren-light-mobile OK (${metrics.stageW}x${metrics.stageH})`);
 
@@ -122,7 +122,7 @@ const checks = [];
       await page.getByRole('button', { name: '展开全部功能' }).click();
       await page.locator('.fc-sheet').waitFor({ state: 'visible' });
       const cardCount = await page.locator('.fc-card').count();
-      assert.equal(cardCount, 10);
+      assert.equal(cardCount, 11);
       await page.screenshot({ path: path.join(OUT, 'soren-light-sheet.png') });
       await page.keyboard.press('Escape');
       await page.locator('.fc-sheet').waitFor({ state: 'hidden' });

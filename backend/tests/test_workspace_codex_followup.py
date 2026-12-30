@@ -132,6 +132,17 @@ def test_recovery_keeps_unknown_control_without_resending(config):
     assert store.controls('run')[0]['status']=='unknown'
 
 
+def test_exited_child_reports_send_failure_and_closes_all_pipes():
+    rpc = Rpc([sys.executable, "-c", "pass"], {"PATH": "/usr/bin:/bin"})
+    try:
+        rpc.proc.wait(timeout=5)
+        with pytest.raises(BrokenPipeError):
+            rpc.send({"id": 1})
+    finally:
+        rpc.close()
+    assert all(pipe.closed for pipe in (rpc.proc.stdin, rpc.proc.stdout, rpc.proc.stderr))
+
+
 def test_stderr_drained_bounded_and_auth_diagnostic_redacted(config,tmp_path,caplog):
     script=tmp_path/'failed.py';script.write_text("import sys\nsys.stderr.write('x'*30000+' unauthorized SECRET_TOKEN')\nsys.stderr.flush()\n")
     value=Bridge(config,lambda argv,env:Rpc([sys.executable,str(script)],{'PATH':'/usr/bin:/bin'}))

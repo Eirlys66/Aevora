@@ -75,3 +75,11 @@ def load_upgrade(version: int):
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+def upgrade_after_v148(path: Path) -> None:
+    """Keep historical assertions at v148, then run every published step before current startup."""
+    from app.db import SCHEMA_VERSION
+
+    for version in range(149, int(SCHEMA_VERSION) + 1):
+        assert load_upgrade(version).upgrade(path) == "upgraded", version

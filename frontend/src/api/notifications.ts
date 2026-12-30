@@ -330,8 +330,10 @@ export type StarcoreAttentionItem = {
   diagnostics: Record<string, unknown>;
 };
 
-export const getStarcoreAttention = (signal?: AbortSignal) =>
-  request<{ items: StarcoreAttentionItem[]; total: number; unread: number }>("/starcore/attention", { signal });
+export const getStarcoreAttention = (signal?: AbortSignal, offset = 0) =>
+  request<{ items: StarcoreAttentionItem[]; total: number; unread: number }>(
+    offset ? `/starcore/attention?offset=${offset}` : "/starcore/attention", { signal },
+  );
 
 export const readStarcoreAttention = (ids: string[]) =>
   request<{ ok: boolean }>("/starcore/attention/read", {

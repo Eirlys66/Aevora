@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import * as api from "../api";
 import { useNotificationFeed } from "../ui/useNotificationFeed";
 import { notifyStarcoreChanged } from "../ui/useStarcoreCounts";
@@ -95,37 +95,66 @@ function RecoveredHistory() {
   );
 }
 
-export default function StarcoreAttention() {
+export default function StarcoreAttention({counts}: {counts?: api.StarcoreCounts["attention"]}) {
   const [items, setItems] = useState<api.StarcoreAttentionItem[]>([]);
   const [busy, setBusy] = useState(true);
   const [reading, setReading] = useState(false);
   const [error, setError] = useState("");
 
-  const load = useCallback(async (signal?: AbortSignal) => {
+  const [page, setPage] = useState({ offset: 0, total: 0, unread: 0 });
+  const pending = useRef<AbortController | null>(null);
+  const requestedOffset = useRef(0);
+  const load = useCallback(async (offset = requestedOffset.current) => {
+    requestedOffset.current = offset;
+    pending.current?.abort();
+    if (document.hidden) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    const { signal } = controller;
     setBusy(true);
     setError("");
     try {
-      const data = await api.getStarcoreAttention(signal);
-      if (!signal?.aborted) setItems(data.items);
+      let data = await api.getStarcoreAttention(signal, offset);
+      if (signal.aborted) return;
+      if (offset && !data.items.length) {
+        offset = 0;
+        data = await api.getStarcoreAttention(signal);
+        if (signal.aborted) return;
+      }
+      requestedOffset.current = offset;
+      setPage({ offset, total: data.total, unread: data.unread });
+      setItems(data.items);
     } catch {
-      if (!signal?.aborted) setError("暂时无法读取待处理事项，请稍后重试。");
+      if (!signal.aborted) setError("暂时无法读取待处理事项，请稍后重试。");
     } finally {
-      if (!signal?.aborted) setBusy(false);
+      if (!signal.aborted) {
+        setBusy(false);
+      }
     }
   }, []);
 
   useEffect(() => {
-    const controller = new AbortController();
-    void load(controller.signal);
+    void load();
     const onRefresh = () => void load();
+    document.addEventListener("visibilitychange", onRefresh);
     window.addEventListener("aevora-notifications-refresh", onRefresh);
     window.addEventListener("aevora-notifications-changed", onRefresh);
     return () => {
-      controller.abort();
+      pending.current?.abort();
+      document.removeEventListener("visibilitychange", onRefresh);
       window.removeEventListener("aevora-notifications-refresh", onRefresh);
       window.removeEventListener("aevora-notifications-changed", onRefresh);
     };
   }, [load]);
+
+  // 计数轮询或其他标签页的回执改变数字时，补读当前页，保留翻页目标。
+  const previous = useRef(counts);
+  useEffect(() => {
+    const old = previous.current;
+    previous.current = counts;
+    if (counts && old &&
+        (counts.total !== old.total || counts.unread !== old.unread)) void load();
+  }, [counts, load]);
 
   const unread = items.filter((it) => !it.read_at);
 
@@ -135,8 +164,7 @@ export default function StarcoreAttention() {
     setError("");
     try {
       await api.readStarcoreAttention(unread.map((it) => it.id));
-      const now = new Date().toISOString();
-      setItems((prev) => prev.map((it) => ({ ...it, read_at: it.read_at ?? now })));
+      // 用服务端刷新结果确认本批回执，期间到达的新事件不在本批内。
       notifyStarcoreChanged();
     } catch {
       setError("未能保存已读状态，请重试。任务状态未发生改变。");
@@ -152,7 +180,7 @@ export default function StarcoreAttention() {
           <h2 className="sc-panel-title">需要处理</h2>
           <p className="sc-panel-sub">
             {items.length > 0
-              ? `当前有 ${items.length} 项待关注（${unread.length} 项未读）· 标为已读不代表问题已解决，也不会自动重试`
+              ? `当前有 ${page.total} 项待关注（${page.unread} 项未读）· 标为已读不代表问题已解决，也不会自动重试`
               : "等待确认、重试耗尽、结果待核实或后台持续异常会集中显示在这里。"}
           </p>
         </div>
@@ -160,7 +188,7 @@ export default function StarcoreAttention() {
           <button
             type="button"
             className="sc-ghost-btn"
-            disabled={reading}
+            disabled={reading || busy}
             onClick={() => void markAllRead()}
           >
             {reading ? "标记中…" : "已展示项标为已读"}
@@ -260,6 +288,15 @@ export default function StarcoreAttention() {
         </div>
       )}
 
+      {(page.offset > 0 || page.total > items.length) && (
+        <nav className="sc-panel-bar" aria-label="待处理事项分页">
+          <button className="sc-ghost-btn" disabled={busy || reading || page.offset === 0}
+            onClick={() => void load(Math.max(0, page.offset - 50))}>上一页</button>
+          <span>{page.offset + 1}–{page.offset + items.length} / {page.total}</span>
+          <button className="sc-ghost-btn" disabled={busy || reading || page.offset + items.length >= page.total}
+            onClick={() => void load(page.offset + items.length)}>下一页</button>
+        </nav>
+      )}
       <RecoveredHistory />
     </section>
   );

@@ -53,6 +53,14 @@ def test_upgrade_v147_to_v148_idempotent_and_preserves_rows(old_v147: Path, tmp_
         conn.close()
         fresh_conn.close()
 
+    assert load_upgrade(149).upgrade(old_v147) == "upgraded"
+    assert load_upgrade(150).upgrade(old_v147) == "upgraded"
+    assert load_upgrade(151).upgrade(old_v147) == "upgraded"
+    assert load_upgrade(152).upgrade(old_v147) == "upgraded"
+    assert load_upgrade(153).upgrade(old_v147) == "upgraded"
+    assert load_upgrade(154).upgrade(old_v147) == "upgraded"
+    assert load_upgrade(155).upgrade(old_v147) == "upgraded"
+    assert load_upgrade(156).upgrade(old_v147) == "upgraded"
     init_db(old_v147)
 
 

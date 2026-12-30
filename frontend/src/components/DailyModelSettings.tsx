@@ -151,11 +151,12 @@ export default function DailyModelSettings({ profiles, presets = [], drafts, ava
           <div className="aevora-model-card-heading">
             <span className="aevora-model-symbol" aria-hidden="true">✧</span>
             <div><span className="aevora-eyebrow">MODEL {String(index + 1).padStart(2, "0")}</span><h3 id={headingId}>{profile.title}</h3></div>
-            <span className={`aevora-badge ${profile.used_in_daily_chat ? "is-current" : ""}`}>{profile.role === "cognition_processing" ? "认知整理专用" : profile.role === "user_profile" ? "用户近况专用" : profile.role === "nightly_processing" ? "夜间整理专用" : profile.role === "assistant_secondary" ? "可按人格绑定" : profile.used_in_daily_chat ? "日常聊天使用中" : "预留配置"}</span>
+            <span className={`aevora-badge ${profile.used_in_daily_chat ? "is-current" : ""}`}>{profile.role === "cognition_processing" ? "认知整理专用" : profile.role === "user_profile" ? "用户近况专用" : profile.role === "reading_processing" ? "阅读整理专用" : profile.role === "nightly_processing" ? "夜间整理专用" : profile.role === "assistant_secondary" ? "可按人格绑定" : profile.used_in_daily_chat ? "日常聊天使用中" : "预留配置"}</span>
           </div>
           {profile.role === "cognition_processing" && <p className="aevora-notice">用于反思心语卡整理、月度认知整理规划／正文生成与核心记忆常驻评估；未配置时不会借用主聊天模型。</p>}
           {profile.role === "user_profile" && <p className="aevora-notice">用于共享用户近况的逐消息维护与手动七日初始化；未配置时不会借用主聊天模型。自动维护还需在用户近况页开启。</p>}
           {profile.role === "nightly_processing" && <p className="aevora-notice">用于夜间主题规划、覆盖核对和摘要生成。接口、密钥、温度与思考设置独立保存；未配置时不会借用主聊天模型。</p>}
+          {profile.role === "reading_processing" && <p className="aevora-notice">用于列车读书室的章节摘要、阶段摘要、事实版本整理与批注摘要。接口、密钥、温度与思考设置独立保存；未配置时不会借用主聊天模型，也不会改写日常长期记忆。</p>}
           <fieldset className="aevora-model-fields" disabled={busy}>
             <legend className="aevora-visually-hidden">{profile.title}配置项</legend>
             {chatRole && <label className="aevora-field">接入方式<select aria-label="接入方式" value={value.provider ?? "openai_compatible"} onChange={e => {

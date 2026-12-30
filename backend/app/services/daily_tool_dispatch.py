@@ -8,7 +8,7 @@ from typing import Any
 from ..config import Settings
 from ..db import connect
 from ..errors import InvalidRequest
-from . import daily_memory_import_tools, daily_attachment_tools, daily_autonomy_tools, daily_private_letters, daily_studio_tools, daily_tool_experience_tools, daily_web_tools, daily_worldbook
+from . import daily_memory_import_tools, daily_attachment_tools, daily_autonomy_tools, daily_private_letters, daily_studio_tools, daily_tool_experience_tools, reading_tools, daily_web_tools, daily_worldbook
 from . import daily_tool_memory_reads, daily_tool_cards, daily_tool_cognition, daily_conversations
 from .daily_tool_context import ToolContext
 
@@ -42,6 +42,15 @@ def _handle_autonomy_tool(state: ToolContext, name: str, args: dict[str, Any]) -
 
 def _handle_studio_tool(state: ToolContext, name: str, args: dict[str, Any]) -> dict[str, Any]:
     return daily_studio_tools.execute_tool(state.settings, state.persona_id, name, args)
+
+
+def _handle_reading_tool(state: ToolContext, name: str, args: dict[str, Any]) -> dict[str, Any]:
+    from . import reading_autonomy_wake
+    autonomy_ctx = reading_autonomy_wake.resolve_turn_autonomy_context(state.settings, state.turn_id)
+    return reading_tools.execute_tool(
+        state.settings, state.persona_id, name, args, autonomy_ctx=autonomy_ctx,
+        reading_contexts=state.reading_contexts,
+    )
 
 
 def _handle_tool_experience_tool(state: ToolContext, name: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -101,6 +110,8 @@ def _select_handler(name: str):
         return _handle_autonomy_tool
     if name in daily_studio_tools.TOOL_NAMES:
         return _handle_studio_tool
+    if name in reading_tools.TOOL_NAMES:
+        return _handle_reading_tool
     if name in daily_tool_experience_tools.TOOL_NAMES:
         return _handle_tool_experience_tool
     if name in {"list_worldbook_sections", "read_worldbook_section"}:
@@ -168,6 +179,7 @@ def _execute_memory_tool(
     *,
     conversation_id: str = "",
     worldbook_snapshot: dict[str, Any] | None = None,
+    reading_contexts: set[tuple[str, str, str, int]] | None = None,
 ) -> dict[str, Any]:
     topic_read_grants = set() if topic_read_grants is None else topic_read_grants
     self_awareness_read_budget = self_awareness_read_budget if self_awareness_read_budget is not None else {"used": 0}
@@ -186,6 +198,7 @@ def _execute_memory_tool(
         topic_read_grants=topic_read_grants,
         conversation_id=conversation_id,
         worldbook_snapshot=worldbook_snapshot,
+        reading_contexts=reading_contexts,
     )
     return _select_handler(name)(state, name, args)
 
@@ -205,6 +218,7 @@ def _run_memory_tool(
     core_memory_read_budget: dict[str, int],
     memory_source_read_budget: dict[str, int],
     worldbook_snapshot: dict[str, Any] | None = None,
+    reading_contexts: set[tuple[str, str, str, int]] | None = None,
 ) -> str:
     call_id = str(call.get("id") or "")
     function = call.get("function")
@@ -221,6 +235,7 @@ def _run_memory_tool(
             emotion_read_budget, self_awareness_read_budget, core_memory_read_budget,
             memory_source_read_budget, topic_read_grants=topic_read_grants,
             conversation_id=conversation_id, worldbook_snapshot=worldbook_snapshot,
+            reading_contexts=reading_contexts,
         )
         if name == "read_topic_digest" and isinstance(args.get("topic_id"), str) and args["topic_id"]:
             # 挂靠授权：只有本轮读过摘要的主题才允许被心语卡引用。

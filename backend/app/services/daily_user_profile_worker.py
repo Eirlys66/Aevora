@@ -36,6 +36,14 @@ def run_once(settings, *, request_model=None):
         return False
     if job is None:
         return False
+    if pid := job.get("activity_owner"):
+        from . import daily_persona_activity
+        with daily_persona_activity.activity(settings, pid, "profile") as allowed:
+            return _process_job(settings, job, request_model) if allowed else False
+    return _process_job(settings, job, request_model)
+
+
+def _process_job(settings, job, request_model):
     try:
         if job['result_json']:
             result = json.loads(job['result_json'])

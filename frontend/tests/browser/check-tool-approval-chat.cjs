@@ -10,6 +10,7 @@ let browser,proc,logs='',requestCount=0;
 const frame=(delta={},finish=null)=>`data: ${JSON.stringify({choices:[{index:0,delta,finish_reason:finish}]})}\n\n`;
 const model=http.createServer(async(req,res)=>{
  if(req.url==='/v1/models'){res.setHeader('content-type','application/json');res.end(JSON.stringify({data:[{id:'approval-browser',context_window:256000}]}));return;}
+ req.setEncoding('utf8');
  let raw='';for await(const part of req)raw+=part;const body=JSON.parse(raw);requestCount++;
  const last=body.messages.at(-1);
  res.setHeader('content-type','text/event-stream');

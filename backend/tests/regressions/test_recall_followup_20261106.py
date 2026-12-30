@@ -118,7 +118,7 @@ def test_rerank_payload_carries_paragraph_no(client, settings, monkeypatch):
 
 
 def _persona():
-    return {"ai_persona": "简洁", "user_persona": "", "prompt_enabled": False,
+    return {"id": None, "ai_persona": "简洁", "user_persona": "", "prompt_enabled": False,
             "system_prompt": ""}
 
 

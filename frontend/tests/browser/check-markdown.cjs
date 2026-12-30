@@ -33,6 +33,7 @@ const complete=first+second+finalPart;
 function frame(delta={},finish=null){return `data: ${JSON.stringify({choices:[{index:0,delta,finish_reason:finish}]})}\r\n\r\n`;}
 const model=http.createServer(async(req,res)=>{
  if(req.url==='/v1/models'){res.writeHead(200,{'Content-Type':'application/json'});res.end(JSON.stringify({data:[{id:'markdown-test',context_window:256000}]}));return;}
+ req.setEncoding('utf8');
  let raw='';for await(const p of req)raw+=p;const body=JSON.parse(raw);requests.push(body);
  const input=String(body.messages.filter(m=>m.role==='user').at(-1)?.content??'');
  res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache'});

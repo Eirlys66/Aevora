@@ -179,7 +179,7 @@ export default function Starcore() {
         </nav>
 
         <div className="sc-stage">
-          {tab === "attention" && <StarcoreAttention />}
+          {tab === "attention" && <StarcoreAttention counts={counts?.attention} />}
           {tab === "activities" && <StarcoreActivities />}
           {tab === "health" && <StarcoreHealth onHealthLoaded={setWorkerOnline} />}
         </div>

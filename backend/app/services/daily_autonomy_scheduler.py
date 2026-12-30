@@ -12,6 +12,7 @@ from typing import Any, Callable
 import urllib.error
 import urllib.request
 
+from . import daily_persona_activity as activity_gate
 from ..clock import utcnow
 from ..config import Settings
 from ..db import connect, tx
@@ -93,171 +94,174 @@ def run_wake_round(
         conn.close()
 
     for persona_id in personas:
-        summary["checked"] += 1
-        conn = connect(settings.db_path)
-        try:
-            cfg = cfg_mod.read_config(conn, settings, persona_id)
-            if cfg_mod.is_quiet_hours(cfg, moment):
-                summary["skipped"].append({"persona_id": persona_id, "reason": "quiet_hours"})
+        with activity_gate.activity(settings, persona_id, "wake") as allowed:
+            if not allowed:
                 continue
-            target_cid = wake_mod.select_target_conversation(conn, persona_id)
-            if not target_cid:
-                summary["skipped"].append({"persona_id": persona_id, "reason": "no_conversation"})
-                continue
+            summary["checked"] += 1
+            conn = connect(settings.db_path)
+            try:
+                cfg = cfg_mod.read_config(conn, settings, persona_id)
+                if cfg_mod.is_quiet_hours(cfg, moment):
+                    summary["skipped"].append({"persona_id": persona_id, "reason": "quiet_hours"})
+                    continue
+                target_cid = wake_mod.select_target_conversation(conn, persona_id)
+                if not target_cid:
+                    summary["skipped"].append({"persona_id": persona_id, "reason": "no_conversation"})
+                    continue
 
-            # The UI switch controls natural wakes, not the existing scheduled-wake gate.
-            due = wake_mod.claim_due_wakeup(conn, persona_id, moment) if settings.autonomous_wake_enabled else None
-            studio_reconciled = False
-            if due is None:
-                # P1-11: Check pending studio completion notifications before natural wake.
-                from . import studio_events as _studio_events
+                # The UI switch controls natural wakes, not the existing scheduled-wake gate.
+                due = wake_mod.claim_due_wakeup(conn, persona_id, moment) if settings.autonomous_wake_enabled else None
+                studio_reconciled = False
+                if due is None:
+                    # P1-11: Check pending studio completion notifications before natural wake.
+                    from . import studio_events as _studio_events
+                    conn.close()
+                    # Reconcile lost-receipt completed studio turns BEFORE freezing the event snapshot.
+                    _studio_events.reconcile_completed_notify_claims(settings, persona_id, moment)
+                    studio_reconciled = True
+                    # #2 (P1 · R3): Freeze ONE shared snapshot of studio events for BOTH prompt assembly AND consumption!
+                    frozen_events = _studio_events.select_wake_summary_events(settings, persona_id, limit=6)
+                    frozen_all_ids = [ev["id"] for ev in frozen_events]
+                    shown_ordinary_ids = [
+                        ev["id"] for ev in frozen_events if not bool(ev["payload"].get("notify_when_finished"))
+                    ]
+
+                    def _studio_dispatch_adapter(
+                        *,
+                        settings: Settings,
+                        persona_id: str,
+                        conversation_id: str,
+                        source: str,
+                        reason: str,
+                        idempotency_key: str,
+                        notify_event_ids: list[str] | None = None,
+                    ) -> dict[str, Any]:
+                        try:
+                            res = _invoke_dispatcher(
+                                dispatcher,
+                                settings,
+                                conversation_id,
+                                source=source,
+                                reason=reason,
+                                wakeup_id=None,
+                                idempotency_key=idempotency_key,
+                                studio_event_ids=frozen_all_ids,
+                                studio_notify_event_ids=notify_event_ids,
+                            )
+                            if isinstance(res, dict) and res.get("ok") is False:
+                                return {"ok": False, "error": res.get("error") or "dispatch_rejected"}
+                            out_res: dict[str, Any] = {"ok": True, "result": res}
+                            if isinstance(res, dict) and "confirmed_studio_event_ids" in res:
+                                out_res["confirmed_studio_event_ids"] = res["confirmed_studio_event_ids"]
+                            return out_res
+                        except Exception as exc:  # noqa: BLE001
+                            log.warning("工作室完成通知派发失败 persona=%s: %s", persona_id, exc)
+                            return {"ok": False, "error": str(exc)}
+
+                    studio_res = _studio_events.dispatch_pending_studio_notifications(
+                        settings, persona_id, now=moment, dispatch_fn=_studio_dispatch_adapter, reconciled=True,
+                    )
+                    if studio_res.get("status") == "dispatched":
+                        if "confirmed_studio_event_ids" in studio_res:
+                            confirmed = studio_res["confirmed_studio_event_ids"]
+                            if isinstance(confirmed, list):
+                                notify_set = set(studio_res.get("event_ids") or [])
+                                ordinary_to_consume = [eid for eid in confirmed if eid not in notify_set]
+                                if ordinary_to_consume:
+                                    _studio_events.mark_ordinary_events_consumed(settings, persona_id, ordinary_to_consume)
+                        elif shown_ordinary_ids:
+                            _studio_events.mark_ordinary_events_consumed(settings, persona_id, shown_ordinary_ids)
+                        summary["triggered"].append({
+                            "persona_id": persona_id,
+                            "conversation_id": studio_res.get("conversation_id") or target_cid,
+                            "source": "studio_notification",
+                            "wakeup_id": None,
+                            "event_ids": studio_res.get("event_ids") or [],
+                        })
+                        continue
+                    if studio_res.get("status") == "deferred" and studio_res.get("reason") == "dispatch_failed":
+                        summary["errors"].append({
+                            "persona_id": persona_id,
+                            "source": "studio_notification",
+                            "error": "dispatch_failed",
+                        })
+                        continue
+                    conn = connect(settings.db_path)
+
+                if due is not None:
+                    ok, why = wake_mod.check_eligibility(
+                        conn, settings, persona_id, now=moment, source="scheduled", conversation_id=target_cid,
+                    )
+                    if not ok:
+                        summary["skipped"].append({"persona_id": persona_id, "reason": why, "source": "scheduled"})
+                        continue
+                    idem = f"wake:sched:{due['id']}:{due['next_wake_at']}"
+                    source, reason, wakeup_id = "scheduled", str(due["reason"]), str(due["id"])
+                else:
+                    if not cfg["natural_wake_enabled"]:
+                        summary["skipped"].append({"persona_id": persona_id, "reason": "natural_disabled"})
+                        continue
+                    ok, why = wake_mod.check_eligibility(
+                        conn, settings, persona_id, now=moment, source="natural", conversation_id=target_cid,
+                    )
+                    if not ok:
+                        summary["skipped"].append({"persona_id": persona_id, "reason": why, "source": "natural"})
+                        continue
+                    with tx(conn):
+                        wake_mod.record_natural_check(conn, persona_id, moment)
+                    if rng() >= float(cfg["natural_wake_probability"]):
+                        summary["skipped"].append({"persona_id": persona_id, "reason": "probability_miss", "source": "natural"})
+                        continue
+                    slot = moment.strftime("%Y%m%d%H%M")
+                    idem = f"wake:nat:{persona_id}:{slot}"
+                    source, reason, wakeup_id = "natural", "", None
+            finally:
                 conn.close()
-                # Reconcile lost-receipt completed studio turns BEFORE freezing the event snapshot.
-                _studio_events.reconcile_completed_notify_claims(settings, persona_id, moment)
-                studio_reconciled = True
-                # #2 (P1 · R3): Freeze ONE shared snapshot of studio events for BOTH prompt assembly AND consumption!
-                frozen_events = _studio_events.select_wake_summary_events(settings, persona_id, limit=6)
-                frozen_all_ids = [ev["id"] for ev in frozen_events]
-                shown_ordinary_ids = [
-                    ev["id"] for ev in frozen_events if not bool(ev["payload"].get("notify_when_finished"))
-                ]
 
-                def _studio_dispatch_adapter(
-                    *,
-                    settings: Settings,
-                    persona_id: str,
-                    conversation_id: str,
-                    source: str,
-                    reason: str,
-                    idempotency_key: str,
-                    notify_event_ids: list[str] | None = None,
-                ) -> dict[str, Any]:
+            try:
+                from . import studio_controls as _studio_controls, studio_events as _studio_events
+                if not studio_reconciled:
+                    _studio_events.reconcile_completed_notify_claims(settings, persona_id, moment)
+                _studio_en, _ = _studio_controls.is_persona_studio_enabled(settings, persona_id)
+                if _studio_en:
+                    frozen_events = _studio_events.select_wake_summary_events(settings, persona_id, limit=6)
+                    frozen_all_ids = [ev["id"] for ev in frozen_events]
+                    shown_ordinary_ids = [
+                        ev["id"] for ev in frozen_events if not bool(ev["payload"].get("notify_when_finished"))
+                    ]
+                else:
+                    frozen_all_ids = []
+                    shown_ordinary_ids = []
+                reg_res = _invoke_dispatcher(
+                    dispatcher,
+                    settings,
+                    target_cid,
+                    source=source,
+                    reason=reason,
+                    wakeup_id=wakeup_id,
+                    idempotency_key=idem,
+                    studio_event_ids=frozen_all_ids,
+                )
+                to_consume: list[str]
+                if isinstance(reg_res, dict) and "confirmed_studio_event_ids" in reg_res:
+                    c_list = reg_res["confirmed_studio_event_ids"]
+                    to_consume = [str(eid) for eid in c_list] if isinstance(c_list, list) else []
+                else:
+                    to_consume = shown_ordinary_ids
+                if to_consume:
                     try:
-                        res = _invoke_dispatcher(
-                            dispatcher,
-                            settings,
-                            conversation_id,
-                            source=source,
-                            reason=reason,
-                            wakeup_id=None,
-                            idempotency_key=idempotency_key,
-                            studio_event_ids=frozen_all_ids,
-                            studio_notify_event_ids=notify_event_ids,
-                        )
-                        if isinstance(res, dict) and res.get("ok") is False:
-                            return {"ok": False, "error": res.get("error") or "dispatch_rejected"}
-                        out_res: dict[str, Any] = {"ok": True, "result": res}
-                        if isinstance(res, dict) and "confirmed_studio_event_ids" in res:
-                            out_res["confirmed_studio_event_ids"] = res["confirmed_studio_event_ids"]
-                        return out_res
-                    except Exception as exc:  # noqa: BLE001
-                        log.warning("工作室完成通知派发失败 persona=%s: %s", persona_id, exc)
-                        return {"ok": False, "error": str(exc)}
-
-                studio_res = _studio_events.dispatch_pending_studio_notifications(
-                    settings, persona_id, now=moment, dispatch_fn=_studio_dispatch_adapter, reconciled=True,
-                )
-                if studio_res.get("status") == "dispatched":
-                    if "confirmed_studio_event_ids" in studio_res:
-                        confirmed = studio_res["confirmed_studio_event_ids"]
-                        if isinstance(confirmed, list):
-                            notify_set = set(studio_res.get("event_ids") or [])
-                            ordinary_to_consume = [eid for eid in confirmed if eid not in notify_set]
-                            if ordinary_to_consume:
-                                _studio_events.mark_ordinary_events_consumed(settings, persona_id, ordinary_to_consume)
-                    elif shown_ordinary_ids:
-                        _studio_events.mark_ordinary_events_consumed(settings, persona_id, shown_ordinary_ids)
-                    summary["triggered"].append({
-                        "persona_id": persona_id,
-                        "conversation_id": studio_res.get("conversation_id") or target_cid,
-                        "source": "studio_notification",
-                        "wakeup_id": None,
-                        "event_ids": studio_res.get("event_ids") or [],
-                    })
-                    continue
-                if studio_res.get("status") == "deferred" and studio_res.get("reason") == "dispatch_failed":
-                    summary["errors"].append({
-                        "persona_id": persona_id,
-                        "source": "studio_notification",
-                        "error": "dispatch_failed",
-                    })
-                    continue
-                conn = connect(settings.db_path)
-
-            if due is not None:
-                ok, why = wake_mod.check_eligibility(
-                    conn, settings, persona_id, now=moment, source="scheduled", conversation_id=target_cid,
-                )
-                if not ok:
-                    summary["skipped"].append({"persona_id": persona_id, "reason": why, "source": "scheduled"})
-                    continue
-                idem = f"wake:sched:{due['id']}:{due['next_wake_at']}"
-                source, reason, wakeup_id = "scheduled", str(due["reason"]), str(due["id"])
-            else:
-                if not cfg["natural_wake_enabled"]:
-                    summary["skipped"].append({"persona_id": persona_id, "reason": "natural_disabled"})
-                    continue
-                ok, why = wake_mod.check_eligibility(
-                    conn, settings, persona_id, now=moment, source="natural", conversation_id=target_cid,
-                )
-                if not ok:
-                    summary["skipped"].append({"persona_id": persona_id, "reason": why, "source": "natural"})
-                    continue
-                with tx(conn):
-                    wake_mod.record_natural_check(conn, persona_id, moment)
-                if rng() >= float(cfg["natural_wake_probability"]):
-                    summary["skipped"].append({"persona_id": persona_id, "reason": "probability_miss", "source": "natural"})
-                    continue
-                slot = moment.strftime("%Y%m%d%H%M")
-                idem = f"wake:nat:{persona_id}:{slot}"
-                source, reason, wakeup_id = "natural", "", None
-        finally:
-            conn.close()
-
-        try:
-            from . import studio_controls as _studio_controls, studio_events as _studio_events
-            if not studio_reconciled:
-                _studio_events.reconcile_completed_notify_claims(settings, persona_id, moment)
-            _studio_en, _ = _studio_controls.is_persona_studio_enabled(settings, persona_id)
-            if _studio_en:
-                frozen_events = _studio_events.select_wake_summary_events(settings, persona_id, limit=6)
-                frozen_all_ids = [ev["id"] for ev in frozen_events]
-                shown_ordinary_ids = [
-                    ev["id"] for ev in frozen_events if not bool(ev["payload"].get("notify_when_finished"))
-                ]
-            else:
-                frozen_all_ids = []
-                shown_ordinary_ids = []
-            reg_res = _invoke_dispatcher(
-                dispatcher,
-                settings,
-                target_cid,
-                source=source,
-                reason=reason,
-                wakeup_id=wakeup_id,
-                idempotency_key=idem,
-                studio_event_ids=frozen_all_ids,
-            )
-            to_consume: list[str]
-            if isinstance(reg_res, dict) and "confirmed_studio_event_ids" in reg_res:
-                c_list = reg_res["confirmed_studio_event_ids"]
-                to_consume = [str(eid) for eid in c_list] if isinstance(c_list, list) else []
-            else:
-                to_consume = shown_ordinary_ids
-            if to_consume:
-                try:
-                    _studio_events.mark_ordinary_events_consumed(settings, persona_id, to_consume)
-                except Exception:
-                    pass
-            summary["triggered"].append({
-                "persona_id": persona_id,
-                "conversation_id": target_cid,
-                "source": source,
-                "wakeup_id": wakeup_id,
-            })
-        except Exception as exc:  # noqa: BLE001
-            log.warning("自主唤醒派发失败 persona=%s source=%s: %s", persona_id, source, exc)
-            summary["errors"].append({"persona_id": persona_id, "source": source, "error": str(exc)})
+                        _studio_events.mark_ordinary_events_consumed(settings, persona_id, to_consume)
+                    except Exception:
+                        pass
+                summary["triggered"].append({
+                    "persona_id": persona_id,
+                    "conversation_id": target_cid,
+                    "source": source,
+                    "wakeup_id": wakeup_id,
+                })
+            except Exception as exc:  # noqa: BLE001
+                log.warning("自主唤醒派发失败 persona=%s source=%s: %s", persona_id, source, exc)
+                summary["errors"].append({"persona_id": persona_id, "source": source, "error": str(exc)})
 
     return summary
 

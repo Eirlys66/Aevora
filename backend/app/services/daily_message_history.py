@@ -84,6 +84,8 @@ def _decorate(conn, conversation_id: str, rows) -> list[dict[str, Any]]:
     with_assets(conn, messages)
     daily_message_actions.decorate(conn, conversation_id, messages)
     daily_usage.attach_messages(conn, conversation_id, messages)
+    from . import reading_invitations
+    reading_invitations.attach_messages(conn, conversation_id, messages)
     return messages
 
 

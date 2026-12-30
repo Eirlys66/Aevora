@@ -240,3 +240,25 @@ def test_deleted_source_hidden_from_saved_recall(client,setup,transport,monkeypa
     assert "隐藏原话" in client.get(url).text
     assert client.post(base+"/delete",json=ref(first)).status_code==200
     assert "隐藏原话" not in client.get(url).text
+
+
+def test_invitation_cannot_be_edited_as_plain_text(client, settings, setup, transport):
+    from app.services import daily_message_actions, reading_invitations, reading_import
+    with closing(connect(settings.db_path)) as c:
+        pid = c.execute("SELECT persona_id FROM daily_conversations WHERE id=?", (setup,)).fetchone()[0]
+    book = reading_import.import_book(settings, filename="sample.txt", raw="第一章 车站\n文字。".encode())["book"]["id"]
+    reading_invitations.send_invitation(
+        settings, book_id=book, persona_id=pid, sender_kind="user", sender_id=settings.owner_id,
+        invitation_text="原邀请", conversation_id=setup, idempotency_key="read-audit-001")
+    m = page(client, setup)[-1]
+    assert m["reading_invitation"]["invitation_text"] == "原邀请" and not m.get("turn_version")
+    with closing(connect(settings.db_path)) as c:
+        token = daily_message_actions.version(c, daily_message_actions.latest(c, setup))
+    transport(lambda *_: pytest.fail("invitation dispatched to model"))
+    send(client, setup, "edited", "read-audit-002", 409, **action(dict(m, turn_version=token), "edit_resend"))
+    assert page(client, setup)[-1]["content"] == m["content"]
+    assert client.post(f"/api/daily/conversations/{setup}/messages/delete", json=ref(m)).status_code == 200
+    assert all(item["id"] != m["id"] for item in page(client, setup))
+    detail = reading_invitations.get_invitation_detail(settings, m["reading_invitation"]["id"], persona_id=pid)
+    assert detail["invitation"]["status"] == "pending"
+    assert detail["invitation"]["invitation_text"] == "原邀请"

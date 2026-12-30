@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Query, Response, status
+from pydantic import BaseModel, StrictBool
+from ..services import daily_persona_activity
 from ..config import Settings
 from ..schemas import DailyPersonaCreate, DailyPersonaUpdate, DailyPersonaChatModelRoleUpdate, DailyPersonaCoreUpdate, DailyHomeCardBind, DailyWorldbookBlockCreate, DailyWorldbookBlockUpdate, DailyWorldbookBlockMove
 from ..services import daily_personas
@@ -35,6 +37,15 @@ def create_persona(payload: DailyPersonaCreate, settings: Settings = Depends(set
 @router.patch("/personas/{persona_id}")
 def update_persona(persona_id: str, payload: DailyPersonaUpdate, settings: Settings = Depends(settings_dep)) -> dict:
     return daily_personas.update_persona(settings, persona_id, payload.model_dump(exclude_unset=True))
+
+
+class ActivityChange(BaseModel):
+    enabled: StrictBool
+
+
+@router.put("/personas/{persona_id}/activity")
+def change_activity(persona_id: str, payload: ActivityChange, settings: Settings = Depends(settings_dep)) -> dict:
+    return daily_persona_activity.set_enabled(settings, persona_id, payload.enabled)
 
 
 @router.put("/personas/{persona_id}/chat-model-role")

@@ -103,9 +103,9 @@ function MemoryFolderIcon({ kind }: { kind: string }) {
 type TopicSubTab = "list" | "reviews" | "links";
 
 export default function MemoryCenter({
-  personaId, initialKind = "topic", initialSelection, conversationId = "", onError, onCloseGuard, onOpenPrompts,
+  personaId, initialKind = "topic", initialKindExplicit = false, initialSelection, conversationId = "", onError, onCloseGuard, onOpenPrompts,
 }: {
-  personaId: string; initialKind?: MemoryKind; initialSelection?: MemoryLink; conversationId?: string;
+  personaId: string; initialKind?: MemoryKind; initialKindExplicit?: boolean; initialSelection?: MemoryLink; conversationId?: string;
   onError: (text: string | null) => void; onCloseGuard?: (guard: () => boolean) => void; onOpenPrompts?: (key: string) => void;
 }) {
   const [kind, setKind] = useState<MemoryKind>(initialKind);
@@ -119,7 +119,7 @@ export default function MemoryCenter({
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
   const [filters, setFilters] = useState({ status: "", since: "", until: "" });
-  const [mobileView, setMobileView] = useState<"home" | "list">(initialSelection ? "list" : "home");
+  const [mobileView, setMobileView] = useState<"home" | "list">(initialSelection || initialKindExplicit ? "list" : "home");
   const [filterOpen, setFilterOpen] = useState(false);
   const [thisConversation, setThisConversation] = useState(false);
   const [trail, setTrail] = useState<MemoryLink[]>(initialSelection ? [initialSelection] : []);
@@ -273,7 +273,14 @@ export default function MemoryCenter({
     (domainId && showDomainFilter ? 1 : 0) +
     (shouldLoadStandardList && thisConversation && kind === "batch" ? 1 : 0);
 
+  function changeDomain(id: string) {
+    if (!allowLeave()) return;
+    setDomainId(id);
+    setOffset(0);
+  }
+
   function resetAllFilters() {
+    if (domainId && !allowLeave()) return;
     setFilters({ status: "", since: "", until: "" });
     setDomainId("");
     setThisConversation(false);
@@ -522,7 +529,7 @@ export default function MemoryCenter({
                   <section className="memory-filter-section">
                     <h5>主题域</h5>
                     <MemoryDomainBrowser key={`${personaId}:${kind}`} personaId={personaId} selectedId={domainId} kind={kind} refresh={refresh}
-                      onSelect={(id) => { setDomainId(id); setOffset(0); }} />
+                      onSelect={changeDomain} />
                   </section>
                 )}
 

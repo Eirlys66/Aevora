@@ -100,6 +100,7 @@ def test_worker_current_loops_and_cleanup(settings, monkeypatch, nightly, crash)
                               (worker.daily_distill_scheduler, 'idle', 'IdleDistillLoop'),
                               (worker.daily_nightly, 'nightly', 'NightlyConsolidationLoop'),
                               (worker.daily_user_profile_worker, 'profile', 'UserProfileLoop'),
+                              (worker.reading_organize_worker, 'reading', 'ReadingOrganizeLoop'),
                               (worker.daily_autonomy_scheduler, 'wake', 'AutonomousWakeLoop')]:
         monkeypatch.setattr(module, cls, loop_type(name))
     class Heartbeat(loop_type('heartbeat')):
@@ -124,9 +125,9 @@ def test_worker_current_loops_and_cleanup(settings, monkeypatch, nightly, crash)
         worker.main()
     assert heartbeats == [{'recall_index': True, 'cognition_review': True,
                            'distill_idle': True, 'nightly_consolidation': nightly,
-                           'autonomous_wake': False, 'user_profile': False}]
+                           'autonomous_wake': False, 'user_profile': False, 'reading_organize': False}]
     assert {name for name, action in events if action == 'create'} == (
-        {'index', 'cognition', 'idle', 'heartbeat', 'nightly', 'wake', 'profile'})
+        {'index', 'cognition', 'idle', 'heartbeat', 'nightly', 'wake', 'profile', 'reading'})
     assert sorted(name for name, action in events if action == 'start') == sorted(
         name for name, action in events if action == 'stop')
 

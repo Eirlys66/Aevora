@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import Any
 
 from ..config import Settings
-from . import daily_memory_import_tools, daily_autonomy_tools, daily_builtin_tools, daily_executor, daily_studio_tools, daily_tool_experience_tools, daily_toolset, daily_web_tools
+from . import daily_memory_import_tools, daily_autonomy_tools, daily_builtin_tools, daily_executor, daily_studio_tools, daily_tool_experience_tools, reading_tools, daily_toolset, daily_web_tools
 
 MEMORY_TOOLS = [
     {
@@ -423,7 +423,7 @@ def builtin_catalog(settings: Settings | None) -> dict[str, dict]:
     base_tools = (MEMORY_TOOLS if studio_codex_ready else [
         t for t in MEMORY_TOOLS
         if t.get("function", {}).get("name") != "ask_codex"
-    ]) + daily_tool_experience_tools.TOOL_DEFINITIONS
+    ]) + daily_tool_experience_tools.TOOL_DEFINITIONS + reading_tools.TOOL_DEFINITIONS
     return daily_builtin_tools.catalog(
         base_tools, web_tools=dynamic_tools(settings),
         executor_tools=daily_executor.tool_definitions() if daily_executor.enabled(settings) else [],

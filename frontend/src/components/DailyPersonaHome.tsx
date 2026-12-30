@@ -48,18 +48,24 @@ export default function DailyPersonaHome({ onOpenPersona }: { onOpenPersona: (pe
     } finally { pending.current = false; if (mounted.current) setSaving(false); }
   }
 
+  function entryLabel(key: typeof DAILY_CARDS[number]["key"], unbound: string) {
+    const id = data.bindings[key];
+    if (!id) return unbound;
+    return data.personas.find(p => p.id === id)?.activity_enabled === false ? "已暂停 · 查看记录" : "进入对话";
+  }
+
   return <DailyHomeShell paused={!!selected || construction}>
     <div className="daily-home-greeting daily-home-enter"><h2>今天也欢迎回来</h2><p>和谁聊聊天吧</p></div>
     <HomeLoadState {...data} />
     <section className="daily-home-cards" aria-label="人格入口" aria-busy={data.loading}>
       {DAILY_CARDS.map((item, index) => <div className="daily-home-card-wrap daily-home-enter" style={{ animationDelay: `${100 + index * 120}ms` }} key={item.key}>
-        <button className={`daily-home-card daily-home-card-${item.key}`} disabled={data.loading || !!data.error} onClick={() => open(item.key)} aria-label={`${item.name} ${item.english}，${data.bindings[item.key] ? "进入对话" : "创建或绑定人格"}`}>
+        <button className={`daily-home-card daily-home-card-${item.key}`} disabled={data.loading || !!data.error} onClick={() => open(item.key)} aria-label={`${item.name} ${item.english}，${entryLabel(item.key, "创建或绑定人格")}`}>
           <TrainArtwork name={`${item.key}-carriage`} theme={theme} className="daily-train-scene" priority={index === 0} />
           <span className="daily-home-card-copy">
             <img className="daily-home-emblem" src={`/daily-home/${item.emblem}`} alt="" />
             <span className="daily-home-card-name"><span>{item.name}</span><span lang="en">{item.english}</span></span>
             <span className="daily-home-card-line" aria-hidden="true" /><span className="daily-home-card-motif">{item.motif}</span>
-            <span className="daily-home-card-action">{data.bindings[item.key] ? "进入对话" : "初次相遇"}<HomeArrow /></span>
+            <span className="daily-home-card-action">{entryLabel(item.key, "初次相遇")}<HomeArrow /></span>
           </span>
         </button>
       </div>)}

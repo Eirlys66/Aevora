@@ -21,6 +21,7 @@ async function main(){
   if(req.url.startsWith('/api/daily/')){
    res.setHeader('content-type','application/json');
    if(req.method==='POST'){
+    req.setEncoding('utf8');
     let raw='';for await(const part of req)raw+=part;const body=JSON.parse(raw);decisions.push({url:req.url,body});
     const item=items.find(i=>req.url.includes(i.id));if(!item){res.statusCode=404;res.end('{}');return;}
     item.status=body.approved?'approved':'rejected';item.actionable=item.can_approve=item.can_reject=false;

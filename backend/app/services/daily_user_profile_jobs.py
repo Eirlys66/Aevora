@@ -5,6 +5,7 @@ import copy
 from datetime import timedelta
 import json
 
+from . import daily_persona_activity as activity_gate
 from ..clock import iso_utc, utcnow, utcnow_iso
 from ..db import connect, tx
 from ..errors import Conflict, InvalidRequest, NotFound
@@ -44,7 +45,11 @@ def claim(settings):
             if conn.execute("SELECT 1 FROM daily_user_profile_jobs WHERE status='running'").fetchone():
                 return None
             _release_digest_barriers(conn)
-            job = conn.execute("SELECT * FROM daily_user_profile_jobs WHERE status='queued' ORDER BY seq LIMIT 1").fetchone()
+            job = conn.execute(
+                f"""SELECT j.*, {activity_gate.PROFILE_OWNER} AS activity_owner FROM daily_user_profile_jobs j WHERE status='queued'
+                    AND NOT EXISTS (SELECT 1 FROM meta WHERE key='persona_paused:' || {activity_gate.PROFILE_OWNER})
+                    ORDER BY seq LIMIT 1"""
+            ).fetchone()
             if job is None:
                 return None
             job = dict(job)

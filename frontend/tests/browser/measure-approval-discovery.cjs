@@ -9,7 +9,7 @@ if(!out||!dist)throw Error('Explicit isolated paths required');fs.mkdirSync(out,
   for(const width of [1440,390])for(let run=0;run<3;run++){
    fixture.state.approvals=[];const page=await browser.newPage({viewport:{width,height:844},reducedMotion:'reduce'});
    await page.goto(base+'/#/daily/p?conversation=short');await expect(page.locator('#msg-short-m19')).toBeVisible();await page.waitForTimeout(100);
-   const card={id:'approval',tool_id:null,conversation_id:'short',turn_id:'synthetic-turn',status:'pending',requested_at:new Date().toISOString(),expires_at:new Date(Date.now()+60000).toISOString(),actionable:true,can_resume:false,resumed_attempt_id:null,display:{tool_name:'run_shell',package_id:'pkg_builtin_exec',arguments:{command:'never-executed'}}};
+   const card={id:'approval',tool_id:null,conversation_id:'short',turn_id:'synthetic-turn',status:'pending',requested_at:new Date().toISOString(),expires_at:new Date(Date.now()+60000).toISOString(),actionable:true,can_approve:true,can_reject:true,eligibility:"approvable",can_resume:false,resumed_attempt_id:null,display:{tool_name:'run_shell',package_id:'pkg_builtin_exec',arguments:{command:'never-executed'}}};
    fixture.state.approvals=[card];const at=Date.now();await expect(page.getByRole('button',{name:'同意并执行'})).toBeVisible({timeout:2600});const foregroundMs=Date.now()-at;
    await page.evaluate(()=>{Object.defineProperty(document,'hidden',{configurable:true,value:true});document.dispatchEvent(new Event('visibilitychange'));});
    const hiddenStart=fixture.state.reads.filter(r=>r.path.endsWith('/tool-status')).length;

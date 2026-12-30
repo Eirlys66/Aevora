@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import * as api from "./api";
 import DailyArea from "./components/DailyArea";
 import DailyPersonaHome from "./components/DailyPersonaHome";
@@ -14,6 +14,16 @@ import WorkspaceGalleryShell from "./components/WorkspaceGalleryShell";
 import { errorMessage } from "./format";
 import type { Project, Task } from "./types";
 
+const ReadingRoomShell = lazy(() => import("./components/reading/ReadingRoomShell").catch(() => ({
+  default: ({ onBack }: { onBack: () => void }) => (
+    <section className="empty" role="alert">
+      <p>读书室加载失败，请检查网络或刷新页面。</p>
+      <button onClick={() => window.location.reload()}>刷新重试</button>
+      <button onClick={onBack}>返回</button>
+    </section>
+  ),
+})));
+
 type View = "projects" | "tasks" | "task";
 type WorkspaceTab = "repair" | "studio" | "gallery";
 
@@ -22,6 +32,7 @@ type AppRoute =
   | { page: "starcore" }
   | { page: "daily-home" }
   | { page: "daily-album" }
+  | { page: "reading"; personaId?: string; spaceId?: string; bookId?: string; para?: number; highlightId?: string; bookmarkId?: string; journalId?: string; noticeId?: string; view?: "shelf" | "excerpts" | "autonomy" | "invitations" | "memorial"; invitationId?: string }
   | { page: "daily-persona"; personaId: string; conversationId?: string; messageId?: string; panel?: "models"|"memoryCenter"|"tools"; memoryKind?: "batch"|"topic"; item?:string; settings?:"memory"; packageId?: string; section?: "experiences"; expTab?: "personal"|"shared"|"proposed"|"inactive" }
   | { page: "workspace"; tab: WorkspaceTab; personaId?: string; creationId?: string };
 
@@ -51,6 +62,24 @@ function readRoute(): AppRoute {
   }
   if (route === "/workspace/gallery") return { page: "workspace", tab: "gallery" };
   if (route === "/daily/album") return { page: "daily-album" };
+  if (route === "/reading" || route === "/reading/") {
+    const params = new URLSearchParams(query);
+    const rawPara = params.get("para");
+    const parsedPara = rawPara !== null && /^\d+$/.test(rawPara) ? Number(rawPara) : undefined;
+    return {
+      page: "reading",
+      personaId: params.get("persona") || undefined,
+      spaceId: params.get("space") || undefined,
+      bookId: params.get("book") || undefined,
+      para: parsedPara,
+      highlightId: params.get("highlight") || undefined,
+      bookmarkId: params.get("bookmark") || undefined,
+      journalId: params.get("journal") || undefined,
+      noticeId: params.get("notice") || undefined,
+      view: (["shelf", "excerpts", "autonomy", "invitations", "memorial"].includes(params.get("view") || "") ? params.get("view") : undefined) as "shelf" | "excerpts" | "autonomy" | "invitations" | "memorial" | undefined,
+      invitationId: params.get("invitation") || undefined,
+    };
+  }
   if (route.startsWith("/daily/")) {
     try {
       const personaId = decodeURIComponent(route.slice("/daily/".length));
@@ -238,7 +267,21 @@ function WorkspaceApp() {
 
       {route.page === "home" ? <WelcomePage /> : route.page === "starcore" ? <Starcore /> : route.page === "daily-home" ? <DailyPersonaHome
         onOpenPersona={(personaId) => navigate(`/daily/${encodeURIComponent(personaId)}`)}
-      /> : route.page === "daily-album" ? <DailyHomeAlbum
+      /> : route.page === "reading" ? <Suspense fallback={<p role="status">正在加载读书室…</p>}>
+      <ReadingRoomShell
+        personaId={route.personaId}
+        initialSpaceId={route.spaceId}
+        initialBookId={route.bookId}
+        initialPara={route.para}
+        initialHighlightId={route.highlightId}
+        initialBookmarkId={route.bookmarkId}
+        initialJournalId={route.journalId}
+        initialNoticeId={route.noticeId}
+        initialView={route.view}
+        initialInvitationId={route.invitationId}
+        onBack={() => navigate(route.personaId ? `/daily/${encodeURIComponent(route.personaId)}` : "/daily")}
+      />
+      </Suspense> : route.page === "daily-album" ? <DailyHomeAlbum
         onOpenMessage={(personaId, conversationId, messageId) => navigate(`/daily/${encodeURIComponent(personaId)}?${new URLSearchParams({ conversation: conversationId, message: messageId })}`)}
       /> : route.page === "daily-persona" ? <DailyArea
         key={`${route.personaId}:${route.conversationId ?? ""}:${route.messageId ?? ""}:${route.panel??""}:${route.item??""}:${route.settings??""}:${route.packageId??""}:${route.section??""}:${route.expTab??""}`}

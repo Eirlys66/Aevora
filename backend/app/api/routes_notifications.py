@@ -48,8 +48,8 @@ def read_activities(payload:SeenActivities,settings:Settings=Depends(settings_de
     return notification_activity.mark_read(settings,payload.ids)
 
 @router.get('/attention')
-def attention(limit:int=Query(50,ge=1,le=100),settings:Settings=Depends(settings_dep)):
-    return notification_attention.collect_attention(settings,limit=limit)
+def attention(limit:int=Query(50,ge=1,le=100),offset:int=Query(0,ge=0,le=2147483647),settings:Settings=Depends(settings_dep)):
+    return notification_attention.collect_attention(settings,limit=limit,offset=offset)
 
 @router.post('/attention/read')
 def read_attention(payload:SeenActivities,settings:Settings=Depends(settings_dep)):
@@ -62,7 +62,7 @@ def health(settings:Settings=Depends(settings_dep)):
 @router.get('/counts')
 def counts(settings:Settings=Depends(settings_dep)):
     base = notifications.counts(settings)
-    att = notification_attention.collect_attention(settings, limit=100)
+    att = notification_attention.collect_attention(settings, limit=0)
     base['attention'] = {'total': att['total'], 'unread': att['unread']}
     base['worker_running'] = bool(worker_heartbeat.read(settings).get('running', False))
     return base

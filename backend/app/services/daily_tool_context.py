@@ -24,6 +24,7 @@ class ToolContext:
     topic_read_grants: set[str]
     conversation_id: str
     worldbook_snapshot: dict[str, Any] | None
+    reading_contexts: set[tuple[str, str, str, int]] | None = None
 
 
 def _turn_user_source_id(settings: Settings, persona_id: str, turn_id: str) -> str:

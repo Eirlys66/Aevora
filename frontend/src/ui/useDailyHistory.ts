@@ -48,6 +48,11 @@ export function useDailyHistory(conversationId: string) {
     return (async () => {
       const page = await listDailyMessagePage(id);
       if (!valid()) return;
+      // 相同尾页不触发列表重绘。完整比较保留同 ID 编辑、邀请状态及附件变化。
+      if (state.ready && !page.has_newer && page.messages.length &&
+          (page.has_older ? state.hasOlder || state.messages.length > page.messages.length
+            : page.has_older === false && !state.hasOlder && state.messages.length === page.messages.length) &&
+          JSON.stringify(state.messages.slice(-page.messages.length)) === JSON.stringify(page.messages)) return;
       if (!state.ready || !state.messages.length) replace(state, page);
       else {
         // 超过一页的新消息仍逐页接齐，不能在新旧窗口之间留下缺口。

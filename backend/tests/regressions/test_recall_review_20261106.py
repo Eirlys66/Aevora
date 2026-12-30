@@ -258,7 +258,7 @@ def test_chat_turn_runs_recall_v2_end_to_end(client, settings, monkeypatch):
 
 def test_recall_budget_shrinks_with_remaining_capacity(client, settings):
     _configure(client, "assistant_primary")
-    persona = {"ai_persona": "简洁", "user_persona": "", "prompt_enabled": False,
+    persona = {"id": None, "ai_persona": "简洁", "user_persona": "", "prompt_enabled": False,
                "system_prompt": ""}
     short = [{"role": "user", "content": "短"}]
     assert 0 < daily_chat_context._recall_max_chars(settings, persona, short, "") <= drc.MAX_CONTEXT_CHARS

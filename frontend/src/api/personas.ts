@@ -8,6 +8,7 @@ export interface DailyPersona {
   user_persona: string;
   core_revision: number;
   status: string;
+  activity_enabled?: boolean;
   chat_model_role?: "assistant_primary" | "assistant_secondary";
   created_at: string;
   updated_at: string;
@@ -193,4 +194,10 @@ export const setDailyPersonaChatModelRole = (
   request<{ persona_id: string; chat_model_role: "assistant_primary" | "assistant_secondary" }>(
     `/daily/personas/${encodeURIComponent(personaId)}/chat-model-role`,
     { method: "PUT", body: JSON.stringify({ chat_model_role: chatModelRole }) },
+  );
+
+export const setPersonaActivity = (id: string, enabled: boolean) =>
+  request<{ persona_id: string; activity_enabled: boolean }>(
+    `/daily/personas/${encodeURIComponent(id)}/activity`,
+    { method: "PUT", body: JSON.stringify({ enabled }) },
   );

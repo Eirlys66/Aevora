@@ -33,6 +33,7 @@ async function main(){
     res.setHeader('content-type','application/json');
     if(req.url==='/api/daily/model-profiles'){res.end(JSON.stringify({profiles,roles:titles}));return;}
     if(req.method==='PUT'&&req.url.startsWith('/api/daily/model-profiles/')){
+      req.setEncoding('utf8');
       let raw='';for await(const chunk of req)raw+=chunk;const body=JSON.parse(raw);const role=req.url.split('/').pop();saves.push({role,body});
       profiles=profiles.map(p=>p.role===role?{...p,...body,enabled:!!body.model,api_key:undefined,connections:p.connections?{...p.connections,openai_compatible:{...p.connections.openai_compatible,...body,api_key:undefined}}:null}:p);
       res.end(JSON.stringify(profiles.find(p=>p.role===role)));return;

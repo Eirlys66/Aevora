@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 from typing import Any
+from . import daily_persona_activity as activity_gate
 from ..clock import utcnow_iso
 from ..config import Settings
 from ..db import connect, tx
@@ -170,6 +171,7 @@ class _SendTurnRun:
         self.conversation = self.conn.execute("SELECT * FROM daily_conversations WHERE id=? AND archived_at IS NULL", (self.conversation_id,)).fetchone()
         if self.conversation is None:
             raise NotFound("会话不存在或已归档")
+        activity_gate.register_tx(self.activity_stack, self.conn, self.settings, self.conversation["persona_id"], "chat")
         if (self.conversation["distill_status"] == "running"
                 and daily_distillation.resolve_mode(self.conversation) == "retain"):
             # 蒸馏锁仍在租约内：同会话写入必须等待，其他会话不受影响。
@@ -979,6 +981,7 @@ class _SendTurnRun:
         except Exception:
             log.exception("无法释放自动召回预留；turn_id=%s", self.turn_id)
 
+
 async def _send_turn_on_thread(
     settings: Settings, conversation_id: str, content: str, idempotency_key: str,
     *, skip_distillation_check: bool = False, asset_ids: list[str] | None = None,
@@ -993,14 +996,13 @@ async def _send_turn_on_thread(
         topic_ids=topic_ids, resume_approval_id=resume_approval_id,
         wake_meta=wake_meta,
     )
-    conn = connect(settings.db_path)
-    try:
+    from contextlib import ExitStack, closing
+    with ExitStack() as stack, closing(connect(settings.db_path)) as conn:
+        run.activity_stack = stack
         run.conn = conn
         run.quote, run.operation = quote, operation
         run._validate_assets_and_digest()
         return await run.run()
-    finally:
-        conn.close()
 
 def _finish_attempts(conn, turn_id: str, status: str, error_code: str | None = None) -> None:
     """把一轮所有 running attempt 收口。幂等：已终态的行不动。"""

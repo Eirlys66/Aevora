@@ -36,7 +36,10 @@ module.exports=async({browser,ctx,base,persona,conv,token,requests,OUT,results})
  await more(answer).click();await button('重新生成').click();
  await expect(answer).toContainText('操作回答3');
  await expect(page.locator('.daily-message[id]')).toHaveCount(2);
- assert(!requests[2].tools);
+ for (const request of requests.slice(1,3)) {
+  assert.deepEqual(request.tools,requests[0].tools);
+  assert.equal(request.tool_choice,"none");
+ }
  results.push('原位编辑、恢复草稿与无工具重新生成');
  await more(answer).click();await button('引用回复').click();
  await send('操作用例引用');

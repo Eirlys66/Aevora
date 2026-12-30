@@ -1,7 +1,7 @@
 // Real React panel with synthetic HTTP only. No production or model requests.
 const {chromium,expect}=require('playwright/test'),{build}=require('esbuild');
 const http=require('node:http'),fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
-const OUT=path.resolve(__dirname,'../../../audit/20261210-user-profile');
+const OUT=process.env.AEVORA_QA_OUT||path.resolve(__dirname,'../../../audit/20261210-user-profile');
 (async()=>{
  fs.mkdirSync(OUT,{recursive:true});
  const built=await build({stdin:{resolveDir:path.resolve(__dirname,'../..'),loader:'tsx',contents:`
@@ -13,7 +13,7 @@ const OUT=path.resolve(__dirname,'../../../audit/20261210-user-profile');
  const script=built.outputFiles.find(f=>f.path.endsWith('.js')).contents,css=built.outputFiles.find(f=>f.path.endsWith('.css'))?.contents||'';
  const server=http.createServer((req,res)=>{const name=new URL(req.url,'http://localhost').pathname.split('/').at(-1);if(req.url.startsWith('/ui/')&&['sans.ttf','serif.ttf','sampling-sans.ttf','memory-sans.ttf','memory-serif.ttf'].includes(name)){res.setHeader('Content-Type','font/ttf');return res.end(fs.readFileSync(path.resolve(__dirname,'../../public/ui',name)));}res.setHeader('Content-Type',req.url==='/app.js'?'text/javascript':req.url==='/app.css'?'text/css':'text/html');res.end(req.url==='/app.js'?script:req.url==='/app.css'?css:'<html data-theme="light"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/app.css"><div id="root"></div><script src="/app.js"></script></html>');});
  let browser,release;const errors=[],requests=[],checks=[];
- let data={revision:1,epoch:1,enabled:false,updated_at:null,items:[],current_state:null,preview:'',preview_tokens:0,queue:{failed:1},jobs:[{seq:1,kind:'message',status:'failed',attempts:3,error:'近况维护未完成，来源已保留'}],initialization:null,model:{configured:false,model:''},worker:{running:false,enabled:false}};
+ let data={revision:1,epoch:1,enabled:false,updated_at:null,items:[],current_state:null,preview:'',preview_tokens:0,queue:{failed:1},jobs:[{epoch:1,seq:1,kind:'message',status:'failed',attempts:3,error:'近况维护未完成，来源已保留'}],initialization:null,model:{configured:false,model:''},worker:{running:false,enabled:false}};
  let failGet=false,failPut=false,holdPut=false;
  try{
   await new Promise(r=>server.listen(0,'127.0.0.1',r));browser=await chromium.launch({headless:true,args:['--no-sandbox']});

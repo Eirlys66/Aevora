@@ -62,4 +62,6 @@ def test_upgrade_backfills_per_source_counts_and_replay_is_noop(old_v137):
     load_upgrade(146).upgrade(old_v137)
     load_upgrade(147).upgrade(old_v137)
     load_upgrade(148).upgrade(old_v137)
+    from migration_fixtures import upgrade_after_v148
+    upgrade_after_v148(old_v137)
     init_db(old_v137)

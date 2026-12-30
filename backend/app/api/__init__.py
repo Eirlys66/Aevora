@@ -17,6 +17,12 @@ from . import (
     routes_chatgpt,
     routes_daily_assets,
     routes_daily_stream,
+    routes_reading,
+    routes_reading_coread,
+    routes_reading_memory,
+    routes_reading_autonomy,
+    routes_reading_invitations,
+    routes_reading_memorial,
     routes_events,
     routes_meta,
     routes_notifications,
@@ -46,5 +52,11 @@ api_router.include_router(routes_memory_prompts.router)
 api_router.include_router(routes_chatgpt.router)
 api_router.include_router(routes_daily_assets.router)
 api_router.include_router(routes_daily_stream.router)
+api_router.include_router(routes_reading.router)
+api_router.include_router(routes_reading_coread.router)
+api_router.include_router(routes_reading_memory.router)
+api_router.include_router(routes_reading_autonomy.router)
+api_router.include_router(routes_reading_invitations.router)
+api_router.include_router(routes_reading_memorial.router)
 
 __all__ = ["api_router"]

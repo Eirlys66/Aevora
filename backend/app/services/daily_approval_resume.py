@@ -5,6 +5,7 @@ import hashlib
 import json
 from datetime import datetime, timezone
 
+from . import daily_persona_activity as activity_gate
 from ..db import connect, tx
 from ..errors import Conflict, NotFound
 from . import daily_tool_approvals as approvals
@@ -284,6 +285,7 @@ def resume_input(settings, row):
         conn.close()
 
 
+@activity_gate.guarded("approval", "approval_id")
 async def decide_and_resume(settings, approval_id, approved):
     import asyncio
     from . import daily_chat_stream

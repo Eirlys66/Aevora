@@ -45,6 +45,7 @@ function createSeenFixture() {
     if (ep.startsWith('/api/')) {
       if (ep.endsWith('/seen')) {
         const cid = ep.split('/')[4];
+        req.setEncoding('utf8');
         let raw = ''; for await (const c of req) raw += c;
         const body = JSON.parse(raw || '{}');
         const failNow = state.failNextSeen;

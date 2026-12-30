@@ -7,6 +7,7 @@ progress; a successful frozen scope remains processed after individual deletion.
 
 from __future__ import annotations
 
+from . import daily_persona_activity as activity_gate
 from . import memory_prompts
 
 import hashlib
@@ -1256,6 +1257,49 @@ def _atomic_prompt_context(settings: Settings, persona_id: str, address: str):
     return system_prompt, domains
 
 
+def _committed_scope_tx(conn, conversation_id: str, digest: str):
+    """成功的原子范围（包括合法零条）保持幂等，单条删除不返蒸。"""
+    return conn.execute(
+        "SELECT * FROM daily_distillations WHERE conversation_id=? AND digest=? "
+        "AND status='succeeded' AND output_kind='atomic'",
+        (conversation_id, digest),
+    ).fetchone()
+
+
+def _resume_candidate_tx(conn, conversation_id: str, mode: str, now: str):
+    """在领取事务中优先接管运行中或暂存的批次。仅空闲和手动模式可复用失败范围。"""
+    resume = conn.execute(
+        "SELECT * FROM daily_distillations WHERE conversation_id=? "
+        "AND output_kind='atomic' AND status IN ('running','staged') "
+        "ORDER BY created_at DESC, id DESC LIMIT 1",
+        (conversation_id,),
+    ).fetchone()
+    if resume is not None or mode == MODE_RETAIN:
+        return resume
+
+    failed = conn.execute(
+        "SELECT * FROM daily_distillations WHERE conversation_id=? "
+        "AND output_kind='atomic' AND status='failed' "
+        "AND error_code NOT IN ('scope_changed','scope_corrupt','scope_superseded','t1_invalidated') "
+        "ORDER BY created_at DESC, id DESC LIMIT 1",
+        (conversation_id,),
+    ).fetchone()
+    if failed is None:
+        return None
+    committed = _committed_scope_tx(conn, conversation_id, failed["digest"])
+    if committed is None:
+        return failed
+    # 同范围已有成功兄弟批。不能返回旧结果，否则新原文永远轮不到整理。
+    conn.execute(
+        "UPDATE daily_distillations SET error_code='scope_superseded', "
+        "finished_at=?, updated_at=? WHERE id=? AND status='failed'",
+        (now, now, failed["id"]),
+    )
+    _event(conn, conversation_id, "daily.distillation.stale_resume_superseded",
+           {"batch_id": failed["id"], "committed_as": str(committed["id"])})
+    return None
+
+
 @memory_prompts.scoped("distill_atomic")
 def _run_batch(
     settings: Settings,
@@ -1345,44 +1389,7 @@ def _run_batch(
 
             owner_token = new_id("dlown")
             expires = _expires_text(now)
-            resume = conn.execute(
-                "SELECT * FROM daily_distillations WHERE conversation_id=? "
-                "AND output_kind='atomic' AND status IN ('running','staged') "
-                "ORDER BY created_at DESC, id DESC LIMIT 1",
-                (conversation_id,),
-            ).fetchone()
-            if resume is None and mode != MODE_RETAIN:
-                # 空闲/手动模式的失败任务必须能按**原冻结范围**重试：失败不等于
-                # "换一份材料重来"，那会让用户看到一批完全不同的来源。
-                # 只有范围本身已经不可信的失败才不复用（scope_changed 等）。
-                resume = conn.execute(
-                    "SELECT * FROM daily_distillations WHERE conversation_id=? "
-                    "AND output_kind='atomic' AND status='failed' "
-                    "AND error_code NOT IN ('scope_changed','scope_corrupt','scope_superseded','t1_invalidated') "
-                    "ORDER BY created_at DESC, id DESC LIMIT 1",
-                    (conversation_id,),
-                ).fetchone()
-                if resume is not None:
-                    alive = conn.execute(
-                        "SELECT d.* FROM daily_distillations d "
-                        "WHERE d.conversation_id=? AND d.digest=? AND d.status='succeeded' "
-                        "AND d.output_kind='atomic'",
-                        (conversation_id, resume["digest"]),
-                    ).fetchone()
-                    if alive is not None:
-                        # 该失败范围的产物已由别的批次提交（典型：自动重试成功后
-                        # 失败行残留）。范围已作废——把失败行标记 scope_superseded
-                        # （恢复查询不再选中它），随后按当前未处理原文重新选材。
-                        # 这里不能直接返回已提交：否则新原文永远轮不到整理
-                        # （2026-12-14 线上手动整理"点了没反应"即此因）。
-                        conn.execute(
-                            "UPDATE daily_distillations SET error_code='scope_superseded', "
-                            "finished_at=?, updated_at=? WHERE id=? AND status='failed'",
-                            (now, now, resume["id"]),
-                        )
-                        _event(conn, conversation_id, "daily.distillation.stale_resume_superseded",
-                               {"batch_id": resume["id"], "committed_as": str(alive["id"])})
-                        resume = None
+            resume = _resume_candidate_tx(conn, conversation_id, mode, now)
 
             state: dict[str, Any] | None = None
             digest: str | None = None
@@ -1478,13 +1485,7 @@ def _run_batch(
                     {"asset_id": a["id"], "sha256": a["sha256"], "binding_id": a["binding_id"]}
                     for a in batch_assets
                 ]
-                # 成功的原子范围（包括合法零条）保持幂等；单条删除不返蒸。
-                succeeded = conn.execute(
-                    "SELECT d.* FROM daily_distillations d "
-                    "WHERE d.conversation_id=? AND d.digest=? AND d.status='succeeded' "
-                    "AND d.output_kind='atomic'",
-                    (conversation_id, digest),
-                ).fetchone()
+                succeeded = _committed_scope_tx(conn, conversation_id, digest)
                 if succeeded is not None:
                     # 请求超时后重试：相同冻结范围直接报告已提交。
                     return {
@@ -1684,6 +1685,7 @@ def _expires_text(now_text: str) -> str:
     )
 
 
+@activity_gate.guarded("distill", "conversation_id")
 def run_distillation(settings, conversation_id, *, request_model, intent="auto", now=None):
     """连续处理容量内的完整回合前缀；每批独立提交，失败不撤销已完成批次。"""
     results = []
@@ -1905,46 +1907,11 @@ def _require_atomic_sources(items: list[dict[str, Any]]) -> None:
             )
 
 
-def _commit_atomic_batch(
-    settings: Settings,
-    conversation_id: str,
-    batch_id: str,
-    owner_token: str,
-    persona_id: str,
-    pending: list[dict[str, Any]],
-    items: list[dict[str, Any]],
-    *,
-    frozen_assets: list[dict[str, Any]] | None = None,
-    source: str = SOURCE_EXISTING,
-    remainder: int = 0,
-    profile_capture=None,
-) -> dict[str, Any]:
-    """三段式提交：暂存 staged_items_json → 事务外落盘不可变快照 → 短事务发布与放锁。"""
-    from . import daily_atomic_memories as atomic_svc
-
-    for idx, item in enumerate(items):
-        text = str(item.get("content") or "").strip()
-        if len(text) > atomic_svc.MAX_CONTENT_CHARS:
-            err_msg = f"原子记忆第 {idx} 条正文 {len(text)} 字超过 {atomic_svc.MAX_CONTENT_CHARS} 字上限，拒绝截断发布"
-            err_conn = connect(settings.db_path)
-            try:
-                now_err = utcnow_iso()
-                with tx(err_conn):
-                    err_conn.execute(
-                        "UPDATE daily_distillations SET status='failed', error_code='oversized_atomic_content', "
-                        "staged_items_json=NULL, finished_at=?, updated_at=? "
-                        "WHERE id=? AND status='running' AND owner_token=?",
-                        (now_err, now_err, batch_id, owner_token),
-                    )
-                    _release_lock(err_conn, conversation_id, owner_token)
-                    _event(err_conn, conversation_id, "daily.distillation.failed", {
-                        "batch_id": batch_id, "code": "oversized_atomic_content", "trigger_source": source,
-                    })
-            finally:
-                err_conn.close()
-            raise InvalidRequest(err_msg)
-
-    staged_json = json.dumps(items, ensure_ascii=False)
+def _stage_atomic_output(
+    settings: Settings, conversation_id: str, batch_id: str, owner_token: str,
+    staged_json: str, remainder: int, profile_capture,
+) -> dict[str, Any] | None:
+    """独立提交暂存产物及共享近况。若同批已提交，返回原结果并跳过快照和发布。"""
     conn = connect(settings.db_path)
     try:
         batch = conn.execute("SELECT * FROM daily_distillations WHERE id=?", (batch_id,)).fetchone()
@@ -1986,6 +1953,75 @@ def _commit_atomic_batch(
             stage_profile(conn, batch_id, profile_capture)
     finally:
         conn.close()
+    return None
+
+
+def _check_publish_scope_tx(
+    conn, conversation_id: str, batch_id: str, owner_token: str, source: str, now: str,
+) -> str | None:
+    """持锁复核冻结材料。失败必须先提交失效状态及放锁，再由外层抛出冲突。"""
+    fresh_batch = conn.execute(
+        "SELECT * FROM daily_distillations WHERE id=?", (batch_id,)
+    ).fetchone()
+    _, problem = _load_frozen_scope(conn, conversation_id, fresh_batch)
+    if problem is not None:
+        conn.execute(
+            "UPDATE daily_distillations SET status='failed', error_code=?, "
+            "finished_at=?, updated_at=? WHERE id=? AND status='running' AND owner_token=?",
+            (problem, now, now, batch_id, owner_token),
+        )
+        _release_lock(conn, conversation_id, owner_token)
+        _event(conn, conversation_id, "daily.distillation.failed", {
+            "batch_id": batch_id, "code": problem, "trigger_source": source,
+        })
+    return problem
+
+
+def _commit_atomic_batch(
+    settings: Settings,
+    conversation_id: str,
+    batch_id: str,
+    owner_token: str,
+    persona_id: str,
+    pending: list[dict[str, Any]],
+    items: list[dict[str, Any]],
+    *,
+    frozen_assets: list[dict[str, Any]] | None = None,
+    source: str = SOURCE_EXISTING,
+    remainder: int = 0,
+    profile_capture=None,
+) -> dict[str, Any]:
+    """三段式提交：暂存 staged_items_json → 事务外落盘不可变快照 → 短事务发布与放锁。"""
+    from . import daily_atomic_memories as atomic_svc
+
+    for idx, item in enumerate(items):
+        text = str(item.get("content") or "").strip()
+        if len(text) > atomic_svc.MAX_CONTENT_CHARS:
+            err_msg = f"原子记忆第 {idx} 条正文 {len(text)} 字超过 {atomic_svc.MAX_CONTENT_CHARS} 字上限，拒绝截断发布"
+            err_conn = connect(settings.db_path)
+            try:
+                now_err = utcnow_iso()
+                with tx(err_conn):
+                    err_conn.execute(
+                        "UPDATE daily_distillations SET status='failed', error_code='oversized_atomic_content', "
+                        "staged_items_json=NULL, finished_at=?, updated_at=? "
+                        "WHERE id=? AND status='running' AND owner_token=?",
+                        (now_err, now_err, batch_id, owner_token),
+                    )
+                    _release_lock(err_conn, conversation_id, owner_token)
+                    _event(err_conn, conversation_id, "daily.distillation.failed", {
+                        "batch_id": batch_id, "code": "oversized_atomic_content", "trigger_source": source,
+                    })
+            finally:
+                err_conn.close()
+            raise InvalidRequest(err_msg)
+
+    staged_json = json.dumps(items, ensure_ascii=False)
+    committed = _stage_atomic_output(
+        settings, conversation_id, batch_id, owner_token, staged_json, remainder, profile_capture,
+    )
+    if committed is not None:
+        return committed
 
     # Step B（事务外）：落盘不可变批次快照；失败时释放锁并保留 staged 状态。
     snapshot_payload = {
@@ -2030,51 +2066,39 @@ def _commit_atomic_batch(
                 if not _holds_lease(conn, conversation_id, batch_id, owner_token, now):
                     lease_expired_in_tx = True
                 else:
-                    fresh_batch = conn.execute(
-                    "SELECT * FROM daily_distillations WHERE id=?", (batch_id,)
-                ).fetchone()
-                    _reloaded, scope_err = _load_frozen_scope(conn, conversation_id, fresh_batch)
-                    if scope_err is not None:
-                        scope_abort = scope_err
-                        conn.execute(
-                            "UPDATE daily_distillations SET status='failed', error_code=?, "
-                            "finished_at=?, updated_at=? WHERE id=? AND status='running' AND owner_token=?",
-                            (scope_err, now, now, batch_id, owner_token),
-                        )
-                        _release_lock(conn, conversation_id, owner_token)
-                        _event(conn, conversation_id, "daily.distillation.failed", {
-                            "batch_id": batch_id, "code": scope_err, "trigger_source": source,
-                        })
-                    else:
-                        created = atomic_svc.insert_batch_atomic_memories_tx(
-                            conn,
-                            settings,
-                            batch_id=batch_id,
-                            persona_id=persona_id,
-                            conversation_id=conversation_id,
-                            items=items,
-                            frozen_assets_by_turn=assets_by_key,
-                            now=now,
-                            enqueue_index=True,
-                        )
-                        is_empty = 1 if len(created) == 0 else 0
-                        conn.execute(
-                            "UPDATE daily_distillations SET status='succeeded', output_kind='atomic', "
-                            "snapshot_path=?, snapshot_sha256=?, atomic_count=?, is_empty_ok=?, "
-                            "remainder_messages=?, finished_at=?, updated_at=? "
-                            "WHERE id=? AND status='running' AND owner_token=?",
-                            (snap_path, snap_sha, len(created), is_empty, remainder, now, now, batch_id, owner_token),
-                        )
-                        _release_lock(conn, conversation_id, owner_token)
-                        _arm_after_finish(conn, conversation_id, source, now)
-                        _event(conn, conversation_id, "daily.distillation.succeeded", {
-                            "batch_id": batch_id,
-                            "output_kind": "atomic",
-                            "atomic_count": len(created),
-                            "is_empty_ok": bool(is_empty),
-                            "snapshot_path": snap_path,
-                            "snapshot_sha256": snap_sha,
-                        })
+                    scope_abort = _check_publish_scope_tx(
+                        conn, conversation_id, batch_id, owner_token, source, now,
+                    )
+                if not lease_expired_in_tx and scope_abort is None:
+                    created = atomic_svc.insert_batch_atomic_memories_tx(
+                        conn,
+                        settings,
+                        batch_id=batch_id,
+                        persona_id=persona_id,
+                        conversation_id=conversation_id,
+                        items=items,
+                        frozen_assets_by_turn=assets_by_key,
+                        now=now,
+                        enqueue_index=True,
+                    )
+                    is_empty = 1 if len(created) == 0 else 0
+                    conn.execute(
+                        "UPDATE daily_distillations SET status='succeeded', output_kind='atomic', "
+                        "snapshot_path=?, snapshot_sha256=?, atomic_count=?, is_empty_ok=?, "
+                        "remainder_messages=?, finished_at=?, updated_at=? "
+                        "WHERE id=? AND status='running' AND owner_token=?",
+                        (snap_path, snap_sha, len(created), is_empty, remainder, now, now, batch_id, owner_token),
+                    )
+                    _release_lock(conn, conversation_id, owner_token)
+                    _arm_after_finish(conn, conversation_id, source, now)
+                    _event(conn, conversation_id, "daily.distillation.succeeded", {
+                        "batch_id": batch_id,
+                        "output_kind": "atomic",
+                        "atomic_count": len(created),
+                        "is_empty_ok": bool(is_empty),
+                        "snapshot_path": snap_path,
+                        "snapshot_sha256": snap_sha,
+                    })
         except (Conflict, InvalidRequest):
             raise
         except Exception as exc:

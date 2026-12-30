@@ -19,6 +19,7 @@ const FEATURE_ENTRIES: FeatureEntry[] = [
   { id: "topicDigest", label: "主题摘要", detail: "查看逐渐积累的主题脉络", group: "memory" },
   { id: "greenhouse", label: "温室花房", detail: "反思心语、自我认知与核心记忆的生长车厢", group: "memory" },
   { id: "album", label: "相册", detail: "回看对话里珍藏的图片", group: "memory" },
+  { id: "readingRoom", label: "读书室", detail: "静读、共读与摘抄的阅读车厢", group: "memory" },
   { id: "worldbook", label: "世界书", detail: "人格设定与常驻资料", group: "persona" },
   { id: "userProfile", label: "用户近况", detail: "所有人格共享的近期生活与安排", group: "persona" },
   { id: "tools", label: "工具包", detail: "查看工具与连接配置", group: "workshop" },
@@ -60,7 +61,7 @@ const DEFAULT_HOTSPOTS: HotspotDef[] = [
   { id: "userProfile", x: 72, y: 94 },
 ];
 
-const DOCK_IDS: DailyPanel[] = ["topicDigest", "models", "domains", "memoryPrompts"];
+const DOCK_IDS: DailyPanel[] = ["readingRoom", "topicDigest", "models", "domains", "memoryPrompts"];
 
 function FeatureIcon({ id }: { id: DailyPanel }) {
   const paths: Record<DailyPanel, string> = {
@@ -68,6 +69,7 @@ function FeatureIcon({ id }: { id: DailyPanel }) {
     topicDigest: "M4 5h16M4 10h11M4 15h14M4 20h9",
     greenhouse: "M12 21v-7m0 0c0-4 3.5-7 7-7-0.4 3.8-3 7-7 7Zm0 0c0-3.2-2.6-5.5-5.8-5.8.3 3.2 2.4 5.8 5.8 5.8ZM7 21h10",
     album: "M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Zm0 11 4.5-4.5 3.5 3.5 3-3 5 5M15.5 9.5h.01",
+    readingRoom: "M4 5.5A2.5 2.5 0 0 1 6.5 3H12v17H6.5A2.5 2.5 0 0 0 4 22V5.5Zm16 0A2.5 2.5 0 0 0 17.5 3H12v17h5.5a2.5 2.5 0 0 1 2.5 2V5.5Z",
     worldbook: "M5 4h11a3 3 0 0 1 3 3v13H7a2 2 0 0 0-2 2V4Zm0 15a2 2 0 0 1 2-2h12M9 8h6M9 12h4",
     userProfile: "M5 6h14v12H5V6Zm0 2 7 5 7-5",
     tools: "M14.5 4.5a5 5 0 0 0-6.2 6.6L3.8 15.6a2 2 0 1 0 2.8 2.8l4.5-4.5a5 5 0 0 0 6.6-6.2l-2.6 2.6-2.8-2.8 2.2-3Z",

@@ -181,3 +181,53 @@ def test_tool_transcript_persisted_and_paired(client, settings, monkeypatch):
     second = seen_messages[1]
     assert any(m.get("tool_calls") for m in second)
     assert any(m.get("role") == "tool" for m in second)
+
+
+@pytest.mark.parametrize("kind", ["natural", "silent", "user"])
+def test_tool_history_on_followup(client, monkeypatch, kind):
+    from app.services.daily_autonomy_wake import NO_ACTION_MARKER
+
+    spoken = kind != "silent"
+    persona, conv = _persona_and_conversation(client)
+    base = f"/api/daily/conversations/{conv['id']}"
+    client.put("/api/daily/autonomy/settings", params={"persona_id": persona["id"]},
+               json={"quiet_hours_enabled": False})
+    client.put("/api/daily/model-profiles/assistant_primary",
+               json={"base_url": "https://provider.invalid/v1", "model": "test-model", "api_key": "k"})
+    requests = []
+
+    def model(profile, messages, tools=None, **kwargs):
+        requests.append([dict(m) for m in messages])
+        if len(requests) == 1:
+            return {"content": "", "tool_calls": [{"id": "wake-call", "type": "function",
+                    "function": {"name": "browse_memory_directory", "arguments": "{}"}}]}
+        if len(requests) == 2:
+            return {"content": "刚看了目录" if spoken else NO_ACTION_MARKER, "tool_calls": []}
+        return {"content": "收到", "tool_calls": []}
+
+    monkeypatch.setattr(daily_model_io, "_request_model", model)
+    if kind == "user":
+        first = client.post(base + "/turns", json={"content": "查看目录", "idempotency_key": "history-user-01"})
+    else:
+        first = client.post(base + "/wake", json={"source": "natural", "idempotency_key": "history-wake-01"})
+    assert first.status_code == 200, first.text
+    result = next(m for m in requests[1] if m["role"] == "tool")
+    for i in range(2):
+        reply = client.post(base + "/turns", json={"content": "刚才看到了什么？",
+                                                   "idempotency_key": f"history-reply-{i}"})
+        assert reply.status_code == 200, reply.text
+        history = requests[-1]
+        assert not any("系统自然唤醒" in str(m["content"]) for m in history if m["role"] == "user")
+        indices = [j for j, m in enumerate(history) if m.get("tool_call_id") == "wake-call"]
+        assert len(indices) == int(spoken)
+        if spoken:
+            j = indices[0]
+            assert history[j-1]["tool_calls"][0]["id"] == "wake-call"
+            assert history[j]["content"] == result["content"]
+            # 普通回合为助手原文单独插入时间标记，唤醒留言的时间在工具批次之前。
+            following = history[j + 1]
+            if kind == "user" and following["role"] == "system":
+                assert following["content"].startswith("<message_time")
+                following = history[j + 2]
+            assert following["role"] == "assistant" and following["content"] == "刚看了目录"
+    assert len(requests) == 4

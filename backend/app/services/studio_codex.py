@@ -28,6 +28,7 @@ import tempfile
 import threading
 from typing import Any, Callable
 
+from . import daily_persona_activity as activity_gate
 from ..clock import utcnow_iso
 from ..config import Settings
 from ..db import connect, tx
@@ -815,6 +816,7 @@ def ask_codex(
     conn = connect(settings.db_path)
     try:
         with tx(conn):
+            activity_gate.require_enabled(conn, persona_id)
             creation = studio_creations._require_creation(conn, creation_id, persona_id=persona_id)
             if creation["lifecycle_status"] == "archived":
                 raise Conflict("已归档的作品不能发起新的委托，请先恢复为活跃状态")

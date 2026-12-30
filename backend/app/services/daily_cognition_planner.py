@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+from . import daily_persona_activity as activity_gate
 from . import memory_prompts
 
 from . import token_count
@@ -403,47 +404,50 @@ def run_round(
     rounds: list[dict[str, Any]] = []
     aborted = 0
     for pid in _persona_ids(settings, persona_id):
-        batches: list[dict[str, Any]] = []
-        while True:
-            opened = review.open_batch(settings, pid, force=force)
-            status = str(opened.get("status") or "")
-            if status != "opened":
-                batches.append({"status": status, **{
-                    key: opened[key] for key in ("month", "next_due_at", "run_id") if key in opened
-                }})
-                break
-            run_id, token = str(opened["run_id"]), str(opened["token"])
-            applied = None
-            try:
-                planned = plan_batch(settings, run_id, token)
-                applied = review.apply_batch(settings, run_id, token, planned["contents"])
-                closed = review.close_batch(
-                    settings, run_id, token,
-                    summary={"batch_no": opened.get("batch_no"),
-                             "by_action": planned["by_action"],
-                             "prompt_version": PROMPT_VERSION,
-                             "entries": planned["entries"],
-                             "skipped_links": applied.get("skipped_links", [])},
-                )
-            except Exception as exc:  # noqa: BLE001 — 一批坏掉不能带倒其它人格
-                if applied is not None:
-                    log.warning("认知整理批次 %s 已执行，等待恢复收尾：%s", run_id, exc)
-                    batches.append({"status": "applied", "run_id": run_id, "reason": str(exc)})
+        with activity_gate.activity(settings, pid, "review") as allowed:
+            if not allowed:
+                continue
+            batches: list[dict[str, Any]] = []
+            while True:
+                opened = review.open_batch(settings, pid, force=force)
+                status = str(opened.get("status") or "")
+                if status != "opened":
+                    batches.append({"status": status, **{
+                        key: opened[key] for key in ("month", "next_due_at", "run_id") if key in opened
+                    }})
                     break
-                aborted += 1
+                run_id, token = str(opened["run_id"]), str(opened["token"])
+                applied = None
                 try:
-                    review.abort_batch(settings, run_id, token, f"{type(exc).__name__}: {exc}")
-                except Exception:  # noqa: BLE001 — 租约过期等：批次已被别处作废
-                    log.exception("认知整理批次 %s 作废时再失败", run_id)
-                log.warning("认知整理批次 %s 作废：%s", run_id, exc)
-                batches.append({"status": "aborted", "run_id": run_id, "reason": str(exc)})
-                break
-            batches.append({"status": "done", "run_id": run_id,
-                            "by_action": planned["by_action"], "closed": closed})
-            # 不在这里停：继续让 open_batch 判定"本月候选已全部覆盖"，
-            # 由它的 empty 分支封月（推进 next_due_at）。提前 break 会让
-            # 状态停在本月，下一次轮询把同一批"保留不动"再送审一遍。
-        rounds.append({"persona_id": pid, "batches": batches})
+                    planned = plan_batch(settings, run_id, token)
+                    applied = review.apply_batch(settings, run_id, token, planned["contents"])
+                    closed = review.close_batch(
+                        settings, run_id, token,
+                        summary={"batch_no": opened.get("batch_no"),
+                                 "by_action": planned["by_action"],
+                                 "prompt_version": PROMPT_VERSION,
+                                 "entries": planned["entries"],
+                                 "skipped_links": applied.get("skipped_links", [])},
+                    )
+                except Exception as exc:  # noqa: BLE001 — 一批坏掉不能带倒其它人格
+                    if applied is not None:
+                        log.warning("认知整理批次 %s 已执行，等待恢复收尾：%s", run_id, exc)
+                        batches.append({"status": "applied", "run_id": run_id, "reason": str(exc)})
+                        break
+                    aborted += 1
+                    try:
+                        review.abort_batch(settings, run_id, token, f"{type(exc).__name__}: {exc}")
+                    except Exception:  # noqa: BLE001 — 租约过期等：批次已被别处作废
+                        log.exception("认知整理批次 %s 作废时再失败", run_id)
+                    log.warning("认知整理批次 %s 作废：%s", run_id, exc)
+                    batches.append({"status": "aborted", "run_id": run_id, "reason": str(exc)})
+                    break
+                batches.append({"status": "done", "run_id": run_id,
+                                "by_action": planned["by_action"], "closed": closed})
+                # 不在这里停：继续让 open_batch 判定"本月候选已全部覆盖"，
+                # 由它的 empty 分支封月（推进 next_due_at）。提前 break 会让
+                # 状态停在本月，下一次轮询把同一批"保留不动"再送审一遍。
+            rounds.append({"persona_id": pid, "batches": batches})
     return {"enabled": True, "personas": len(rounds), "aborted": aborted, "rounds": rounds}
 
 

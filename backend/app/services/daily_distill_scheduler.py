@@ -34,6 +34,7 @@ log = logging.getLogger(__name__)
 _SQL_CANDIDATES = """
 SELECT c.* FROM daily_conversations c
 WHERE c.distill_mode = 'idle'
+  AND NOT EXISTS (SELECT 1 FROM meta WHERE key='persona_paused:' || c.persona_id)
   AND c.archived_at IS NULL
   AND c.distill_auto_paused = 0
   AND c.distill_idle_anchor_at IS NOT NULL

@@ -23,6 +23,7 @@ const server=http.createServer(async(req,res)=>{
  if(ep.startsWith('/api/')){
   reads.push(ep);let value={};
   if(ep.endsWith('/turns/start')){
+   req.setEncoding('utf8');
    let raw='';for await(const chunk of req)raw+=chunk;const body=JSON.parse(raw);sendCount++;
    if(failStart){res.writeHead(503,{'Content-Type':'application/json'});res.end(JSON.stringify({error:{code:'unavailable',message:'合成发送失败'}}));return;}
    stream={turn_id:'t'+sendCount,attempt_id:'a'+sendCount,conversation_id:'c',state:'generating',turn_status:'pending',seq:0,min_seq:0,display_mode:'streaming',stop_reason:null,segments:[],tools:[],retained:true,cancel_requested:false,user_message_id:'u'+sendCount,assistant_message_id:null,error:null};seq=0;

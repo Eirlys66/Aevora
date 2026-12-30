@@ -34,6 +34,7 @@ function frame(delta={},finish=null){return `data: ${JSON.stringify({choices:[{i
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const model=http.createServer(async(req,res)=>{
  if(req.url==='/v1/models'){res.writeHead(200,{'Content-Type':'application/json'});res.end(JSON.stringify({data:[{id:'browser-stream',context_window:256000}]}));return;}
+ req.setEncoding('utf8');
  let raw='';for await(const c of req)raw+=c;const body=JSON.parse(raw);requests.push(body);
  const users=body.messages.filter(m=>m.role==='user');const input=String(users.at(-1)?.content??'');
  const afterTool=body.messages.at(-1)?.role==='tool';

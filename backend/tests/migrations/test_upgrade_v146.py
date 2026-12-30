@@ -73,6 +73,8 @@ def test_upgrade_v145_to_v146_preserves_null_defaults_idempotency_and_rollback(o
     from migration_fixtures import load_upgrade
     assert load_upgrade(147).upgrade(old_v145) == "upgraded"
     assert load_upgrade(148).upgrade(old_v145) == "upgraded"
+    from migration_fixtures import upgrade_after_v148
+    upgrade_after_v148(old_v145)
     init_db(old_v145)
 
 

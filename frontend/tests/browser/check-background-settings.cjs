@@ -11,8 +11,15 @@ const OUT = path.resolve(process.env.AEVORA_QA_OUT || 'audit/20261210-background
     import React from 'react'; import {createRoot} from 'react-dom/client';
     import ChatSettings from './src/components/ChatSettings';
     import './src/components/DailyChat.css';
-    createRoot(document.getElementById('root')).render(<ChatSettings onClose={()=>{}} onModels={()=>{}} onTools={()=>{}}
-      conversationName="测试会话" modeName="保留模式" memoryControls={null}/>);
+    import PersonaActivitySetting from './src/components/PersonaActivitySetting';
+    function Harness() {
+      const [persona, setPersona] = React.useState({ id: "p1", label: "测试人格" });
+      const activity = <PersonaActivitySetting persona={persona} changed={(id, enabled) =>
+        setPersona({ ...persona, activity_enabled: enabled })} />;
+      return <ChatSettings activity={activity} onClose={()=>{}} onModels={()=>{}} onTools={()=>{}}
+      conversationName="测试会话" modeName="保留模式" memoryControls={null}/>;
+    }
+    createRoot(document.getElementById('root')).render(<Harness/>);
   ` }, bundle: true, write: false, jsx: 'automatic', format: 'iife', loader: { '.css': 'empty' } });
   const server = http.createServer((req, res) => {
     res.setHeader('Content-Type', req.url === '/app.js' ? 'text/javascript' : 'text/html');
@@ -39,6 +46,22 @@ const OUT = path.resolve(process.env.AEVORA_QA_OUT || 'audit/20261210-background
     });
     const url = 'http://127.0.0.1:' + server.address().port;
     await page.goto(url);
+    let busy = true;
+    await page.route('**/api/daily/personas/p1/activity', route => {
+      assert.equal(route.request().method(), 'PUT');
+      const { enabled } = route.request().postDataJSON();
+      return busy ? route.fulfill({status:409,json:{error:{message:'正在进行记忆整理'}}})
+        : route.fulfill({json:{persona_id:'p1', activity_enabled:enabled}});
+    });
+    const pause = page.getByText('暂停人格', { exact: true });
+    page.once('dialog', d => d.accept());
+    await pause.click();
+    await expect(page.getByRole('alert')).toContainText('正在进行记忆整理');
+    busy = false;
+    page.once('dialog', d => d.accept());
+    await pause.click();
+    await page.getByText('恢复运行', {exact:true}).click();
+    await expect(pause).toBeVisible();
     const review = page.getByRole('switch', { name: '是否开启月度认知整理', exact: true });
     const nightly = page.getByRole('switch', { name: '是否开启夜间整理', exact: true });
     await expect(review).toBeEnabled();
@@ -109,8 +132,8 @@ const OUT = path.resolve(process.env.AEVORA_QA_OUT || 'audit/20261210-background
     assert.equal(personas[0].natural_wake_limit, 9);
     assert.equal(personas[1].natural_wake_probability, .2);
     assert.deepEqual(errors, []);
-    fs.writeFileSync(path.join(OUT, 'switch-browser.json'), JSON.stringify({ checks: 7, errors, patches }, null, 2));
-    console.log('后台开关与人格唤醒7组通过：状态读取、保存中防重、确认后回显、刷新保留、失败保留／重试、读取失败／重试、双人格独立保存。');
+    fs.writeFileSync(path.join(OUT, 'switch-browser.json'), JSON.stringify({ checks: 8, errors, patches }, null, 2));
+    console.log('后台开关与人格唤醒8组通过，含忙时拒绝和暂停恢复、状态读取、保存中防重、确认后回显、刷新保留、失败保留／重试、读取失败／重试、双人格独立保存。');
   } finally {
     if (release) release();
     await browser?.close(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve));

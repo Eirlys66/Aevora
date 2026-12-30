@@ -63,6 +63,8 @@ def test_upgrade_v144_to_v145_parity_idempotency_and_atomic_rollback(old_v144: P
     assert load_upgrade(148).upgrade(old_v144) == "already_v148"
     with sqlite3.connect(old_v144) as c:
         assert list(c.iterdump()) == snapshot
+    from migration_fixtures import upgrade_after_v148
+    upgrade_after_v148(old_v144)
     init_db(old_v144)
 
 

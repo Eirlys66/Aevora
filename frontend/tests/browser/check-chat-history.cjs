@@ -167,6 +167,24 @@ async function measure(page){return page.evaluate(()=>{
     scrollCalls:streamEnd.scrollCalls-streamStart.scrollCalls};
   assert(report.streaming.scrollCalls<report.streaming.eventsEmitted*.85,'text deltas should share display updates');
   assert(report.streaming.composer.height<=54,'streaming must not add an extra button row');
+  // UI-R01：滚动位置已经变化，但浏览器尚未把 scroll 通知交给 React。
+  const deferred=await page.locator('.daily-messages').evaluate(e=>{
+    const delay=event=>{if(event.target===e)event.stopPropagation();};
+    window.addEventListener('scroll',delay,true);
+    window.releaseScroll=()=>{
+      window.removeEventListener('scroll',delay,true);
+      e.dispatchEvent(new Event('scroll'));
+    };
+    e.scrollTop=e.scrollHeight/2;
+    return {top:e.scrollTop,calls:window.__scrollCalls,text:e.querySelector('.daily-stream').textContent};
+  });
+  await expect.poll(()=>page.locator('.daily-stream').textContent()).not.toBe(deferred.text);
+  await page.evaluate(()=>window.releaseScroll());
+  const held=await measure(page);
+  assert.equal(held.scrollTop,deferred.top,'stream must respect an upward scroll before its notification');
+  assert.equal(held.scrollCalls,deferred.calls);
+  await page.locator('.daily-messages').evaluate(e=>e.scrollTop=e.scrollHeight);
+  await expect.poll(()=>page.evaluate(()=>window.__scrollCalls)).toBeGreaterThan(held.scrollCalls);
   await page.locator('.daily-messages').evaluate(e=>e.scrollTop=e.scrollHeight/2);
   await page.waitForTimeout(100);const before=await measure(page);
   await page.waitForTimeout(800);const after=await measure(page);

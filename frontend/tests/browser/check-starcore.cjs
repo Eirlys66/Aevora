@@ -8,6 +8,7 @@ const root=fs.mkdtempSync(path.join(os.tmpdir(),'aevora-starcore-browser-')),OUT
 const token='synthetic-starcore-browser-token',checks=[],errors=[],failed=[];let api,browser,base,requests=0,knownReminder404=0;
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 const model=http.createServer(async(req,res)=>{if(req.url==='/v1/models'){res.setHeader('Content-Type','application/json');return res.end(JSON.stringify({data:[{id:'starcore-test',context_window:256000}]}));}
+ req.setEncoding('utf8');
  let raw='';for await(const part of req)raw+=part;const data=JSON.parse(raw);requests++;
  const content=data.messages?.some(m=>String(m.content).includes('长回复'))?Array(90).fill('这里是供滚动可见性检查的长回复。').join('\n\n'):'这是一条已经保存、等你看到的回复。';
  res.setHeader('Content-Type',data.stream?'text/event-stream':'application/json');

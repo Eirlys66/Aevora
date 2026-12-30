@@ -242,3 +242,29 @@ def test_verify_rejects_missing_record(repo: Path, tmp_path: Path, suffix: str) 
     assert verify.returncode == 1, verify.stdout + verify.stderr
     assert f"part-b.{suffix}" in verify.stderr
     assert "缺" in verify.stderr
+
+
+def test_nested_suite_files_are_run_and_missing_evidence_fails(repo: Path, tmp_path: Path) -> None:
+    nested = ["tests/migrations/test_upgrade.py", "tests/studio/test_editor.py",
+              "tests/regressions/older/test_budget.py"]
+    for name in [*nested, "tests/regressions/fixtures.py", "tests/test_data/helper.py"]:
+        target = repo / "backend" / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("def test_ok(): pass\n", encoding="utf-8")
+    head = commit(repo, "nested test layout")
+    log = tmp_path / "log"
+    paths = []
+    for part in ("a", "b"):
+        args = tmp_path / f"{part}.args"
+        result = run(repo, part, log, {"FAKE_PYTHON_HOOK": 'printf "%s\\n" "$@" > ' + shlex.quote(str(args))})
+        assert result.returncode == 0, result.stderr
+        manifest = log / head / f"part-{part}.files"
+        listed = manifest.read_text().splitlines()
+        assert [a for a in args.read_text().splitlines() if a.startswith("tests/")] == listed
+        paths.extend(listed)
+    assert sorted(paths) == sorted(nested + [f"tests/test_{name}.py" for name in FILES])
+    assert run(repo, "verify", log).returncode == 0
+    for part in ("a", "b"):
+        manifest = log / head / f"part-{part}.files"
+        manifest.write_text(manifest.read_text().replace(nested[-1] + "\n", ""))
+    assert run(repo, "verify", log).returncode == 1

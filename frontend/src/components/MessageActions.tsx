@@ -93,6 +93,7 @@ function ActionMenu({m, busy, close, dispatch}: {
       {confirm ? <>
         <strong>删除这条消息？</strong>
         <p>从聊天和后续对话上下文移除这条消息。已有记忆仍可能被召回，已执行的操作不会撤销。</p>
+        {m.reading_invitation && <p>删除聊天消息不会撤回邀请，仍可在共读邀请簿查看。</p>}
         <button className="message-danger" disabled={busy} onClick={() => choose("delete")}>确认删除</button>
       </> : <>
         {m.content && <button onClick={copy}>复制</button>}

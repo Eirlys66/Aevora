@@ -49,6 +49,14 @@ def test_upgrade_v146_to_v147_idempotent_and_preserves_legacy_rows(old_v146: Pat
 
     # Chain through v148 before handing to init_db version guard.
     assert load_upgrade(148).upgrade(old_v146) == "upgraded"
+    assert load_upgrade(149).upgrade(old_v146) == "upgraded"
+    assert load_upgrade(150).upgrade(old_v146) == "upgraded"
+    assert load_upgrade(151).upgrade(old_v146) == "upgraded"
+    assert load_upgrade(152).upgrade(old_v146) == "upgraded"
+    assert load_upgrade(153).upgrade(old_v146) == "upgraded"
+    assert load_upgrade(154).upgrade(old_v146) == "upgraded"
+    assert load_upgrade(155).upgrade(old_v146) == "upgraded"
+    assert load_upgrade(156).upgrade(old_v146) == "upgraded"
     init_db(old_v146)
 
 

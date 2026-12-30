@@ -1,5 +1,6 @@
 """Small JSONL client for the pinned Codex app-server v2 protocol."""
 from __future__ import annotations
+from contextlib import suppress
 import json
 import queue
 import subprocess
@@ -89,8 +90,12 @@ class Rpc:
                 self.proc.kill(); self.proc.wait(timeout=5)
         self.reader.join(timeout=2)
         self.stderr_reader.join(timeout=2)
-        for pipe in (self.proc.stdin,self.proc.stdout,self.proc.stderr):
-            if pipe: pipe.close()
+        # The child has exited. Closing buffered stdin can repeat a failed
+        # send's EPIPE and prevent both reader pipes from being closed.
+        with suppress(BrokenPipeError):
+            self.proc.stdin.close()
+        self.proc.stdout.close()
+        self.proc.stderr.close()
 
 
 def project_event(method, params, items):

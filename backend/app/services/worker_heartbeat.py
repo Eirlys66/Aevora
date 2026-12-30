@@ -164,6 +164,9 @@ class Heartbeat(threading.Thread):
         loops = dict(self.loops)
         if self.settings.db_path.exists():
             try:
+                if "reading_organize" in loops:
+                    from . import reading_organize_worker
+                    loops["reading_organize"] = reading_organize_worker.get_worker_enabled(self.settings)
                 if "user_profile" in loops:
                     from . import daily_user_profile_store
                     from ..db import connect
@@ -181,7 +184,7 @@ class Heartbeat(threading.Thread):
                     loops["autonomous_wake"] = activity["wake_active"]
             except Exception:
                 # A failed settings read must not advertise an active scheduler.
-                for key in ("nightly_consolidation", "cognition_review", "autonomous_wake", "user_profile"):
+                for key in ("nightly_consolidation", "cognition_review", "autonomous_wake", "user_profile", "reading_organize"):
                     if key in loops:
                         loops[key] = False
                 log.warning("后台活动设置暂不可读，心跳不报告对应循环已启用")

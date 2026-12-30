@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from . import daily_persona_activity as activity_gate
 from ..config import Settings
 from ..db import connect
 from ..errors import InvalidRequest, NotFound
@@ -168,6 +169,7 @@ def overview(settings: Settings, persona_id: str) -> dict[str, Any]:
     }
 
 
+@activity_gate.guarded("review", "persona_id")
 def trigger_cognition_review(settings: Settings, persona_id: str) -> dict[str, Any]:
     """Manually run one forced monthly cognition review round for this persona."""
     # Pre-check persona and cognition_processing model before opening a batch
@@ -181,6 +183,7 @@ def trigger_cognition_review(settings: Settings, persona_id: str) -> dict[str, A
     return daily_cognition_planner.run_round(settings, persona_id=persona_id, force=True)
 
 
+@activity_gate.guarded("review", "persona_id")
 def trigger_residency_review(settings: Settings, persona_id: str) -> dict[str, Any]:
     """Manually run T4 core-memory residency selection with force=True."""
     conn = connect(settings.db_path)
@@ -209,6 +212,7 @@ def _recent_introspect_runs(settings: Settings, persona_id: str) -> list[dict[st
         conn.close()
 
 
+@activity_gate.guarded("review", "persona_id")
 def trigger_cognition_introspect(settings: Settings, persona_id: str) -> dict[str, Any]:
     """Manually run one cognition introspect pass (force=True skips busy defer)."""
     conn = connect(settings.db_path)

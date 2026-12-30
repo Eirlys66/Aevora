@@ -134,6 +134,12 @@ class ImagePreview(BaseModel, extra="forbid"):
 
 @router.post("/personas/{persona_id}/image-settings/preview")
 async def preview_image(persona_id: str, payload: ImagePreview, settings: Settings = Depends(settings_dep)):
+    from ..services import daily_persona_activity
+    async with daily_persona_activity.async_activity(settings, persona_id, "image"):
+        return await _preview_active_image(persona_id, payload, settings)
+
+
+async def _preview_active_image(persona_id, payload, settings):
     import asyncio
     import time
     from fastapi.responses import JSONResponse

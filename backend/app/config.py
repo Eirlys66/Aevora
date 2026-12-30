@@ -202,6 +202,8 @@ class Settings:
     run_shell_require_approval: bool = False
     autonomous_wake_interval_seconds: int = 60
     autonomous_wake_api_base: str = ""
+    # 列车读书室数据目录；缺省使用数据库父目录下的 reading。
+    reading_data_dir: Path | None = None
 
     def __post_init__(self) -> None:
         if not 1 <= self.core_memory_resident_limit <= 20:
@@ -352,6 +354,7 @@ def load_settings() -> Settings:
         run_shell_require_approval=_boolean("AEVORA_RUN_SHELL_REQUIRE_APPROVAL", False),
         autonomous_wake_interval_seconds=_integer("AEVORA_AUTONOMOUS_WAKE_INTERVAL_SECONDS", 60),
         autonomous_wake_api_base=_text("AEVORA_AUTONOMOUS_WAKE_API_BASE", ""),
+        reading_data_dir=(Path(os.environ["AEVORA_READING_DATA_DIR"]).expanduser().resolve() if os.getenv("AEVORA_READING_DATA_DIR", "").strip() else None),
         nightly_consolidation_interval_seconds=_integer(
             "AEVORA_NIGHTLY_CONSOLIDATION_INTERVAL_SECONDS", 300
         ),
@@ -361,3 +364,10 @@ def load_settings() -> Settings:
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
     return load_settings()
+
+
+def effective_reading_dir(settings: Settings) -> Path:
+    """返回读书室数据根目录。默认落在数据库父目录下，保障测试 tmp_path 隔离。"""
+    if settings.reading_data_dir is not None:
+        return settings.reading_data_dir
+    return settings.db_path.parent / "reading"

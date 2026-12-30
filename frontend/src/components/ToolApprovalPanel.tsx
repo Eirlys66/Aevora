@@ -4,7 +4,8 @@ import type { ChatStreamState } from '../api/chat';
 import { getDailyTurnStatus } from '../api/chat';
 import './ToolApprovalPanel.css';
 
-export default function ToolApprovalPanel({conversationId, onResume}: {
+export default function ToolApprovalPanel({conversationId, active = false, onResume}: {
+  active?: boolean;
   conversationId: string; onResume: (stream: ChatStreamState) => void;
 }) {
   const [items, setItems] = useState<ToolApproval[]>([]);
@@ -17,6 +18,7 @@ export default function ToolApprovalPanel({conversationId, onResume}: {
   const scopeRef = useRef<{generation: number; deciding: boolean} | null>(null);
   const refreshRef = useRef<(force?: boolean, receipt?: 'confirmed' | 'unknown') => Promise<void>>(async () => {});
   const itemsRef = useRef(items);
+  const activeRef = useRef(active);
   const observing = useRef<string | null>(null);
   const resumeCallback = useRef(onResume);
   itemsRef.current = items;
@@ -28,11 +30,16 @@ export default function ToolApprovalPanel({conversationId, onResume}: {
     let controller: AbortController | null = null;
     let loading = false;
     let timer: number | undefined;
+    let idleReads = 0;
     observing.current = null;
     setItems([]); setError(''); setPending(null); setExpanded(false);
     async function refresh(force = false, receipt?: 'confirmed' | 'unknown') {
       if (!conversationId || document.hidden || scopeRef.current !== scope || (loading && !force)) return;
-      if (force) controller?.abort();
+      window.clearTimeout(timer);
+      if (force) {
+        controller?.abort();
+        idleReads = 0;
+      }
       const request = new AbortController();
       controller = request;
       const generation = ++scope.generation;
@@ -41,6 +48,9 @@ export default function ToolApprovalPanel({conversationId, onResume}: {
       try {
         const state = await getToolApprovalStatus(conversationId, request.signal);
         if (!valid()) return;
+        const watching = activeRef.current || scope.deciding || observing.current || state.pending_count ||
+          state.approvals.some(item => item.actionable || item.can_resume || item.resume_status === 'running');
+        idleReads = watching ? 0 : Math.min(4, idleReads + 1);
         offset.current = Date.parse(state.server_time) - Date.now();
         if (state.approvals.some(item => item.expires_at && (item.actionable || item.can_resume))) setClock(Date.now() + offset.current);
         setItems(old => !old.length && !state.approvals.length ? old : state.approvals);
@@ -55,24 +65,37 @@ export default function ToolApprovalPanel({conversationId, onResume}: {
           }
         }
       } catch (e) {
+        if (valid()) idleReads = 0;
         if (valid()) setError(receipt === 'confirmed' ? '操作已确认，状态更新失败；稍后会重新读取，不要重复确认。'
           : receipt === 'unknown' ? '确认结果尚未核实，状态读取失败；请等待状态恢复，不会自动重复提交。'
           : e instanceof Error ? e.message : '无法读取命令确认状态');
-      } finally { if (scopeRef.current === scope && generation === scope.generation) loading = false; }
+      } finally {
+        if (valid()) {
+          loading = false;
+          // 仅连续空闲时退避。活跃回合、确认及续跑保持快速发现。
+          const delay = idleReads < 3 ? 2000 : idleReads === 3 ? 4000 : 8000;
+          timer = window.setTimeout(() => void refresh(), delay);
+        }
+      }
     }
     refreshRef.current = refresh;
     const visibility = () => {
-      window.clearInterval(timer);
+      window.clearTimeout(timer);
       setVisible(!document.hidden);
       if (document.hidden || !conversationId) { ++scope.generation; controller?.abort(); loading = false; return; }
       if (itemsRef.current.some(item => item.expires_at && (item.actionable || item.can_resume))) setClock(Date.now() + offset.current);
       void refresh(true);
-      timer = window.setInterval(() => void refresh(), 2000);
     };
     visibility();
     document.addEventListener('visibilitychange', visibility);
-    return () => { if (scopeRef.current === scope) scopeRef.current = null; controller?.abort(); window.clearInterval(timer); document.removeEventListener('visibilitychange', visibility); };
+    return () => { if (scopeRef.current === scope) scopeRef.current = null; controller?.abort(); window.clearTimeout(timer); document.removeEventListener('visibilitychange', visibility); };
   }, [conversationId]);
+
+  useEffect(() => {
+    if (activeRef.current === active) return;
+    activeRef.current = active;
+    void refreshRef.current(true);
+  }, [active]);
 
   const expired = (item: ToolApproval) => item.expires_at !== null && Date.parse(item.expires_at) <= clock;
   const hasCountdown = items.some(item => (item.actionable || item.can_resume) && item.expires_at && !expired(item));

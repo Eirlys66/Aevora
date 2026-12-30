@@ -7,6 +7,7 @@ import json
 import sqlite3
 from typing import Any
 
+from . import daily_persona_activity as activity_gate
 from ..clock import utcnow, utcnow_iso
 from ..config import Settings
 from ..db import connect, tx
@@ -338,6 +339,14 @@ def build_wake_prompt_context(
             studio_delivery_out["studio_context_ok"] = False
             studio_delivery_out["studio_context_error"] = type(exc).__name__
 
+    try:
+        from . import reading_autonomy_wake
+        reading_ctx = reading_autonomy_wake.build_reading_wake_context(settings, persona_id)
+        if reading_ctx:
+            lines.append(reading_ctx)
+    except Exception:
+        pass
+
     lines.append(
         "说明：这是自主唤醒回合，用户当前不在场。你可以自由使用只读/记忆/自主意图工具（autonomy 分组），"
         "也可以给用户留言；如果决定此刻什么都不做、也不发言，请只输出 [NO_ACTION]。"
@@ -362,6 +371,17 @@ async def trigger_wake(
     studio_notify_event_ids: list[str] | None = None,
 ) -> dict[str, Any]:
     """在短写事务内原子完成幂等复用／预约归属校验／人格额度领取，事务外执行模型回合。"""
+    from contextlib import ExitStack
+    with ExitStack() as stack:
+        return await _trigger_registered(
+            settings, conversation_id, stack, source=source, reason=reason, wakeup_id=wakeup_id,
+            idempotency_key=idempotency_key, enforce_limits=enforce_limits, now=now,
+            studio_event_ids=studio_event_ids, studio_notify_event_ids=studio_notify_event_ids,
+        )
+
+
+async def _trigger_registered(settings, conversation_id, stack, *, source, reason, wakeup_id,
+                              idempotency_key, enforce_limits, now, studio_event_ids, studio_notify_event_ids):
     clean_source = str(source or "natural").strip()
     if clean_source not in WAKE_SOURCES:
         raise InvalidRequest("唤醒来源只能是 natural 或 scheduled")
@@ -388,6 +408,7 @@ async def trigger_wake(
             if conv is None or conv["archived_at"]:
                 raise NotFound("会话不存在或已归档")
             persona_id = str(conv["persona_id"])
+            activity_gate.register_tx(stack, conn, settings, persona_id, "wake")
 
             if is_studio_notification_wake(clean_source, clean_reason, clean_wakeup_id):
                 from . import studio_controls

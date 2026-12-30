@@ -1,4 +1,4 @@
-import { memo } from "react";
+import { memo, useContext } from "react";
 import * as api from "../api";
 import type { DailyMessage } from "../api";
 import { ChatAvatar } from "./ChatChrome";
@@ -8,7 +8,9 @@ import MessageRecall from "./MessageRecall";
 import MessageTools from "./MessageTools";
 import MessageUsage from "./MessageUsage";
 import MessagePresentation from "./ChatPresentation";
-import { useMessageMenu } from "./MessageActions";
+import { ActionContext, useMessageMenu } from "./MessageActions";
+import ReadingInvitationCard from "./reading/ReadingInvitationCard";
+import type { ReadingInvitation } from "../api/readingInvitations";
 
 const timeFormatCache = new Map<string, { full: string; short: string }>();
 function formatMessageTimes(iso: string): { full: string; short: string } {
@@ -25,7 +27,7 @@ function formatMessageTimes(iso: string): { full: string; short: string } {
 }
 
 const DailyMessageRow = memo(function DailyMessageRow({
-  message, liveTurnId, personaId, personaLabel, card, avatarName, processDetail, autoCollapse,
+  message, liveTurnId, personaId, personaLabel, card, avatarName, processDetail, autoCollapse, onInvitationUpdated,
 }: {
   message: DailyMessage;
   liveTurnId: string | null | undefined;
@@ -35,8 +37,10 @@ const DailyMessageRow = memo(function DailyMessageRow({
   avatarName: string;
   processDetail: "compact" | "detailed";
   autoCollapse: boolean;
+  onInvitationUpdated?: (messageId: string, next: ReadingInvitation) => void;
 }) {
   const menu = useMessageMenu(message);
+  const { dispatch } = useContext(ActionContext);
   if (message.source_kind === "cognition_introspect") {
     const firstLine = (message.content || "").split("\n")[0] || "夜间认知内省";
     const timeLabel = new Date(message.created_at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
@@ -71,7 +75,13 @@ const DailyMessageRow = memo(function DailyMessageRow({
             {menu.controls}
           </div>
           {menu.quoted}
-          {message.role === "assistant" && message.presentation_attempts?.length ? (
+          {message.reading_invitation ? (
+            <ReadingInvitationCard
+              invitation={message.reading_invitation}
+              onUpdated={(next) => onInvitationUpdated?.(message.id, next)}
+              onQuote={message.fingerprint ? () => dispatch("quote", message) : undefined}
+            />
+          ) : message.role === "assistant" && message.presentation_attempts?.length ? (
             <MessagePresentation
               key={`${message.conversation_id}:${message.id}:${message.fingerprint}`}
               conversation={message.conversation_id}
@@ -117,7 +127,7 @@ const DailyMessageRow = memo(function DailyMessageRow({
 });
 
 export const DailyMessageList = memo(function DailyMessageList({
-  messages, hiddenMessageId, liveTurnId, personaId, personaLabel, card, avatarName, processDetail, autoCollapse,
+  messages, hiddenMessageId, liveTurnId, personaId, personaLabel, card, avatarName, processDetail, autoCollapse, onInvitationUpdated,
 }: {
   messages: DailyMessage[];
   hiddenMessageId: string | null;
@@ -128,6 +138,7 @@ export const DailyMessageList = memo(function DailyMessageList({
   avatarName: string;
   processDetail: "compact" | "detailed";
   autoCollapse: boolean;
+  onInvitationUpdated?: (messageId: string, next: ReadingInvitation) => void;
 }) {
   return (
     <>
@@ -144,6 +155,7 @@ export const DailyMessageList = memo(function DailyMessageList({
             avatarName={avatarName}
             processDetail={processDetail}
             autoCollapse={autoCollapse}
+            onInvitationUpdated={onInvitationUpdated}
           />
         ))}
     </>

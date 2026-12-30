@@ -1,13 +1,14 @@
 // Isolated actual API + final built frontend + local synthetic model. No services changed.
 const {chromium,expect}=require('playwright/test');
 const fs=require('node:fs'),path=require('node:path'),http=require('node:http'),net=require('node:net'),assert=require('node:assert/strict'),{spawn}=require('node:child_process');
-const REPO=path.resolve(__dirname,'../../..'),OUT=path.join(REPO,'audit/20261210-user-profile'),ROOT=fs.mkdtempSync(path.join(OUT,'api-runtime-'));
+const REPO=path.resolve(__dirname,'../../..'),OUT=process.env.AEVORA_QA_OUT||path.join(REPO,'audit/20261210-user-profile'),ROOT=fs.mkdtempSync(path.join(OUT,'api-runtime-'));
 const PY=path.join(REPO,'backend/.venv/bin/python'),token='synthetic-shared-profile-browser';
 const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>!k.startsWith('AEVORA_')));
 Object.assign(env,{PYTHONPATH:path.join(REPO,'backend'),AEVORA_ROOT:ROOT,AEVORA_DB_PATH:path.join(ROOT,'data/aevora.db'),AEVORA_PROJECTS_DIR:path.join(ROOT,'projects'),AEVORA_ARTIFACTS_DIR:path.join(ROOT,'artifacts'),AEVORA_FRONTEND_DIST:process.env.AEVORA_QA_DIST||path.join(OUT,'dist'),AEVORA_API_TOKEN:token,AEVORA_OWNER_TIMEZONE:'Asia/Shanghai',AEVORA_OWNER_DISPLAY_NAME:'你'});
 const requests=[],checks=[],errors=[],processes=[];let api,browser,apiLog='';
 const model=http.createServer(async(req,res)=>{
  if(req.url.endsWith('/models'))return res.end(JSON.stringify({data:[{id:'profile-small',context_window:10000000},{id:'profile-chat',context_window:10000000}]}));
+ req.setEncoding('utf8');
  let raw='';for await(const chunk of req)raw+=chunk;const body=JSON.parse(raw);requests.push(body);let content='合成聊天回复';
  if(body.model==='profile-small'){
   const system=body.messages[0].content;
@@ -46,12 +47,17 @@ async function runProfile(){
   const view=await call('/daily/user-profile');const sourceId=view.items[0].sources[0];await page.getByRole('button',{name:'来源 '+sourceId.slice(-6),exact:true}).click();await expect(page.getByRole('region',{name:'近况来源'})).toContainText(a.id);checks.push('来源原文、人格及校验值可追溯');
   await openProfile(b.id);await expect(page.getByText('今天开始项目，后续继续',{exact:true})).toBeVisible();checks.push('人格乙读取同一份近况');
   await call(`/daily/conversations/${cb.id}/turns`,'POST',{content:'另一人格也来聊聊',idempotency_key:'shared-on-b'});
-  const chatRequest=requests.filter(r=>r.model==='profile-chat').at(-1);assert(chatRequest.messages[0].content.includes('今天开始项目，后续继续'));assert(chatRequest.messages[0].content.includes('人格乙固定资料'));assert(!chatRequest.messages[0].content.includes('人格甲固定资料'));checks.push('聊天注入共享资料，固定用户设定保留人格边界');
+  const chatRequest=requests.filter(r=>r.model==='profile-chat').at(-1);
+  const context=JSON.stringify(chatRequest.messages);
+  assert.equal(context.split('今天开始项目，后续继续').length-1,1);
+  assert(context.includes('人格乙固定资料'));
+  assert(!context.includes('人格甲固定资料'));
+  checks.push('聊天注入共享资料，固定用户设定保留人格边界');
   await runProfile(); // Empty valid change or the same project; source must include this trigger.
   await page.getByRole('button',{name:'刷新近况'}).click();await page.getByRole('button',{name:'从最近7天聊天初始化'}).click();await runProfile();await page.getByRole('button',{name:'刷新近况'}).click();await expect(page.getByText(/2 条来源，1\/1 批完成/)).toBeVisible();checks.push('真实七日冻结窗口、独立调用与断点进度');
   await page.getByRole('button',{name:'编辑近况提示词'}).click();await expect(page.locator('#memory-prompt-body')).toHaveValue(/你以恋人的身份照看/);checks.push('复用全局提示词原文编辑器');
   const prompts=await call('/daily/memory-prompts');assert.equal(prompts.items.filter(p=>p.group==='用户近况').length,3);checks.push('三个全局提示词可配置');
-  await openProfile(b.id);await toggle.click();await expect(toggle).toHaveAttribute('aria-checked','false');const callsBefore=requests.length;await call(`/daily/conversations/${cb.id}/turns`,'POST',{content:'关闭后的普通聊天',idempotency_key:'off-shared'});assert.equal(requests.length,callsBefore+1);assert(!requests.at(-1).messages[0].content.includes('【共享用户近况】'));checks.push('停用后聊天不注入、不新增维护调用');
+  await openProfile(b.id);await toggle.click();await expect(toggle).toHaveAttribute('aria-checked','false');const callsBefore=requests.length;await call(`/daily/conversations/${cb.id}/turns`,'POST',{content:'关闭后的普通聊天',idempotency_key:'off-shared'});assert.equal(requests.length,callsBefore+1);assert(!JSON.stringify(requests.at(-1).messages).includes('【共享用户近况】'));checks.push('停用后聊天不注入、不新增维护调用');
   await page.evaluate(()=>document.fonts.ready);await page.screenshot({path:path.join(OUT,'profile-actual-api.png'),fullPage:true});assert.deepEqual(errors,[]);
   fs.writeFileSync(path.join(OUT,'browser-api.json'),JSON.stringify({checks,errors,processes,request_count:requests.length,runtime_root:ROOT},null,2));console.log(`真实API用户近况浏览器 ${checks.length} 组通过，页面异常0。`);
  }finally{await browser?.close();if(api){api.kill('SIGTERM');await Promise.race([new Promise(r=>api.once('exit',r)),delay(5000).then(()=>api.kill('SIGKILL'))]);}fs.writeFileSync(path.join(OUT,'api-browser.log'),apiLog);model.closeAllConnections();await new Promise(r=>model.close(r));}

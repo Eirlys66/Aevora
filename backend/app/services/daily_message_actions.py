@@ -52,6 +52,13 @@ def version(conn, turn, *, saving=False):
     return digest([turn["id"], turn["attempt_count"] - int(saving), turn["topic_ids"], assets, *[r[0] for r in rows]])
 
 
+def _is_invitation(conn, turn):
+    return bool(turn and conn.execute(
+        "SELECT 1 FROM daily_source_messages WHERE turn_id=? AND origin IN ('reading_invitation','reading_invitation_wake')",
+        (turn["id"],),
+    ).fetchone())
+
+
 def blocked(conn, turn, *, deleting=False, saving=False):
     cid, tid = turn["conversation_id"], turn["id"]
     if conn.execute("SELECT 1 FROM daily_conversations WHERE id=? AND archived_at IS NOT NULL", (cid,)).fetchone():
@@ -118,7 +125,7 @@ def decorate(conn, cid, messages):
         return
     last = latest(conn, cid)
     reason = blocked(conn, last)
-    token = version(conn, last)
+    token = None if _is_invitation(conn, last) else version(conn, last)
     ids = list({m["turn_id"] for m in messages})
     turns = {r["id"]: r for r in conn.execute(
         "SELECT t.*,s.state AS stream_state,q.target_id,x.request_id FROM daily_turns t LEFT JOIN daily_turn_attempts a "
@@ -143,7 +150,7 @@ def decorate(conn, cid, messages):
                                               if a["attempt_no"] == t["attempt_count"]]
         if m["role"] == "assistant" and t["error_code"] and t["status"] == "completed":
             m["replacement_failed"] = True
-        if t["id"] == last["id"] and t["turn_kind"] == "user":
+        if token and t["id"] == last["id"] and t["turn_kind"] == "user":
             m["turn_version"] = token
             if t["request_id"] and t["error_code"]:
                 m["failed_operation"] = t["request_id"]
@@ -203,6 +210,8 @@ def check_action(run, turn, *, saving=False):
     conn, op = run.conn, run.operation
     if not turn or turn["id"] != op["turn_id"] or version(conn, turn, saving=saving) != op["turn_version"]:
         raise Conflict("最后一轮已变化，请刷新后再试")
+    if _is_invitation(conn, turn):
+        raise Conflict("请在邀请簿处理共读邀请，不能按普通消息重发")
     reason = blocked(conn, turn, saving=saving)
     if saving and (turn["status"] != "pending" or not conn.execute(
             "SELECT 1 FROM daily_turn_attempts WHERE turn_id=? AND id=? AND status='running' AND attempt_no=?",
