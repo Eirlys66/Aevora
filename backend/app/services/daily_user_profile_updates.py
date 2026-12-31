@@ -13,6 +13,49 @@ from .daily_user_profile_policy import (CATEGORIES, KINDS, STATUSES, PHASES,
 from . import token_count
 
 
+
+_ENDED_STATUSES = ('done', 'cancelled', 'retired')
+
+
+def _resolved_next_step(item, old, status):
+    """Single source of truth for next_step resolution (clears stale next_step on completion)."""
+    if status in _ENDED_STATUSES and 'next_step' not in item:
+        return ''
+    return item.get('next_step', old.get('next_step', ''))
+
+
+def _check_active_continuity(old, item, content, status, merge_entries):
+    """Structural continuity check for substantive active-to-active updates.
+
+    Avoids fragile n-gram/keyword heuristics:
+    - Omitted/inherited old next_step or retained old topic NEVER counts as continuity.
+    - continues=True alone is insufficient for rewriting an active entry.
+    - Explicit ref updates require a non-hollow continuity note (4-80 chars).
+    - Implicit topic matches (no ref) may fall back to reason for backward compatibility.
+    """
+    if not old or old.get('status') in _ENDED_STATUSES or status in _ENDED_STATUSES or merge_entries:
+        return
+    content_changed = ('content' in item) and (content != old.get('content', ''))
+    explicit_ns = item.get('next_step') if 'next_step' in item else None
+    next_step_changed = isinstance(explicit_ns, str) and (explicit_ns != old.get('next_step', ''))
+    if not content_changed and not next_step_changed:
+        return
+    note = item.get('continuity') if item.get('ref') else (item.get('continuity') or item.get('reason'))
+    stripped = note.strip() if isinstance(note, str) else ''
+    if 4 <= len(stripped) <= 80:
+        hollow = {
+            str(old.get('topic', '')).strip().casefold(),
+            str(old.get('content', '')).strip().casefold(),
+            str(old.get('next_step', '')).strip().casefold(),
+            content.strip().casefold(),
+            (explicit_ns or '').strip().casefold(),
+        }
+        hollow.discard('')
+        if stripped.casefold() not in hollow:
+            return
+    raise ValueError('更新已有活跃事项需提供具体的continuity说明（4–80字，说明与原目标的承接关系，不能仅重复标题或正文）；若为新话题请省略ref新建')
+
+
 def _profile_refs(document):
     return {f'P{n}': copy.deepcopy(e) for n, e in enumerate(document['entries'].values(), 1)}
 
@@ -81,127 +124,147 @@ def _normalize_analysis(parsed, sources):
             'state': item(parsed.get('state', parsed.get('current_state')), state=True)}
 
 
+def _apply_single_update(
+    document, item, refs, absorbed, applied_sources, user_name, job, sources, now, errors,
+):
+    resolved = _resolve_entry(document, item, refs, absorbed, user_name, job, sources)
+    if resolved is None:
+        return False
+    old, cat, topic, merge_entries = resolved
+    if merge_entries and not item.get('sources') and job.get('consolidation'):
+        ids = list(dict.fromkeys(s for e in merge_entries for s in e.get('sources', [])))
+        confirmed = max(e.get('source_ts', 0) for e in merge_entries)
+    else:
+        ids, confirmed = _lineage(item, old, job, sources)
+    if merge_entries:
+        ids = list(dict.fromkeys([*ids, *(s for e in merge_entries for s in e.get('sources', []))]))
+        confirmed = max(confirmed, old.get('source_ts', 0), *(e.get('source_ts', 0) for e in merge_entries))
+    source_order = max(
+        (job.get('_source_orders', {}).get(r, 0) for r in item.get('sources', [])
+         if job.get('_source_times', {}).get(r) == confirmed),
+        default=max((e.get('source_order', 0) for e in [old, *merge_entries]
+                     if e.get('source_ts', 0) == confirmed), default=0),
+    )
+    old_order = (old.get('source_ts', 0), old.get('source_order', 0))
+    if old_order > (confirmed, source_order) or ('manual' in old.get('sources', []) and old_order >= (confirmed, source_order)):
+        return False
+    baseline = job.get('_base_entries', {}).get(old.get('key'))
+    if baseline and old != baseline and confirmed <= old.get('source_ts', 0):
+        return False  # A delayed digest cannot replace a newer interpretation/manual correction.
+
+    def check_idea_end(previous, replacement):
+        if (previous.get('kind') == 'idea' and not item.get('sources')
+                and lifecycle(previous, now) not in _ENDED_STATUSES
+                and lifecycle(replacement, now) in _ENDED_STATUSES):
+            raise ValueError('一周内仍有效的想法不能在整理中提前结束，需要本人完成、取消或替代的来源')
+
+    op = item.get('op', 'upsert')
+    if op == 'remove':
+        if unfinished_task(old):
+            raise ValueError('未完成待办不能直接删除，请更新完成或取消状态')
+        if not old:
+            return False
+        replacement = {**old, 'status': 'retired', 'retired_at': now, 'updated_at': now}
+        check_idea_end(old, replacement)
+        document['entries'][old['key']] = replacement
+        explicit_ids = [sources[r] for r in (item.get('sources') or []) if isinstance(r, str) and r in sources]
+        applied_sources.update(explicit_ids)
+        return True
+    if op not in ('upsert', 'add', 'update'):
+        raise ValueError('未知画像操作')
+
+    key = old.get('key') or 'fact.' + uuid.uuid4().hex
+    _, cat, content = _entry({'key': key, 'category': cat, 'content': item.get('content', old.get('content'))})
+    content = personalize_text(content, user_name)
+    if len(content) > 160:
+        raise ValueError('使用配置姓名后的正文最多160字，请简写或省略主语')
+    group = item.get('subcategory') or old.get('subcategory')
+    kind = item.get('kind') or old.get('kind') or {'plans': 'task', 'projects': 'project'}.get(group, 'context')
+    status = item.get('status', 'active' if item.get('sources') else old.get('status', 'active'))
+    if kind not in KINDS or status not in STATUSES:
+        raise ValueError('近期类型或状态无效')
+    if any(e['key'] != key and unfinished_task(e) for e in merge_entries):
+        raise ValueError('未完成待办不能在合并中消失，请分别维护')
+    if status not in _ENDED_STATUSES and (not old or item.get('sources')) and 'manual' not in old.get('sources', []):
+        if (kind == 'idea' or group in ('ideas', 'preferences') or
+                (kind == 'context' and item.get('sustained', old.get('sustained')) is not True)):
+            return False
+    if cat != 'recent':
+        kind = 'context'
+        if old.get('category') == 'recent' and 'status' not in item:
+            status = 'active'
+    if not old and cat == 'recent':
+        if status in _ENDED_STATUSES:
+            return False
+        reason = item.get('reason')
+        if not isinstance(reason, str) or not reason.strip() or len(reason) > 120:
+            raise ValueError('新增近期资料需说明后续参考价值（reason，最多120字）；日常琐事只更新活动状态')
+    if cat == 'profile' and (not old or old.get('category') != 'profile') and not merge_entries:
+        reason = item.get('reason')
+        if not isinstance(reason, str) or not reason.strip() or len(reason) > 120:
+            raise ValueError('新增核心画像需说明长期理解价值；具体物品等零散信息请放事实档案')
+    if kind == 'task' and status == 'retired':
+        raise ValueError('待办不能自动退役，请依据用户确认更新为完成或取消')
+    if unfinished_task(old):
+        if status == 'retired' or ((status in ('done', 'cancelled') or kind != 'task')
+                                  and (not item.get('sources'))):
+            raise ValueError('未完成待办必须依据用户确认收尾，不能在压缩时退役或改为普通近况')
+        if kind != 'task' and status not in ('done', 'cancelled') and not (item.get('continues') is True and item.get('sources')):
+            raise ValueError('未完成待办不能改为普通近况')
+
+    _check_active_continuity(old, item, content, status, merge_entries)
+    value = _entry_value(item, old, key, cat, topic, content, kind, status,
+                         confirmed, source_order, ids, now, errors)
+    for previous in [old, *merge_entries]:
+        check_idea_end(previous, value)
+    if all(old.get(k) == v for k, v in value.items() if k != 'updated_at'):
+        if not any(e['key'] != key for e in merge_entries):
+            return False
+        value['updated_at'] = old.get('updated_at', now)
+    candidate = {**document['entries'], key: value}
+    for merged in merge_entries:
+        if merged['key'] != key:
+            candidate.pop(merged['key'], None)
+    if not job.get('defer_budget'):
+        _check_budget({**document, 'entries': candidate})
+    document['entries'][key] = value
+    for merged in merge_entries:
+        if merged['key'] != key:
+            document['entries'].pop(merged['key'], None)
+            absorbed.add(merged['key'])
+    # Only explicitly cited sources from this update count as newly applied evidence;
+    # inherited old['sources'] from merges/consolidation never mark historical repairs updated.
+    explicit_ids = [sources[r] for r in (item.get('sources') or []) if isinstance(r, str) and r in sources]
+    applied_sources.update(explicit_ids)
+    return True
+
+
 def _apply_analysis(document, parsed, sources, job):
     parsed = _normalize_analysis(parsed, sources)
     refs = job.get('_refs', {})
     user_name = job.get('user_name', '你')
     limit = 24 if job.get('digest') else 10
     errors = [f'本轮超过{limit}项，其余请在重试时继续'] if len(parsed['updates']) > limit else []
+    now, changed = time.time(), False
+    absorbed = set()
+    applied_sources = set()
+    for item in parsed['updates'][:limit]:
+        try:
+            if _apply_single_update(
+                document, item, refs, absorbed, applied_sources, user_name, job, sources, now, errors,
+            ):
+                changed = True
+        except (ValueError, TypeError, AttributeError) as exc:
+            errors.append(f'画像：{exc}')
 
     def lineage(item, old=None):
         return _lineage(item, old, job, sources)
 
-    now, changed = time.time(), False
-    ended = ('done', 'cancelled', 'retired')
-
-    def check_idea_end(previous, replacement, item):
-        # Check the resulting lifecycle, including dates and merges, not just op=remove.
-        if (previous.get('kind') == 'idea' and not item.get('sources')
-                and lifecycle(previous, now) not in ended and lifecycle(replacement, now) in ended):
-            raise ValueError('一周内仍有效的想法不能在整理中提前结束，需要本人完成、取消或替代的来源')
-
-    absorbed = set()
-    for item in parsed['updates'][:limit]:
-        try:
-            resolved = _resolve_entry(document, item, refs, absorbed, user_name, job, sources)
-            if resolved is None:
-                continue
-            old, cat, topic, merge_entries = resolved
-            if merge_entries and not item.get('sources') and job.get('consolidation'):
-                ids = list(dict.fromkeys(s for e in merge_entries for s in e.get('sources', [])))
-                confirmed = max(e.get('source_ts', 0) for e in merge_entries)
-            else:
-                ids, confirmed = lineage(item, old)
-            if merge_entries:
-                ids = list(dict.fromkeys([*ids, *(s for e in merge_entries for s in e.get('sources', []))]))
-                confirmed = max(confirmed, old.get('source_ts', 0), *(e.get('source_ts', 0) for e in merge_entries))
-            source_order = max((job.get('_source_orders', {}).get(r, 0) for r in item.get('sources', [])
-                                if job.get('_source_times', {}).get(r) == confirmed), default=max((e.get('source_order', 0) for e in [old, *merge_entries]
-                                             if e.get('source_ts', 0) == confirmed), default=0))
-            old_order = (old.get('source_ts', 0), old.get('source_order', 0))
-            if old_order > (confirmed, source_order) or ('manual' in old.get('sources', []) and old_order >= (confirmed, source_order)):
-                continue
-            baseline = job.get('_base_entries', {}).get(old.get('key'))
-            if baseline and old != baseline and confirmed <= old.get('source_ts', 0):
-                continue  # A delayed digest cannot replace a newer interpretation/manual correction.
-            if item.get('op', 'upsert') == 'remove':
-                if unfinished_task(old):
-                    raise ValueError('未完成待办不能直接删除，请更新完成或取消状态')
-                if old:
-                    replacement = {**old, 'status': 'retired', 'retired_at': now, 'updated_at': now}
-                    check_idea_end(old, replacement, item)
-                    document['entries'][old['key']] = replacement
-                    changed = True
-                continue
-            if item.get('op', 'upsert') not in ('upsert', 'add', 'update'):
-                raise ValueError('未知画像操作')
-            key = old.get('key') or 'fact.' + uuid.uuid4().hex
-            _, cat, content = _entry({'key': key, 'category': cat, 'content': item.get('content', old.get('content'))})
-            content = personalize_text(content, user_name)
-            if len(content) > 160:
-                raise ValueError('使用配置姓名后的正文最多160字，请简写或省略主语')
-            group = item.get('subcategory') or old.get('subcategory')
-            kind = item.get('kind') or old.get('kind') or {'plans': 'task', 'projects': 'project'}.get(group, 'context')
-            status = item.get('status', 'active' if item.get('sources') else old.get('status', 'active'))
-            if kind not in KINDS or status not in STATUSES:
-                raise ValueError('近期类型或状态无效')
-            if any(e['key'] != key and unfinished_task(e) for e in merge_entries):
-                raise ValueError('未完成待办不能在合并中消失，请分别维护')
-            if status not in ended and (not old or item.get('sources')) and 'manual' not in old.get('sources', []):
-                if (kind == 'idea' or group in ('ideas', 'preferences') or
-                        (kind == 'context' and item.get('sustained', old.get('sustained')) is not True)):
-                    continue
-            if cat != 'recent':
-                kind = 'context'
-                if old.get('category') == 'recent' and 'status' not in item:
-                    status = 'active'
-            if not old and cat == 'recent':
-                # Finished activities belong to the chat history, not a new fact archive.
-                if status in ('done', 'cancelled', 'retired'):
-                    continue
-                reason = item.get('reason')
-                if not isinstance(reason, str) or not reason.strip() or len(reason) > 120:
-                    raise ValueError('新增近期资料需说明后续参考价值（reason，最多120字）；日常琐事只更新活动状态')
-            if cat == 'profile' and (not old or old.get('category') != 'profile') and not merge_entries:
-                reason = item.get('reason')
-                if not isinstance(reason, str) or not reason.strip() or len(reason) > 120:
-                    raise ValueError('新增核心画像需说明长期理解价值；具体物品等零散信息请放事实档案')
-            if kind == 'task' and status == 'retired':
-                raise ValueError('待办不能自动退役，请依据用户确认更新为完成或取消')
-            if unfinished_task(old):
-                if status == 'retired' or ((status in ('done', 'cancelled') or kind != 'task')
-                                          and (not item.get('sources'))):
-                    raise ValueError('未完成待办必须依据用户确认收尾，不能在压缩时退役或改为普通近况')
-                if kind != 'task' and status not in ('done', 'cancelled') and not (item.get('continues') is True and item.get('sources')):
-                    raise ValueError('未完成待办不能改为普通近况')
-            value = _entry_value(item, old, key, cat, topic, content, kind, status,
-                                 confirmed, source_order, ids, now, errors)
-            for previous in [old, *merge_entries]:
-                check_idea_end(previous, value, item)
-            # Identical consolidation must not refresh either confirmation or storage time.
-            if all(old.get(k) == v for k, v in value.items() if k != 'updated_at'):
-                if not any(e['key'] != key for e in merge_entries):
-                    continue
-                value['updated_at'] = old.get('updated_at', now)
-            candidate = {**document['entries'], key: value}
-            for merged in merge_entries:
-                if merged['key'] != key:
-                    candidate.pop(merged['key'], None)
-            if not job.get('defer_budget'):
-                _check_budget({**document, 'entries': candidate})
-            document['entries'][key] = value
-            for merged in merge_entries:
-                if merged['key'] != key:
-                    # The merged fact keeps all sources; duplicates need no second archive.
-                    document['entries'].pop(merged['key'], None)
-                    absorbed.add(merged['key'])
-            changed = True
-        except (ValueError, TypeError, AttributeError) as exc:
-            errors.append(f'画像：{exc}')
     state_changed, state_errors = _apply_state(document, parsed.get('state'), job, lineage, user_name, now)
     changed |= state_changed
     errors.extend(state_errors)
     document['_analysis_errors'] = errors
+    document['_applied_sources'] = sorted(applied_sources)
     return changed
 
 
@@ -210,7 +273,7 @@ def _entry_value(item, old, key, cat, topic, content, kind, status, confirmed, s
              'kind': kind, 'status': status, 'sustained': bool(item.get('sustained', old.get('sustained', False))),
              'locked': False, 'deleted': False, 'updated_at': now, 'source_ts': confirmed, 'source_order': source_order,
              'sources': list(dict.fromkeys([*old.get('sources', []), *ids]))}
-    value['next_step'] = item.get('next_step', old.get('next_step', ''))
+    value['next_step'] = _resolved_next_step(item, old, status)
     if not isinstance(value['next_step'], str) or len(value['next_step']) > 80:
         raise ValueError('下一步最多80字')
     value['subcategory'] = subcategory({**value, 'subcategory': item.get('subcategory', old.get('subcategory'))})
@@ -318,12 +381,18 @@ def _resolve_entry(document, item, refs, absorbed, user_name, job, sources):
         raise ValueError('主题最多40字')
     if old.get('deleted'):
         raise ValueError('已删除事项不能覆盖；新的用户确认请另建事项')
+    if (old and old.get('status') in ('done', 'cancelled', 'retired')
+            and item.get('status', 'active') not in ('done', 'cancelled', 'retired')
+            and item.get('continues') is not True):
+        raise ValueError('已结束事项不能直接沿用旧编号改写为新事项；如确为后续阶段请另建或标注continues=true')
     if not old:
         old = next((e for e in document['entries'].values()
-                    if not e.get('deleted') and e.get('content') == item.get('content') and e.get('category') == cat), {})
+                    if not e.get('deleted') and e.get('status') not in ('done', 'cancelled', 'retired')
+                    and e.get('content') == item.get('content') and e.get('category') == cat), {})
     if not old and topic:
         old = next((e for e in document['entries'].values()
-                    if not e.get('deleted') and e.get('category') == cat and e.get('topic', '').strip().casefold() == topic.casefold()
+                    if not e.get('deleted') and e.get('status') not in ('done', 'cancelled', 'retired')
+                    and e.get('category') == cat and e.get('topic', '').strip().casefold() == topic.casefold()
                     and ((item.get('kind') != 'task' and e.get('kind') != 'task') or e.get('content') == item.get('content'))), {})
     if old and not item.get('sources') and job.get('consolidation'):
         for field in ('status','kind','next_step','available_at','due_at','expires_at'):
@@ -341,7 +410,16 @@ def _resolve_entry(document, item, refs, absorbed, user_name, job, sources):
         raise ValueError('合并来源已在本轮整理中合并，请引用保留项')
     if merge_entries and any(e.get('deleted') for e in merge_entries):
         raise ValueError('不能合并已删除资料')
-    return old, cat, topic, merge_entries
+    target_key = old.get('key')
+    seen_keys = set()
+    deduped = []
+    for e in merge_entries:
+        ek = e['key']
+        if ek == target_key or ek in seen_keys:
+            continue
+        seen_keys.add(ek)
+        deduped.append(e)
+    return old, cat, topic, deduped
 
 
 def _check_deleted_evidence(document, item, cat, topic, job, sources):

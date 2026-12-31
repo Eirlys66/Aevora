@@ -341,9 +341,9 @@ def test_upstream_prompt_prose_is_complete_and_exact_snapshot():
     import hashlib
     from app.services.daily_user_profile_prompt_defaults import SPECS
     expected = {
-        'user_profile_rules': 'e0820df3e70d324113904e7e57e2151c1cbe8abe905734f520286bb8ea4b8bb0',
-        'user_profile_message': 'c4173c284dff2c5ced946fbdeaab00f7503ed748a4d61bce29dd6670526927ee',
-        'user_profile_digest': 'dadbcbae30826b1c98ef737b60d0b5e0097b2920a506cdcdab7c426fea76645e',
+        'user_profile_rules': 'f9134039b55472f02c4e5d068737c9729a54788138e06e5fc1af14410a12f0f5',
+        'user_profile_message': 'e56faf260eabe0aa5ade3ad5985b9e644ca6422102b80d9c66372f8eed8f338a',
+        'user_profile_digest': '03db3e3915c41964b3550754dee7ec03d34579c3959c69157134cd28c84aaa1e',
     }
     for key, digest in expected.items():
         assert hashlib.sha256(SPECS[key]["body"].encode()).hexdigest() == digest

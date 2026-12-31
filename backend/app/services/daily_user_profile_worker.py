@@ -6,6 +6,7 @@ import time
 
 from ..errors import InvalidRequest, ServiceUnavailable
 from . import daily_user_profile_jobs as jobs
+from . import daily_user_profile_policy as policy
 from . import daily_user_profile_store as store
 from . import daily_model_io, memory_prompts, model_reasoning, daily_usage
 
@@ -17,7 +18,9 @@ def request_messages(job):
     prompt = payload['frozen']['prompt']
     if job['kind'] == 'message':
         current = next((label for label, value in payload['labeled'].items() if value['id'] == job['source_id']), '')
-        prompt += '\n本次触发：' + current + '\n此刻活动：' + store.dumps(payload['frozen']['document'].get('current_state'))
+        frozen = payload['frozen']
+        active_state = frozen['live_state'] if 'live_state' in frozen else policy.live_state(frozen['document'])
+        prompt += '\n本次触发：' + current + '\n此刻活动：' + store.dumps(active_state)
         material = payload['transcript']
     else:
         prompt += ('\n本次只整理固定最近7天窗口，不输出memories，只输出profile_updates。'

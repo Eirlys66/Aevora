@@ -140,13 +140,21 @@ def fact_line(entry, now):
     return '- ' + (tag + '：' if tag else '') + text
 
 
+def live_state(document, now=None):
+    now = time.time() if now is None else now
+    state = document.get('current_state')
+    if state and state.get('expires_at', 0) > now and state.get('phase') != 'finished':
+        return state
+    return None
+
+
 def render_context(document, user_name='你', now=None):
     """Render all valid recent items. Writes enforce the budget, not silent selection."""
     now = time.time() if now is None else now
     items = ranked(document['entries'].values(), now)
-    state = document.get('current_state')
-    live_state = state and state.get('expires_at', 0) > now and state.get('phase') != 'finished'
-    if not items and not live_state:
+    state = live_state(document, now)
+    has_live_state = state is not None
+    if not items and not has_live_state:
         return '', set()
     lines = [f'以下是基于近期聊天记录整理的{user_name[:40]}的近期生活与待办，供参考。']
     for sub, label in SUBCATEGORIES['recent'].items():
@@ -155,6 +163,6 @@ def render_context(document, user_name='你', now=None):
         if group:
             lines.append(f'【{label}】')
             lines.extend(fact_line(e, now) for e in group)
-    if live_state:
+    if has_live_state:
         lines.extend(['【此刻活动】', f'- {PHASES[state["phase"]]}：{state["text"]}'])
     return '\n'.join(lines), {e['key'] for e in items}

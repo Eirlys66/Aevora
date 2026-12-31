@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo
 
 from . import memory_prompts
 from .daily_user_profile_updates import _profile_refs
-from .daily_user_profile_policy import maintain
+from .daily_user_profile_policy import lifecycle, live_state, maintain
 from .daily_user_profile_store import seconds
 
 
@@ -19,26 +19,34 @@ def freeze(conn, document, row, settings, *, digest=False):
     user_name = str(settings.owner_display_name or '').strip()
     if not user_name or user_name == '所有者':
         user_name = '你'
-    now = datetime.now(ZoneInfo(settings.owner_timezone)).isoformat(timespec='minutes')
-    maintain(document)
+    now_dt = datetime.now(ZoneInfo(settings.owner_timezone))
+    now = now_dt.isoformat(timespec='minutes')
+    now_ts = now_dt.timestamp()
+    maintain(document, now=now_ts)
     rules, task = [item.render(user_name=user_name[:20], now=now) for item in snapshots]
     return {'revision': row['revision'], 'epoch': row['epoch'], 'document': document,
+            'live_state': live_state(document, now=now_ts),
             'refs': _profile_refs(document), 'user_name': user_name[:20],
             'prompt_versions': {item.key: item.revision for item in snapshots},
-            'prompt': rules + task + '\n现有清单：' + json.dumps(material(document), ensure_ascii=False)}
+            'prompt': rules + task + '\n现有清单：' + json.dumps(material(document, now=now_ts), ensure_ascii=False)}
 
 
-def material(document):
+def material(document, now=None):
     # Keep exact P labels aligned with _profile_refs(document), but hide deleted tombstones
-    # from the editable list so models do not repeatedly target deleted refs (backend
-    # _check_deleted_evidence still enforces deletion barriers on sources/topics).
+    # and ended/expired entries so models do not reuse finished refs or let expired facts
+    # pollute maintenance (backend _check_deleted_evidence still enforces barriers).
+    def _visible(entry):
+        if entry.get('deleted'):
+            return False
+        status = entry.get('status', 'active') if now is None else lifecycle(entry, now)
+        return status not in ('done', 'cancelled', 'retired')
     return [{'ref': f'P{n}', **{k: e.get(k) for k in (
         'subcategory','topic','content','next_step','kind','status',
         'available_at','due_at','expires_at')}, 'last_confirmed':
         datetime.fromtimestamp(seconds(e['source_ts']), ZoneInfo('UTC')).isoformat(timespec='minutes')
         if e.get('source_ts') else None}
         for n, e in enumerate(document['entries'].values(), 1)
-        if not e.get('deleted')]
+        if _visible(e)]
 
 
 def message_material(conn, current):

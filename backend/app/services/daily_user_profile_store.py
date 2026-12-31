@@ -75,8 +75,33 @@ def source(conn, message_id):
     return {**dict(row), 'sha256': hashlib.sha256(row['content'].encode()).hexdigest()}
 
 
-def valid_evidence(conn, evidence):
-    return all(source(conn, key) == value for key, value in evidence.items())
+def fetch_sources(conn, message_ids):
+    """Batch-fetch valid user sources within the current transaction (no cross-tx cache)."""
+    ids = list(dict.fromkeys(str(mid) for mid in message_ids if mid))
+    if not ids:
+        return {}
+    result = {}
+    for offset in range(0, len(ids), 400):
+        chunk = ids[offset:offset + 400]
+        marks = ','.join('?' for _ in chunk)
+        rows = conn.execute(
+            f"SELECT m.id,m.content,m.created_at,m.conversation_id,c.persona_id,t.rowid AS source_order "
+            f"FROM daily_visible_inputs m "
+            f"JOIN daily_turns t ON t.id=m.turn_id JOIN daily_conversations c ON c.id=m.conversation_id "
+            f"WHERE m.id IN ({marks}) AND t.turn_kind='user' AND m.origin='chat_input'",
+            chunk,
+        ).fetchall()
+        for row in rows:
+            if row['content'].strip():
+                result[row['id']] = {**dict(row), 'sha256': hashlib.sha256(row['content'].encode()).hexdigest()}
+    return result
+
+
+def valid_evidence(conn, evidence, *, cache=None):
+    if not evidence:
+        return True
+    actual = fetch_sources(conn, evidence.keys()) if cache is None else cache
+    return all(actual.get(key) == value for key, value in evidence.items())
 
 
 def enqueue_message(conn, message_id):
