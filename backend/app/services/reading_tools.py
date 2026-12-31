@@ -15,7 +15,8 @@ from ..db import connect
 from ..errors import Forbidden, InvalidRequest, NotFound
 from . import (
     reading_autonomy_policy, reading_autonomy_wake, reading_bookmarks,
-    reading_highlights, reading_invitations, reading_journal, reading_lookup, reading_memorial, reading_reader, reading_resume, reading_stats, reading_threads,
+    reading_highlights, reading_invitations, reading_journal, reading_lookup, reading_memorial,
+    reading_persona_highlight, reading_reader, reading_resume, reading_stats, reading_threads,
 )
 from .reading_door import assert_door_open_for_persona
 from .reading_filter import ReadableMaterialFilter
@@ -72,6 +73,27 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "parameters": {"type": "object", "properties": {
             "space_id": {"type": "string"},
         }, "required": ["space_id"], "additionalProperties": False},
+    }},
+    {"type": "function", "function": {
+        "name": "reading_create_highlight",
+        "description": (
+            "在当前可读正文中主动选一句划线、写批注或收藏摘抄（无需对方先划线，完全自愿，也可以什么都不做）。"
+            "直接提供原文 quote_text，由程序精确换算位置；若原句重复出现，请补充 para_index 或更长引文。"
+            "单条划线限同一章节内（可同章跨段），跨章请拆成两条。"
+            "默认共读可见并使用你的鼠尾草色；单纯划线不发通知，私人批注对方看不到。"
+            "落笔不会推进阅读进度。"
+        ),
+        "parameters": {"type": "object", "properties": {
+            "space_id": {"type": "string"},
+            "quote_text": {"type": "string", "minLength": 1, "maxLength": 2000},
+            "chapter_index": {"type": "integer", "minimum": 0},
+            "para_index": {"type": "integer", "minimum": 0},
+            "note_text": {"type": "string", "maxLength": 2000},
+            "style": {"type": "string", "enum": ["highlight", "underline", "wavy"]},
+            "visibility": {"type": "string", "enum": ["space", "private"]},
+            "is_excerpt": {"type": "boolean"},
+            "idempotency_key": {"type": "string", "maxLength": 128},
+        }, "required": ["space_id", "quote_text"], "additionalProperties": False},
     }},
     {"type": "function", "function": {
         "name": "reading_write_note",
@@ -501,6 +523,8 @@ def execute_tool(
         return page
     if name == "reading_search":
         return {"results": reading_reader.search_space(settings, space_id, str(args.get("query") or ""), reader)}
+    if name == "reading_create_highlight":
+        return reading_persona_highlight.create_persona_highlight(settings, persona_id, space_id, args, autonomy_ctx)
     if name == "reading_list_notes":
         return {"highlights": reading_highlights.list_highlights(settings, space_id, reader)}
     if name == "reading_update_progress":

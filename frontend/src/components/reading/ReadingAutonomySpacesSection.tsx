@@ -38,10 +38,10 @@ export default function ReadingAutonomySpacesSection({
       </section>
 
       <section className="rr-panel-card">
-        <h3>后台章节整理消费开关（独立于自主阅读）</h3>
+        <h3>自动处理待整理章节</h3>
         <label className="rr-row" style={{ fontSize: 13 }}>
           <input type="checkbox" checked={workerEnabled} onChange={(e) => onToggleWorker(e.target.checked)} />
-          允许后台自动消费已授权的章节整理队列（默认关闭，不会唤醒人格或触发强制阅读）
+          开启后自动处理已授权空间里的待整理章节（默认关闭，会调用已有整理模型并可能产生费用，不会额外唤醒他）
         </label>
       </section>
     </>

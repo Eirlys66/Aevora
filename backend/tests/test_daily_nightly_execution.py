@@ -192,3 +192,126 @@ def test_write_dispositions_three_outcomes(enabled_settings, tmp_path):
         assert ("considered", None, None) in outcomes
     finally:
         conn.close()
+
+
+def test_publish_artifact_rejects_existing_topic_for_create_topic_and_stops_retry(enabled_settings, tmp_path):
+    import hashlib
+
+    db = tmp_path / "t.db"
+    s = replace(enabled_settings, db_path=db, artifacts_dir=tmp_path / "artifacts")
+    init_db(db)
+    body = "新主题暂存正文。"
+    sha = hashlib.sha256(body.encode("utf-8")).hexdigest()
+    staged = json.dumps({
+        "body": body,
+        "sha256": sha,
+        "cited": ["m1"],
+        "scope_desc": "新范围",
+        "new_aliases": [],
+        "verdicts": [{"atomic_memory_id": "m1", "revision_id": "r1", "verdict": "new"}],
+    }, ensure_ascii=False)
+
+    conn = connect(db)
+    try:
+        _persona(conn)
+        _domain(conn)
+        _atomic(conn, mid="m1", rev="r1", content="记忆内容")
+        _run(conn)
+        conn.execute(
+            "INSERT INTO daily_topics(id,persona_id,domain_id,name,normalized_name,status,origin,aliases_json,scope_desc,created_at,updated_at) "
+            "VALUES ('t1','p1','d1','老主题','老主题','active','model','[]','老范围','now','now')"
+        )
+        conn.execute(
+            "INSERT INTO daily_topic_digests(id,persona_id,topic_id,current_revision_id,status,created_at,updated_at) "
+            "VALUES ('dg1','p1','t1','rev1','ok','now','now')"
+        )
+        conn.execute(
+            "INSERT INTO daily_topic_digest_revisions(id,digest_id,persona_id,topic_id,revision_no,title,relative_path,sha256,body_chars,state,model_role,prompt_version,created_at) "
+            "VALUES ('rev1','dg1','p1','t1',1,'老主题','p/rev1.md',?,3,'current','nightly_processing','v1','now')",
+            ("0" * 64,),
+        )
+        _plan_item(conn, iid="item_collide", tid="t1", status="artifact_ready", action="create_topic")
+        conn.execute(
+            "UPDATE daily_nightly_plan_items SET staged_artifact_json=?, lease_token='tok1', lease_until='2099-01-01T00:00:00Z' WHERE id='item_collide'",
+            (staged,),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    with pytest.raises(execution.InvalidArtifact, match="已存在"):
+        execution.publish_artifact(s, "item_collide", run_id="run1", persona_id="p1", lease_token="tok1")
+
+    res1 = execution.execute_step2(s, "p1", "run1")
+    assert res1["executed"] == 0
+    assert res1["results"][0]["status"] == "failed"
+
+    conn = connect(db)
+    try:
+        item = conn.execute("SELECT status, error_code, lease_token, lease_until FROM daily_nightly_plan_items WHERE id='item_collide'").fetchone()
+        assert item["status"] == "failed"
+        assert item["error_code"] == "invalid_material_contract"
+        assert item["lease_token"] is None and item["lease_until"] is None
+        # Existing topic and revision remain untouched.
+        revs = conn.execute("SELECT id, revision_no, state FROM daily_topic_digest_revisions WHERE digest_id='dg1'").fetchall()
+        assert [(r["id"], r["revision_no"], r["state"]) for r in revs] == [("rev1", 1, "current")]
+    finally:
+        conn.close()
+
+    # Second recovery pass does not re-attempt the terminal failed item.
+    res2 = execution.execute_step2(s, "p1", "run1")
+    assert res2["results"] == []
+
+
+def test_mark_failed_artifact_ready_integrity_and_retry_limit(enabled_settings, tmp_path):
+    import sqlite3
+
+    db = tmp_path / "t.db"
+    s = replace(enabled_settings, db_path=db)
+    init_db(db)
+    conn = connect(db)
+    try:
+        _persona(conn)
+        _domain(conn)
+        _atomic(conn)
+        _run(conn)
+        _plan_item(conn, iid="item_int", tid="t_int", status="artifact_ready", action="create_topic")
+        _plan_item(conn, iid="item_rt", tid="t_rt", status="artifact_ready", action="create_topic")
+        conn.execute(
+            "UPDATE daily_nightly_plan_items SET lease_token='tok_a', lease_until='2099-01-01T00:00:00Z', attempts=0 WHERE id IN ('item_int','item_rt')"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    execution._mark_failed(s, "item_int", sqlite3.IntegrityError("UNIQUE constraint failed"), lease_token="tok_a")
+    conn = connect(db)
+    try:
+        row = conn.execute("SELECT status, error_code, lease_token, lease_until FROM daily_nightly_plan_items WHERE id='item_int'").fetchone()
+        assert row["status"] == "failed"
+        assert row["error_code"] == "IntegrityError"
+        assert row["lease_token"] is None and row["lease_until"] is None
+    finally:
+        conn.close()
+
+    for expected_attempts in range(1, execution.MAX_ATTEMPTS):
+        execution._mark_failed(s, "item_rt", RuntimeError("boom"), lease_token="tok_a")
+        conn = connect(db)
+        try:
+            row = conn.execute("SELECT status, attempts, error_code FROM daily_nightly_plan_items WHERE id='item_rt'").fetchone()
+            assert row["status"] == "artifact_ready"
+            assert row["attempts"] == expected_attempts
+            assert row["error_code"] == "RuntimeError"
+        finally:
+            conn.close()
+
+    execution._mark_failed(s, "item_rt", RuntimeError("boom"), lease_token="tok_a")
+    conn = connect(db)
+    try:
+        row = conn.execute("SELECT status, attempts, error_code, lease_token, lease_until FROM daily_nightly_plan_items WHERE id='item_rt'").fetchone()
+        assert row["status"] == "failed"
+        assert row["attempts"] == execution.MAX_ATTEMPTS
+        assert row["error_code"] == "retries_exhausted"
+        assert row["lease_token"] is None and row["lease_until"] is None
+    finally:
+        conn.close()

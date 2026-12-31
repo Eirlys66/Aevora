@@ -658,7 +658,13 @@ def save_domain_plan(
             # 提前确定确认态与稳定提案标识：confirm 阶段带回的 target_topic_id 使两次
             # 提交的 create_topic 指纹保持一致。
             confirm_new = bool(first_item.get("confirm_new"))
-            target_id = first_item.get("target_topic_id") or new_id("topic")
+            raw_tid = str(first_item.get("target_topic_id") or "").strip()
+            if raw_tid:
+                if conn.execute("SELECT 1 FROM daily_topics WHERE id=?", (raw_tid,)).fetchone() is not None:
+                    raise InvalidRequest(
+                        f"新建主题不能复用已有主题 ID：{raw_tid}；如需归入已有主题请使用 assign_to_existing"
+                    )
+            target_id = raw_tid if (confirm_new and raw_tid) else new_id("topic")
 
             hit = occupants.get(norm, [])
             active_same_domain = [o for o in hit if o["domain_id"] == did and o["status"] in ("active", "planned")]
@@ -787,6 +793,11 @@ def save_domain_plan(
             if plan_items or keep_refs:
                 _check_domain_initial_eligibility(conn, persona_id, did)
             for item in plan_items:
+                if item["action"] == "create_topic":
+                    if conn.execute("SELECT 1 FROM daily_topics WHERE id=?", (item["topic_id"],)).fetchone() is not None:
+                        raise InvalidRequest(
+                            f"新建主题不能复用已有主题 ID：{item['topic_id']}；如需归入已有主题请使用 assign_to_existing"
+                        )
                 if item["action"] == "assign_existing":
                     target = _validate_topic_target(conn, persona_id, item["topic_id"])
                     if target["domain_id"] != did:

@@ -7,6 +7,7 @@ import {
 } from "../../api/readingMemorial";
 import { errorMessage } from "../../format";
 import MemorialItemComposer, { KIND_LABELS } from "./MemorialItemComposer";
+import { PartnerReadingTracesCard } from "./PartnerReadingTracesCard";
 
 export default function MemorialDetailPanel({
   page,
@@ -97,6 +98,8 @@ export default function MemorialDetailPanel({
           </button>
         )}
       </div>
+
+      {page.partner_traces && <PartnerReadingTracesCard traces={page.partner_traces} />}
 
       {page.calendar_days.length > 0 && (
         <section>

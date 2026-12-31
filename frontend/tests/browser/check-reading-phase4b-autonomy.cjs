@@ -100,7 +100,8 @@ with closing(connect(db)) as c:
     // Default OFF checks
     const enableBox = page.getByLabel(/允许该人格在自然唤醒时自主阅读/);
     assert.equal(await enableBox.isChecked(), false, 'Autonomy policy must default OFF');
-    const workerBox = page.getByLabel(/允许后台自动消费已授权的章节整理队列/);
+    await page.waitForSelector('text=自动处理待整理章节');
+    const workerBox = page.getByLabel(/开启后自动处理已授权空间里的待整理章节/);
     assert.equal(await workerBox.isChecked(), false, 'Organize worker must default OFF');
     checks.push('defaults-off-ok');
 

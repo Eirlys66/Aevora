@@ -22,12 +22,14 @@ from ..ids import new_id
 from . import daily_model_io, daily_personas
 from .reading_door import capture_write_guard, verify_write_guard
 from .reading_filter import ReadableMaterialFilter
+from .reading_highlights import chapter_ranges_conn, is_highlight_visible_to_user
 from .reading_notifications import upsert_reading_notification
 from .reading_organizer import mark_annotation_digest_stale
 from .reading_permissions import (
     ReaderIdentity,
     assert_space_access,
     compute_persona_readable_boundary,
+    list_opened_chapters_conn,
     persona_reader,
 )
 
@@ -52,6 +54,19 @@ def _load_highlight_checked(conn: sqlite3.Connection, highlight_id: str, reader:
         flt = ReadableMaterialFilter.for_persona(conn, str(hl["space_id"]), reader.reader_id)
         flt.assert_highlight_readable(hl)
         hl = flt.sanitize_highlight(hl)
+    elif (
+        reader.kind == "user"
+        and space.get("space_kind") == "coread"
+        and str(hl["author_kind"]) == "persona"
+        and str(hl.get("version_id") or "") == str(space.get("current_version_id") or "")
+        and int(hl.get("round_number") or 0) == int(space["current_round"])
+    ):
+        cur_ver = str(space["current_version_id"])
+        cur_round = int(space["current_round"])
+        opened = set(list_opened_chapters_conn(conn, str(hl["space_id"]), cur_ver, cur_round))
+        ch_ranges = chapter_ranges_conn(conn, cur_ver)
+        if not is_highlight_visible_to_user(opened, cur_ver, cur_round, ch_ranges, hl):
+            raise Forbidden("该批注位于你尚未打开的章节，打开对应章节后即可查看")
     return hl, space
 
 
@@ -225,7 +240,12 @@ def _build_ask_messages(
         f"SELECT author_kind, body FROM reading_annotations a WHERE a.highlight_id = ? AND {vis_sql} ORDER BY a.created_at ASC LIMIT 20",
         [hl["id"], *vis_params],
     ).fetchall()
-    thread_text = "\n".join(f"{'对方' if r['author_kind']=='user' else '你'}：{r['body']}" for r in thread_rows)
+    thread_lines: list[str] = []
+    opening_note = str(hl.get("note_text") or "").strip()
+    if opening_note:
+        thread_lines.append(f"{'对方' if hl['author_kind']=='user' else '你'}（划线批注）：{opening_note}")
+    thread_lines.extend(f"{'对方' if r['author_kind']=='user' else '你'}：{r['body']}" for r in thread_rows)
+    thread_text = "\n".join(thread_lines)
 
     persona_row = conn.execute("SELECT label, ai_persona FROM daily_personas WHERE id = ?", (persona_id,)).fetchone()
     p_name = str(persona_row["label"]) if persona_row else "共读伙伴"

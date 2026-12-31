@@ -29,6 +29,26 @@ export interface ReadingCalendarDay {
   is_joint_day: boolean;
 }
 
+export interface PartnerPrivateNoteChapter {
+  chapter_index: number;
+  chapter_title: string;
+  count: number;
+}
+
+export interface PartnerReadingTraces {
+  space_id: string;
+  book_id: string;
+  book_title: string;
+  persona_id: string;
+  persona_label: string;
+  round_number: number;
+  highlight_count: number;
+  shared_note_count: number;
+  private_note_count: number;
+  excerpt_count: number;
+  private_note_chapters: PartnerPrivateNoteChapter[];
+}
+
 export interface ReadingStatsResponse {
   scope: { persona_id: string | null; space_id: string | null };
   human: { active_seconds_total: number; active_sessions: number; deep_read_chapters: number };
@@ -49,6 +69,8 @@ export interface ReadingStatsResponse {
     joint_completed_at: string | null;
     is_first_joint_book: boolean;
   }>;
+  partner_traces?: PartnerReadingTraces | null;
+  book_traces?: PartnerReadingTraces[];
 }
 
 export interface ReadingMemorialBookItem extends ReadingCompletionSummary {
@@ -108,6 +130,7 @@ export interface ReadingMemorialPageResponse {
   items: ReadingMemorialEntry[];
   calendar_days: ReadingCalendarDay[];
   invitations: Array<{ id: string; sender_kind: string; status: string; created_at: string }>;
+  partner_traces?: PartnerReadingTraces | null;
 }
 
 export interface ReadingBackupPreviewResponse {

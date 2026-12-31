@@ -23,6 +23,7 @@ from ..errors import Forbidden, InvalidRequest, NotFound
 from ..ids import new_id
 from .reading_door import assert_door_open_for_persona
 from .reading_permissions import ReaderIdentity, assert_space_access
+from .reading_traces import partner_traces_for_persona_conn, partner_traces_for_space_conn
 
 
 def _local_date(tz_name: str, moment: datetime | None = None) -> str:
@@ -327,7 +328,7 @@ def reading_stats_conn(conn, *, persona_id=None, space_id=None, viewer_reader=No
             org_params,
         ).fetchone()[0] or 0
     )
-    return {
+    out: dict[str, Any] = {
         "scope": {"persona_id": persona_id, "space_id": space_id},
         "human": human_stats,
         "persona": persona_stats,
@@ -341,6 +342,12 @@ def reading_stats_conn(conn, *, persona_id=None, space_id=None, viewer_reader=No
             if space_id is None or item["space_id"] == space_id
         ],
     }
+    if viewer_reader is None or viewer_reader.kind == "user":
+        if space_id:
+            out["partner_traces"] = partner_traces_for_space_conn(conn, space_id)
+        elif persona_id:
+            out["book_traces"] = partner_traces_for_persona_conn(conn, persona_id)
+    return out
 
 
 def activity_stats_conn(conn, space_id, persona_id):

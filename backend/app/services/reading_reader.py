@@ -25,10 +25,12 @@ from .reading_anchors import CONTEXT_WINDOW
 from .reading_bookmarks import check_and_mark_arrival
 from .reading_filter import ReadableMaterialFilter
 from .reading_range import ReadWindow
-from .reading_auto_organize import detect_and_enqueue_completed_chapters_tx
+from .reading_auto_organize import enqueue_partner_completed_chapters_tx
 from .reading_organizer import record_engagement
-from .reading_highlights import _highlight_row_to_dict
+from .reading_highlights import _highlight_row_to_dict, chapter_ranges_conn, is_highlight_visible_to_user
+from .reading_traces import chapter_private_note_count_conn, toc_chapter_counts_conn
 from .reading_permissions import (
+    list_opened_chapters_conn,
     ReaderIdentity,
     assert_book_access_for_persona,
     assert_space_access,
@@ -105,6 +107,12 @@ def get_toc(settings: Settings, space_id: str, reader: ReaderIdentity) -> dict[s
         if reader.kind == "persona":
             flt = ReadableMaterialFilter.for_persona(conn, space_id, reader.reader_id)
             chapters = [flt.filter_chapter_meta(ch) for ch in chapters]
+        elif space.get("space_kind") == "coread" and ver_id:
+            opened = set(list_opened_chapters_conn(conn, space_id, str(ver_id), int(space["current_round"])))
+            counts = toc_chapter_counts_conn(conn, space, opened)
+            for ch in chapters:
+                disc, priv = counts.get(int(ch["chapter_index"]), (0, 0))
+                ch["discussion_count"], ch["partner_private_note_count"] = disc, priv
         return {"space": _space_meta(conn, space), "chapters": chapters}
 
 
@@ -170,6 +178,13 @@ def get_chapter(
                     clipped_paras.append({**p, "text": c_text, "char_count": len(c_text), "slice_start_cp": s_cp, "slice_end_cp": e_cp, "truncated": trunc})
                 paragraphs = clipped_paras
                 highlights = flt.filter_highlights(highlights)
+        elif reader.kind == "user" and space.get("space_kind") == "coread":
+            chapter_out["partner_private_note_count"] = chapter_private_note_count_conn(conn, space, int(chapter_index))
+            if highlights:
+                cur_round = int(space["current_round"])
+                opened = set(list_opened_chapters_conn(conn, space_id, str(ver_id), cur_round)) | {int(chapter_index)}
+                ch_ranges = chapter_ranges_conn(conn, str(ver_id))
+                highlights = [h for h in highlights if is_highlight_visible_to_user(opened, str(ver_id), cur_round, ch_ranges, h)]
         result = {
             "space": _space_meta(conn, space),
             "chapter": chapter_out,
@@ -192,6 +207,10 @@ def get_chapter(
                                   for p in result["paragraphs"]],
                     },
                 )
+                if space.get("space_kind") == "coread" and int(space.get("auto_organize_enabled") or 0) == 1:
+                    enqueue_partner_completed_chapters_tx(
+                        conn, space, flt=flt, chapter_indices=[int(chapter_index)],
+                    )
         return result
 
 
@@ -521,12 +540,6 @@ def update_progress(
                 "UPDATE reading_books SET owner_status = CASE WHEN owner_status = 'want_to_read' THEN 'reading' ELSE owner_status END, updated_at = ? WHERE id = ?",
                 (now, space["book_id"]),
             )
-        queued_auto: list[int] = []
-        if mark_read and space.get("auto_organize_enabled") and (persona_flt is None or read_spans):
-            queued_auto = detect_and_enqueue_completed_chapters_tx(
-                conn, space, read_spans=spans, version_id=str(ver_id), round_number=int(space["current_round"]),
-                persona_filter=persona_flt,
-            )
         if reader.kind == "persona":
             check_and_mark_arrival(conn, space_id, reader, para_index, safe_offset)
         updated = conn.execute(
@@ -534,8 +547,6 @@ def update_progress(
             (space_id, reader.kind, reader.reader_id),
         ).fetchone()
         out = _progress_row_to_dict(updated) or {}
-        if queued_auto:
-            out["queued_auto_organize_chapters"] = queued_auto
         return (persona_flt.sanitize_progress(out) or {}) if persona_flt is not None else out
 
 

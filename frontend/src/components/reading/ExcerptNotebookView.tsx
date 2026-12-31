@@ -54,7 +54,7 @@ export default function ExcerptNotebookView({
               {item.persona_label && <span className="rr-badge is-brass">共读 · {item.persona_label}</span>}
               <span className="rr-badge">{item.author_kind === "user" ? "我" : "他"}</span>
               <span>第 {item.chapter_index + 1} 章</span>
-              <span>{item.visibility === "private" ? "私密草稿" : "空间可见"}</span>
+              <span>{item.visibility === "private" ? "仅自己可见" : "共读可见"}</span>
             </div>
             <blockquote className="rr-quote">{item.quote_text}</blockquote>
             {item.note_text && <p style={{ margin: 0, fontSize: 13 }}>{item.note_text}</p>}

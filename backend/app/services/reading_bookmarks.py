@@ -18,6 +18,7 @@ from ..db import connect, tx
 from ..errors import Forbidden, InvalidRequest, NotFound
 from ..ids import new_id
 from .reading_notifications import upsert_reading_notification
+from .reading_auto_organize import invalidate_partner_backfill_tx
 from .reading_filter import ReadableMaterialFilter
 from .reading_permissions import ReaderIdentity, assert_space_access, list_opened_chapters_conn
 
@@ -196,6 +197,8 @@ def release_bookmark(settings: Settings, bookmark_id: str, reader: ReaderIdentit
             "UPDATE reading_bookmarks SET status = 'released', released_by_kind = ?, released_at = ?, updated_at = ? WHERE id = ?",
             (reader.kind, now, now, bookmark_id),
         )
+        if row["kind"] == "wait" and row["status"] != "released":
+            invalidate_partner_backfill_tx(conn, str(row["space_id"]))
         conn.execute("UPDATE reading_spaces SET perm_version = perm_version + 1, updated_at = ? WHERE id = ?", (now, row["space_id"]))
         updated = conn.execute("SELECT * FROM reading_bookmarks WHERE id = ?", (bookmark_id,)).fetchone()
         return dict(updated)
@@ -211,5 +214,7 @@ def delete_bookmark(settings: Settings, bookmark_id: str, reader: ReaderIdentity
         if reader.kind != "user" and row["proposer_id"] != reader.reader_id:
             raise Forbidden("无权删除他人的书签")
         conn.execute("DELETE FROM reading_bookmarks WHERE id = ?", (bookmark_id,))
+        if row["kind"] == "wait" and row["status"] != "released":
+            invalidate_partner_backfill_tx(conn, str(row["space_id"]))
         conn.execute("UPDATE reading_spaces SET perm_version = perm_version + 1, updated_at = ? WHERE id = ?", (now, row["space_id"]))
         return {"deleted": True, "id": bookmark_id}

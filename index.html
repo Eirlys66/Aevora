@@ -6,13 +6,22 @@
 <body><header><a href="./">Aevora</a><nav><a href="docs/architecture.html">系统架构</a><a href="docs/provenance.html">来源</a><a href="https://github.com/Eirlys66/Aevora">GitHub ↗</a></nav></header>
 <main><div class="hero"><div><small>个人自托管 · 单一所有者</small>
 <h1>Aevora</h1><p class="lead">让对话有记忆，让想法有地方慢慢做完。</p>
-<p>在日常区和不同人格交谈，回看一段记忆从哪里来。想做一个网页时，可以把需求交给人格工作室，等预览、返工和验收完成，再到作品馆打开它。</p>
+<p>在日常区和不同人格交谈，回看一段记忆从哪里来。想一起读书时，就去列车读书室寄一张邀请卡。想做一个网页时，可以把需求交给人格工作室，等预览、返工和验收完成，再到作品馆打开它。</p>
 <a class="button" href="https://github.com/Eirlys66/Aevora#本地试运行">本地试运行 ↗</a></div>
 <img src="frontend/public/train-light/welcome-hero-1440.webp" alt="Aevora 列车主题欢迎页插画"></div>
 <h2>从一段对话开始</h2>
 <div class="grid"><article><small>01 / 日常区</small><h3>把记忆看清楚</h3><p>聊天、附件和工具审批在同一条会话里。可以查看主题摘要、修订记忆，或从旧文件导入有出处的主题。</p><a href="docs/architecture.html#memory">记忆如何写入与召回 →</a></article>
 <article><small>02 / 我的修理区</small><h3>和 Codex 一起修代码</h3><p>按项目和任务组织对话，选择模型与思考等级，查看命令和文件变化。离开页面后可以回来继续，也可以主动中断。</p><a href="docs/architecture.html#repair">修理区如何续聊 →</a></article>
 <article><small>03 / 人格工作室</small><h3>让作品有自己的进度</h3><p>每件作品有独立目录和委托记录。你可以按人格设置自主创作开关、每日额度和执行模型，决定何时暂停。</p><a href="docs/architecture.html#studio">委托、预览与验收 →</a></article></div>
+<section id="reading" aria-labelledby="reading-title">
+<h2 id="reading-title">图书室 · 列车读书室</h2>
+<article><small>共读 / EPUB · TXT</small>
+<h3>在书页旁，接着聊</h3>
+<p>从功能中心进入「列车读书室」，导入一本书，独自翻阅或给伙伴寄一张共读邀请。你们各自保存进度，也可以放一枚共同书签，约好在那一页等一等。</p>
+<p>伙伴可以先划下一句，等你翻到时再接着聊。私人批注只显示章节和条数。隔几天回来，还能从前情摘要和未完的讨论继续读。</p>
+<p>自动摘要需配置整理模型。开启后，伙伴取完整章正文才会加入队列。处理任务可能产生模型费用。</p>
+<a href="https://github.com/Eirlys66/Aevora#图书室--列车读书室">查看共读说明 →</a></article>
+</section>
 <h2>第一次打开时</h2>
 <p>鸯青（Soren）和溯光（Astar）是界面入口。你可以绑定自己创建的人格。公开源码只附界面素材和合成测试样本，个人设定、聊天记录、记忆和凭据留在自己的设备上。</p>
 <p>基本界面可在本机启动。聊天需要配置模型，后台整理需要 Worker，代码执行和预览还需要独立服务。外部模型和工具可能收到你选择发送的内容。请先在本机试用，勿将开发服务直接暴露到公网。</p>

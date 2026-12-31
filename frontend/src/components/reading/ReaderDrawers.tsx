@@ -96,17 +96,29 @@ export default function ReaderDrawers({
         <button type="button" className="rr-btn is-icon" onClick={onClose} aria-label="收起侧栏">×</button>
       </header>
       <div className="rr-side-body">
-        {kind === "toc" && chapters.map((ch) => (
-          <button
-            key={ch.chapter_index}
-            type="button"
-            className={`rr-list-item${ch.chapter_index === currentChapter ? " is-active" : ""}`}
-            onClick={() => onSelectChapter(ch.chapter_index)}
-          >
-            <strong>{ch.title}</strong>
-            <span className="rr-muted">{ch.paragraph_count} 段 · {ch.char_count} 字</span>
-          </button>
-        ))}
+        {kind === "toc" && chapters.map((ch) => {
+          const disc = ch.discussion_count ?? 0;
+          const priv = ch.partner_private_note_count ?? 0;
+          return (
+            <button
+              key={ch.chapter_index}
+              type="button"
+              className={`rr-list-item${ch.chapter_index === currentChapter ? " is-active" : ""}`}
+              onClick={() => onSelectChapter(ch.chapter_index)}
+            >
+              <strong>{ch.title}</strong>
+              <span className="rr-toc-meta-row">
+                <span className="rr-muted">{ch.paragraph_count} 段 · {ch.char_count} 字</span>
+                {(disc > 0 || priv > 0) && (
+                  <span className="rr-toc-badges">
+                    {disc > 0 && <span className="rr-toc-badge">讨论 {disc}</span>}
+                    {priv > 0 && <span className="rr-toc-badge is-private" aria-label={`${priv} 条私人批注`}><span aria-hidden="true">🔒</span> {priv}</span>}
+                  </span>
+                )}
+              </span>
+            </button>
+          );
+        })}
 
         {kind === "search" && (
           <>

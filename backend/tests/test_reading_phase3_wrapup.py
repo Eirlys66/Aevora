@@ -11,7 +11,7 @@ import pytest
 
 from app.clock import utcnow_iso
 from app.config import Settings, effective_reading_dir
-from app.db import connect, init_db
+from app.db import connect, tx, init_db
 from app.errors import Conflict
 from app.services import (
     reading_auto_organize,
@@ -336,34 +336,21 @@ def prepare_queued_pair(tmp_path: Path):
         ("第二章 延续", "第二段文字内容。"),
     ])
     sp = reading_spaces.invite_persona_space(s, book["book"]["id"], "p_soren", boundary_mode="accompany")["id"]
-    ch0 = reading_reader.get_chapter(s, sp, 0, owner_reader("owner"))
-    p0_end = ch0["paragraphs"][-1]
+    reading_permissions.record_chapter_opened(s, sp, 0, owner_reader("owner"))
+    reading_permissions.record_chapter_opened(s, sp, 1, owner_reader("owner"))
 
-    # 默认关闭：读完章节不会入队，也不触发后台模型
     st0 = reading_auto_organize.get_auto_organize_state(s, sp, owner_reader("owner"))
     assert st0["enabled"] is False
     assert st0["background_enabled_by_default"] is False
-    reading_permissions.record_chapter_opened(s, sp, 0, owner_reader("owner"))
-    reading_reader.update_progress(
-        s, sp, owner_reader("owner"),
-        chapter_index=0, para_index=p0_end["para_index"], char_offset=len(p0_end["text"]),
-        read_spans=[[ch0["paragraphs"][0]["para_index"], 0, p0_end["para_index"], len(p0_end["text"])]],
-        mark_read=True, expected_revision=0,
-    )
+    reading_reader.get_chapter(s, sp, 0, reading_permissions.persona_reader("p_soren"))
     assert reading_auto_organize.get_auto_organize_state(s, sp, owner_reader("owner"))["counts"]["queued"] == 0
 
-    # 确认告知并显式开启后，读完第二章仅入队（不直接调模型）
     reading_organizer.acknowledge_organizer_disclosure(s, sp, owner_reader("owner"))
     reading_auto_organize.set_auto_organize_enabled(s, sp, owner_reader("owner"), True)
-    ch1 = reading_reader.get_chapter(s, sp, 1, owner_reader("owner"))
-    p1_end = ch1["paragraphs"][-1]
-    upd = reading_reader.update_progress(
-        s, sp, owner_reader("owner"),
-        chapter_index=1, para_index=p1_end["para_index"], char_offset=len(p1_end["text"]),
-        read_spans=[[ch1["paragraphs"][0]["para_index"], 0, p1_end["para_index"], len(p1_end["text"])]],
-        mark_read=True, expected_revision=1,
-    )
-    assert upd["queued_auto_organize_chapters"] == [0, 1]
+    reading_reader.get_chapter(s, sp, 1, reading_permissions.persona_reader("p_soren"))
+    st1 = reading_auto_organize.get_auto_organize_state(s, sp, owner_reader("owner"))
+    assert [j["chapter_index"] for j in st1["jobs"]] == [0, 1]
+    assert st1["counts"]["queued"] == 2
 
     return s, sp
 
@@ -541,80 +528,94 @@ def test_p3_10_auto_organize_multi_span_per_paragraph_and_no_false_enqueue(tmp_p
     sp = reading_spaces.invite_persona_space(s, book["book"]["id"], "p_soren", boundary_mode="accompany")["id"]
     reading_organizer.acknowledge_organizer_disclosure(s, sp, owner_reader("owner"))
     reading_auto_organize.set_auto_organize_enabled(s, sp, owner_reader("owner"), True)
+    reading_permissions.record_chapter_opened(s, sp, 0, owner_reader("owner"))
     ch0 = reading_reader.get_chapter(s, sp, 0, owner_reader("owner"))
     p0, p1 = ch0["paragraphs"][1:]
     l0, l1 = len(p0["text"]), len(p1["text"])
+    persona = reading_permissions.persona_reader("p_soren")
 
-    # 1. 搜索跳读仅读第二段（第一段未读）-> 不入队
-    r1 = reading_reader.update_progress(
-        s, sp, owner_reader("owner"), chapter_index=0, para_index=p1["para_index"], char_offset=l1,
-        read_spans=[[p1["para_index"], 0, p1["para_index"], l1]], mark_read=True, expected_revision=0,
-    )
-    assert r1.get("queued_auto_organize_chapters") is None
+    with closing(connect(s.db_path)) as conn, tx(conn):
+        reading_organizer.record_engagement(
+            conn, space_id=sp, book_id=book["book"]["id"], version_id=ch0["chapter"]["version_id"],
+            round_number=1, actor_kind="persona", actor_id="p_soren", engagement_kind="deep_read",
+            target_kind="chapter", target_id="0", chapter_index=0,
+            detail={"paragraphs": 1, "spans": [[p1["para_index"], 0, p1["para_index"], l1]]},
+        )
+        space = reading_permissions.assert_space_access(conn, sp, owner_reader("owner"))
+        assert reading_auto_organize.enqueue_partner_completed_chapters_tx(conn, space, chapter_indices=[0]) == []
 
-    # 2. 新书模拟段内有 1 个字符空洞 -> 不入队
     book_gap = _import_chapters(s, "p310_gap", [("第一章 空洞", "ABCDEFGHIJ")])
     sp_gap = reading_spaces.invite_persona_space(s, book_gap["book"]["id"], "p_soren", boundary_mode="accompany")["id"]
     reading_organizer.acknowledge_organizer_disclosure(s, sp_gap, owner_reader("owner"))
     reading_auto_organize.set_auto_organize_enabled(s, sp_gap, owner_reader("owner"), True)
+    reading_permissions.record_chapter_opened(s, sp_gap, 0, owner_reader("owner"))
     chg = reading_reader.get_chapter(s, sp_gap, 0, owner_reader("owner"))
-    pg0, pg1 = chg["paragraphs"][0], chg["paragraphs"][1]
-    reading_reader.update_progress(
-        s, sp_gap, owner_reader("owner"), chapter_index=0, para_index=pg0["para_index"], char_offset=len(pg0["text"]),
-        read_spans=[[pg0["para_index"], 0, pg0["para_index"], len(pg0["text"])]], mark_read=True, expected_revision=0,
-    )
-    r_gap = reading_reader.update_progress(
-        s, sp_gap, owner_reader("owner"), chapter_index=0, para_index=pg1["para_index"], char_offset=len(pg1["text"]),
-        read_spans=[[pg1["para_index"], 0, pg1["para_index"], 4], [pg1["para_index"], 5, pg1["para_index"], len(pg1["text"])]],
-        mark_read=True, expected_revision=1,
-    )
-    assert r_gap.get("queued_auto_organize_chapters") is None
+    pg1 = chg["paragraphs"][1]
+    with closing(connect(s.db_path)) as conn, tx(conn):
+        reading_organizer.record_engagement(
+            conn, space_id=sp_gap, book_id=book_gap["book"]["id"], version_id=chg["chapter"]["version_id"],
+            round_number=1, actor_kind="persona", actor_id="p_soren", engagement_kind="deep_read",
+            target_kind="chapter", target_id="0", chapter_index=0,
+            detail={"paragraphs": 1, "spans": [[pg1["para_index"], 0, pg1["para_index"], 4], [pg1["para_index"], 5, pg1["para_index"], len(pg1["text"])]]},
+        )
+        space_gap = reading_permissions.assert_space_access(conn, sp_gap, owner_reader("owner"))
+        assert reading_auto_organize.enqueue_partner_completed_chapters_tx(conn, space_gap, chapter_indices=[0]) == []
 
-    # 3. 补齐第一段正文后联合判定完整并入队，重复章名不参与正文判定
-    r2 = reading_reader.update_progress(
-        s, sp, owner_reader("owner"), chapter_index=0, para_index=p0["para_index"], char_offset=l0,
-        read_spans=[[p0["para_index"], 0, p0["para_index"], l0]], mark_read=True, expected_revision=1,
-    )
-    assert r2["queued_auto_organize_chapters"] == [0]
+    with closing(connect(s.db_path)) as conn, tx(conn):
+        reading_organizer.record_engagement(
+            conn, space_id=sp, book_id=book["book"]["id"], version_id=ch0["chapter"]["version_id"],
+            round_number=1, actor_kind="persona", actor_id="p_soren", engagement_kind="deep_read",
+            target_kind="chapter", target_id="0", chapter_index=0,
+            detail={"paragraphs": 1, "spans": [[p0["para_index"], 0, p0["para_index"], l0]]},
+        )
+        space = reading_permissions.assert_space_access(conn, sp, owner_reader("owner"))
+        assert reading_auto_organize.enqueue_partner_completed_chapters_tx(conn, space, chapter_indices=[0]) == [0]
 
-    # 4. 重复保存 -> 不重复入队
-    r3 = reading_reader.update_progress(
-        s, sp, owner_reader("owner"), chapter_index=0, para_index=p1["para_index"], char_offset=l1,
-        read_spans=[[p0["para_index"], 0, p0["para_index"], l0], [p1["para_index"], 0, p1["para_index"], l1]],
-        mark_read=True, expected_revision=2,
-    )
-    assert r3.get("queued_auto_organize_chapters") is None
+    reading_reader.get_chapter(s, sp, 0, persona)
     st = reading_auto_organize.get_auto_organize_state(s, sp, owner_reader("owner"))
     assert len(st["jobs"]) == 1 and st["counts"]["queued"] == 1
 
-    # 5. 分页/段内切分提交（无空洞）-> 正常入队
-    r_fill = reading_reader.update_progress(
-        s, sp_gap, owner_reader("owner"), chapter_index=0, para_index=pg1["para_index"], char_offset=5,
-        read_spans=[[pg1["para_index"], 4, pg1["para_index"], 5]], mark_read=True, expected_revision=2,
-    )
-    assert r_fill["queued_auto_organize_chapters"] == [0]
+    with closing(connect(s.db_path)) as conn, tx(conn):
+        reading_organizer.record_engagement(
+            conn, space_id=sp_gap, book_id=book_gap["book"]["id"], version_id=chg["chapter"]["version_id"],
+            round_number=1, actor_kind="persona", actor_id="p_soren", engagement_kind="deep_read",
+            target_kind="chapter", target_id="0", chapter_index=0,
+            detail={"paragraphs": 1, "spans": [[pg1["para_index"], 4, pg1["para_index"], 5]]},
+        )
+        space_gap = reading_permissions.assert_space_access(conn, sp_gap, owner_reader("owner"))
+        assert reading_auto_organize.enqueue_partner_completed_chapters_tx(conn, space_gap, chapter_indices=[0]) == [0]
 
 
 def test_auto_organize_batch_queries_and_skipped_middle(tmp_path):
     s = _make_settings(tmp_path)
     book = _import_chapters(s, "batch", [(f"第{i+1}章 站台", f"正文{i}。") for i in range(64)])
     sp = reading_spaces.invite_persona_space(s, book["book"]["id"], "p_soren")["id"]
+    reading_permissions.record_chapter_opened(s, sp, 0, owner_reader("owner"))
+    reading_permissions.record_chapter_opened(s, sp, 63, owner_reader("owner"))
     with closing(connect(s.db_path)) as conn:
         space = reading_permissions.assert_space_access(conn, sp, owner_reader())
         space["auto_organize_enabled"] = 1
         version = space["current_version_id"]
         paras = conn.execute(
-            "SELECT para_index, char_count FROM reading_paragraphs WHERE version_id=? AND chapter_para_index=1 "
+            "SELECT chapter_index, para_index, char_count FROM reading_paragraphs WHERE version_id=? AND chapter_para_index=1 "
             "ORDER BY chapter_index", (version,),
         ).fetchall()
         assert len(paras) == 64
-        spans = [[row[0], 0, row[0], row[1]] for row in (paras[0], paras[-1])]
+        with tx(conn):
+            for ch_idx, p_idx, count in (paras[0], paras[-1]):
+                reading_organizer.record_engagement(
+                    conn, space_id=sp, book_id=book["book"]["id"], version_id=version,
+                    round_number=1, actor_kind="persona", actor_id="p_soren", engagement_kind="deep_read",
+                    target_kind="chapter", target_id=str(ch_idx), chapter_index=int(ch_idx),
+                    detail={"paragraphs": 1, "spans": [[p_idx, 0, p_idx, count]]},
+                )
+        from app.services.reading_filter import ReadableMaterialFilter
+        flt = ReadableMaterialFilter.for_persona(conn, sp, "p_soren")
         statements = []
         conn.set_trace_callback(statements.append)
         for expected in ([0, 63], []):
             statements.clear()
-            assert reading_auto_organize.detect_and_enqueue_completed_chapters_tx(
-                conn, space, read_spans=spans, version_id=version, round_number=1,
-            ) == expected
-            assert sum(sql.lstrip().upper().startswith("SELECT") for sql in statements) == 1
+            assert reading_auto_organize.enqueue_partner_completed_chapters_tx(conn, space, flt=flt) == expected
+            selects = [sql for sql in statements if sql.lstrip().upper().startswith("SELECT")]
+            assert len(selects) == 2
         conn.set_trace_callback(None)

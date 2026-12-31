@@ -346,3 +346,48 @@ def test_plan_step1_filters_ineligible_domain_and_does_not_abort_on_invalid_requ
     monkeypatch.setattr(planning, "_request", fake_req)
     out = planning.plan_step1(s, "p1", "run1", "tok")
     assert out["note"] == "ok" and len(calls) == 3
+
+
+def test_save_domain_plan_rejects_existing_topic_id_for_new_topic(enabled_settings, tmp_path):
+    from app.errors import InvalidRequest
+    db = tmp_path / "t.db"
+    s = replace(enabled_settings, db_path=db)
+    init_db(db)
+    conn = connect(db)
+    try:
+        _persona(conn)
+        with conn:
+            conn.execute(
+                "INSERT INTO daily_domains(id,persona_id,system_key,name,normalized_name,status,origin,created_at,updated_at) "
+                "VALUES ('d_work','p1','work','工作','工作','active','human','now','now')"
+            )
+            conn.execute(
+                "INSERT INTO daily_topics(id,persona_id,domain_id,name,normalized_name,status,origin,aliases_json,created_at,updated_at) "
+                "VALUES ('topic_existing','p1','d_work','旧主题','旧主题','active','model','[]','now','now')"
+            )
+            for idx in range(6):
+                _atomic(conn, did="d_work", mid=f"m{idx}", rev=f"r{idx}")
+        _run(conn)
+    finally:
+        conn.close()
+
+    planning.inspect_domain(s, "p1", "run1", "work")
+    for confirm in (False, True):
+        with pytest.raises(InvalidRequest, match="不能复用已有主题 ID"):
+            planning.save_domain_plan(
+                s, "p1", "run1", "work",
+                new_topics=[{
+                    "title": "新主题",
+                    "scope_desc": "描述",
+                    "atomic_ids": ["m0", "m1"],
+                    "target_topic_id": "topic_existing",
+                    "confirm_new": confirm,
+                }],
+            )
+
+    conn = connect(db)
+    try:
+        cnt = conn.execute("SELECT COUNT(*) FROM daily_nightly_plan_items WHERE run_id='run1'").fetchone()[0]
+        assert cnt == 0
+    finally:
+        conn.close()

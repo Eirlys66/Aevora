@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { getReadingStats, type ReadingStatsResponse } from "../../api/readingMemorial";
 import { errorMessage } from "../../format";
+import { PartnerReadingTracesCard } from "./PartnerReadingTracesCard";
 
 export default function ReadingStatsPanel({
   personaId,
@@ -48,6 +49,15 @@ export default function ReadingStatsPanel({
           <small className="rr-muted">仅记录摘要整理任务，绝不计为双方共同阅读</small>
         </div>
       </div>
+
+      {stats?.book_traces && stats.book_traces.length > 0 && (
+        <section className="rr-panel-card" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          <h3 style={{ margin: 0 }}>他的阅读痕迹</h3>
+          {stats.book_traces.map((tr) => (
+            <PartnerReadingTracesCard key={tr.space_id} traces={tr} showBookTitle />
+          ))}
+        </section>
+      )}
 
       {stats && stats.completed_books.length > 0 && (
         <section className="rr-panel-card">

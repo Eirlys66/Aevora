@@ -60,9 +60,9 @@ GROUPS = {
         "review_creation", "set_creation_visibility", "archive_creation",
         "ask_codex", "read_codex_chat", "get_codex_status", "interrupt_codex", "share_creation",
     })),
-    "reading": ("列车读书室共读工具：查看已授权共读书籍、恢复阅读前情、在防剧透边界内读正文和检索、查看与回复批注、更新本人进度及留书签", frozenset({
+    "reading": ("列车读书室共读工具：查看已授权共读书籍、恢复阅读前情、在防剧透边界内读正文和检索、主动划线与批注、查看与回复批注、更新本人进度及留书签", frozenset({
         "reading_list_books", "reading_get_context", "reading_read_range", "reading_search",
-        "reading_list_notes", "reading_write_note", "reading_update_progress", "reading_leave_bookmark",
+        "reading_create_highlight", "reading_list_notes", "reading_write_note", "reading_update_progress", "reading_leave_bookmark",
         "reading_write_journal", "reading_list_journals", "reading_set_willingness",
         "reading_list_invitations", "reading_send_invitation", "reading_respond_invitation",
         "reading_get_stats", "reading_add_memorial_item",

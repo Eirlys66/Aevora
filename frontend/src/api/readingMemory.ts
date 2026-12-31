@@ -241,6 +241,7 @@ export interface ReadingAutoOrganizeState {
   enabled: boolean;
   background_enabled_by_default: boolean;
   incremental_available: boolean;
+  auto_organize_available?: boolean;
   incremental_enabled: boolean;
   incremental_failed: boolean;
   incremental_scope: string;

@@ -168,7 +168,9 @@ with closing(connect(db)) as c:
       p.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
     });
     await mPage.locator('.rr-selection-bar').waitFor({ state: 'visible' });
+    await mPage.getByRole('button', { name: '写批注', exact: true }).click();
     await mPage.locator('.rr-selection-bar textarea').fill('第一句留下的想法');
+    await mPage.getByLabel('同时收入摘抄本').click();
     await mPage.locator('.rr-selection-bar button', { hasText: '波浪线' }).click();
     await mPage.locator('.rr-selection-bar button.is-primary', { hasText: '保存' }).click();
     await mPage.locator('.rr-hl').first().waitFor({ state: 'visible' });

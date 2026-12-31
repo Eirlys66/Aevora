@@ -110,6 +110,8 @@ export interface ReadingChapterSummary {
   paragraph_start: number;
   paragraph_count: number;
   char_count: number;
+  discussion_count?: number;
+  partner_private_note_count?: number;
 }
 
 export interface ReadingParagraph {
@@ -467,8 +469,12 @@ export function patchReadingHighlight(highlightId: string, body: Partial<{ style
   return request(`/reading/highlights/${encodeURIComponent(highlightId)}`, { method: "PATCH", body: JSON.stringify(body) });
 }
 
-export function deleteReadingHighlight(highlightId: string): Promise<{ deleted: boolean }> {
-  return request(`/reading/highlights/${encodeURIComponent(highlightId)}`, { method: "DELETE" });
+export function deleteReadingHighlight(
+  highlightId: string,
+  opts?: { ifNoReplies?: boolean },
+): Promise<{ deleted: boolean }> {
+  const qs = opts?.ifNoReplies ? "?if_no_replies=true" : "";
+  return request(`/reading/highlights/${encodeURIComponent(highlightId)}${qs}`, { method: "DELETE" });
 }
 
 export function listReadingExcerpts(params: { bookId?: string; spaceId?: string; q?: string } = {}): Promise<{ excerpts: ReadingHighlight[] }> {

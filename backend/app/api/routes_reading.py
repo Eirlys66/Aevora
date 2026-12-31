@@ -351,8 +351,17 @@ def patch_highlight(highlight_id: str, body: HighlightPatch, settings: Settings 
 
 
 @router.delete("/highlights/{highlight_id}")
-def delete_highlight(highlight_id: str, settings: Settings = Depends(settings_dep)) -> dict[str, Any]:
-    return reading_highlights.delete_highlight(settings, highlight_id, owner_reader(settings.owner_id))
+def delete_highlight(
+    highlight_id: str,
+    if_no_replies: bool = Query(False),
+    settings: Settings = Depends(settings_dep),
+) -> dict[str, Any]:
+    return reading_highlights.delete_highlight(
+        settings,
+        highlight_id,
+        owner_reader(settings.owner_id),
+        if_no_replies=if_no_replies,
+    )
 
 
 @router.post("/highlights/{highlight_id}/relocate")

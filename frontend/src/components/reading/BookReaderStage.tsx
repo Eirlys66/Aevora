@@ -1,4 +1,4 @@
-import { useMemo, type CSSProperties, type RefObject } from "react";
+import { useMemo, type RefObject } from "react";
 import type {
   ReadingColorKey,
   ReadingHighlight,
@@ -7,9 +7,10 @@ import type {
   ReadingProgress,
 } from "../../api/reading";
 import type { ReadingBookmark } from "../../api/readingCoread";
-import { segmentParagraphSliceWithHighlights, type PageSlice } from "../../reading/anchors";
-import { HIGHLIGHT_COLORS, type ReadingThemeSpec } from "../../reading/themes";
-import { ReadingInlineImage } from "./AuthMedia";
+import type { HighlightSpanInput, PageSlice } from "../../reading/anchors";
+import type { ReadingThemeSpec } from "../../reading/themes";
+import ReaderParagraphBlock, { PREVIEW_HL_ID } from "./ReaderParagraphBlock";
+import ReaderSelectionBar from "./ReaderSelectionBar";
 import { useReaderSelection } from "./useReaderSelection";
 
 export default function BookReaderStage({
@@ -27,6 +28,11 @@ export default function BookReaderStage({
   activeHighlightId,
   flashPara,
   defaultSelColor,
+  annotationMode = false,
+  chapterIndex = 0,
+  partnerPrivateNoteCount = 0,
+  onExitAnnotationMode,
+  onRememberColor,
   scrollRef,
   paragraphsRef,
   onScroll,
@@ -50,6 +56,11 @@ export default function BookReaderStage({
   activeHighlightId: string | null;
   flashPara: number | null;
   defaultSelColor: ReadingColorKey;
+  annotationMode?: boolean;
+  chapterIndex?: number;
+  partnerPrivateNoteCount?: number;
+  onExitAnnotationMode?: () => void;
+  onRememberColor?: (color: ReadingColorKey) => void;
   scrollRef: RefObject<HTMLDivElement>;
   paragraphsRef: RefObject<ReadingParagraph[]>;
   onScroll: () => void;
@@ -59,8 +70,9 @@ export default function BookReaderStage({
   onHighlightsChanged: () => Promise<void>;
   onError: (msg: string | null) => void;
 }) {
+  const canCrossPage = prefs.layout_mode === "paged" && pageIndex < pages.length - 1;
   const sel = useReaderSelection({
-    spaceId, defaultSelColor, paragraphs, paragraphsRef, onTurnPage, onHighlightsChanged, onError,
+    spaceId, chapterIndex, pageIndex, canCrossPage, defaultSelColor, paragraphs, paragraphsRef, scrollRef, onTurnPage, onRememberColor, onHighlightsChanged, onError,
   });
 
   const renderBlocks = useMemo(() => {
@@ -75,105 +87,140 @@ export default function BookReaderStage({
   }, [prefs.layout_mode, pages, pageIndex, paragraphs, paraMap]);
 
   const activeHighlights = prefs.hide_annotations ? [] : chapterHighlights;
+  const previewSpan = useMemo<HighlightSpanInput | null>(() => {
+    if (!sel.selection) return null;
+    return {
+      id: PREVIEW_HL_ID,
+      author_kind: "user",
+      style: sel.selStyle,
+      color_key: sel.selColor,
+      start_para_index: sel.selection.startParaIndex,
+      start_char_offset: sel.selection.startCharOffset,
+      end_para_index: sel.selection.endParaIndex,
+      end_char_offset: sel.selection.endCharOffset,
+    };
+  }, [sel.selection, sel.selStyle, sel.selColor]);
+
+  const renderHighlights = useMemo(
+    () => (previewSpan ? [...activeHighlights, previewSpan] : activeHighlights),
+    [activeHighlights, previewSpan],
+  );
+
+  const showTapZones = prefs.layout_mode === "paged" && !annotationMode && !sel.selection;
 
   return (
     <>
-      {sel.pendingRangeStart && (
-        <div className="rr-banner" role="status">
-          <span>已固定跨页划线起点：「{sel.pendingRangeStart.preview}…」请在当前页选中终点文字</span>
-          <button type="button" className="rr-btn" onClick={() => sel.setPendingRangeStart(null)}>取消续选</button>
+      {annotationMode && (
+        <div className="rr-annotate-banner" role="status">
+          <span className="rr-annotate-banner-text">
+            <svg className="rr-pen-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M11.6 2.2a1.6 1.6 0 0 1 2.2 2.2L5.6 12.6l-3.2.8.8-3.2L11.6 2.2Z" />
+              <path d="M10.1 3.7l2.2 2.2" />
+            </svg>
+            批注模式 · 长按或拖动选择正文
+          </span>
+          <button type="button" className="rr-btn rr-annotate-done" onClick={onExitAnnotationMode}>完成</button>
         </div>
       )}
 
-        {prefs.layout_mode === "paged" && (
-          <>
-            <button type="button" className="rr-tap-zone is-left" aria-label="上一页" onClick={() => onTurnPage(-1)} />
-            <button type="button" className="rr-tap-zone is-right" aria-label="下一页" onClick={() => onTurnPage(1)} />
-          </>
-        )}
-        <div className="rr-paper-scroll" ref={scrollRef} onScroll={onScroll} onMouseUp={sel.captureSelection} onTouchEnd={() => setTimeout(sel.captureSelection, 80)}>
-          {loading ? (
-            <div className="rr-paper-content"><p style={{ color: "var(--lamp-muted)" }}>正在铺开纸页…</p></div>
-          ) : (
-            <article className={`rr-paper-content${prefs.layout_mode === "paged" ? " is-paged" : ""}${prefs.layout_mode === "paged" && prefs.page_columns === 2 ? " is-two-col" : ""}`}>
-              {renderBlocks.map(({ key, para: p, sliceText, sliceStartCp, isCont }) => {
-                const isPartnerHere = !prefs.hide_partner_position && !isCont && partnerProgress?.para_index === p.para_index;
-                if (p.block_type === "hr") return <hr key={key} className="rr-hr" />;
-                if (p.block_type === "image" && p.resource_id) {
-                  return <div key={key} data-para-index={p.para_index} data-slice-start-cp={0}><ReadingInlineImage resourceId={p.resource_id} alt={p.image_alt} /></div>;
-                }
-                const segs = segmentParagraphSliceWithHighlights(p.para_index, sliceText, sliceStartCp, activeHighlights);
-                const cls = `rr-para is-${p.block_type}${flashPara === p.para_index ? " is-flash" : ""}`;
-                return (
-                  <p key={key} className={cls} data-para-index={p.para_index} data-slice-start-cp={sliceStartCp} data-slice-text={sliceText} data-raw-text={p.text} onClick={() => onSetAnchor(p.para_index, sliceStartCp)}>
-                    {isPartnerHere && <span className="rr-partner-marker" aria-label="对方读到这里">他在这里</span>}
-                    {!isCont && bookmarks.some((b) => b.kind === "wait" && b.status !== "released" && b.para_index === p.para_index) && (
-                      <span className="rr-partner-marker" style={{ borderStyle: "solid" }} aria-label="等待书签">等我一起读</span>
-                    )}
-                    {segs.map((seg, si) => {
-                      if (seg.highlights.length === 0) return <span key={si}>{seg.text}</span>;
-                      const top = seg.highlights[seg.highlights.length - 1];
-                      const colorSpec = HIGHLIGHT_COLORS[top.color_key as ReadingColorKey] ?? HIGHLIGHT_COLORS.brass;
-                      const styleVars: CSSProperties = {
-                        ["--hl-bg" as string]: themeSpec.isDark ? colorSpec.bgDark : colorSpec.bgLight,
-                        ["--hl-line" as string]: themeSpec.isDark ? colorSpec.lineDark : colorSpec.lineLight,
-                      };
-                      const isFlash = seg.highlights.some((h) => h.id === activeHighlightId);
-                      return (
-                        <span
-                          key={si}
-                          role="button"
-                          tabIndex={0}
-                          className={`rr-hl style-${top.style} author-${top.author_kind}${seg.highlights.length > 1 ? " is-overlap" : ""}${isFlash ? " is-flash" : ""}`}
-                          style={styleVars}
-                          title={`${top.author_kind === "user" ? "我" : "他"} · 点击查看批注`}
-                          onClick={(ev) => { ev.stopPropagation(); onOpenHighlight(top.id, p.para_index, seg.startCp); }}
-                          onKeyDown={(ev) => {
-                            if (ev.key === "Enter" || ev.key === " ") {
-                              ev.preventDefault();
-                              onOpenHighlight(top.id, p.para_index, seg.startCp);
-                            }
-                          }}
-                        >
-                          {seg.text}
-                        </span>
-                      );
-                    })}
-                  </p>
-                );
-              })}
-            </article>
-          )}
+      {sel.pendingRangeStart && (
+        <div className="rr-banner" role="status">
+          <span>已固定跨页划线起点：「{sel.pendingRangeStart.preview}…」请在本页选中终点文字完成跨页划线（已写批注会保留）</span>
+          <button type="button" className="rr-btn" onClick={sel.cancelCrossPageSelection}>取消续选</button>
         </div>
+      )}
+
+      {showTapZones && (
+        <>
+          <button type="button" className="rr-tap-zone is-left" aria-label="上一页" onClick={() => onTurnPage(-1)} />
+          <button type="button" className="rr-tap-zone is-right" aria-label="下一页" onClick={() => onTurnPage(1)} />
+        </>
+      )}
+
+      <div
+        className={`rr-paper-scroll${annotationMode ? " is-annotating" : ""}`}
+        ref={scrollRef}
+        onScroll={onScroll}
+        onMouseUp={sel.finishPointerSelection}
+        onTouchEnd={() => setTimeout(sel.finishPointerSelection, 80)}
+      >
+        {loading ? (
+          <div className="rr-paper-content"><p style={{ color: "var(--lamp-muted)" }}>正在铺开纸页…</p></div>
+        ) : (
+          <article className={`rr-paper-content${prefs.layout_mode === "paged" ? " is-paged" : ""}${prefs.layout_mode === "paged" && prefs.page_columns === 2 ? " is-two-col" : ""}`}>
+            {renderBlocks.map(({ key, para, sliceText, sliceStartCp, isCont }) => (
+              <ReaderParagraphBlock
+                key={key}
+                para={para}
+                sliceText={sliceText}
+                sliceStartCp={sliceStartCp}
+                isCont={isCont}
+                isPartnerHere={!prefs.hide_partner_position && !isCont && partnerProgress?.para_index === para.para_index}
+                bookmarks={bookmarks}
+                renderHighlights={renderHighlights}
+                themeSpec={themeSpec}
+                activeHighlightId={activeHighlightId}
+                flashPara={flashPara}
+                previewStyle={sel.selStyle}
+                previewColor={sel.selColor}
+                onSetAnchor={onSetAnchor}
+                onOpenHighlight={onOpenHighlight}
+              />
+            ))}
+            {partnerPrivateNoteCount > 0 && (prefs.layout_mode !== "paged" || pageIndex >= Math.max(0, pages.length - 1)) && (
+              <p className="rr-chapter-private-hint" data-testid="chapter-private-note-hint">
+                <span aria-hidden="true">🔒</span> 他在这一章留下了 {partnerPrivateNoteCount} 条私人批注。
+              </p>
+            )}
+          </article>
+        )}
+      </div>
 
       {sel.selection && (
-        <div className="rr-selection-bar" role="dialog" aria-label="添加划线与摘抄">
-          <blockquote className="rr-quote" style={{ maxHeight: 72, overflowY: "auto" }}>{sel.selection.quoteText}</blockquote>
-          <div className="rr-row">
-            <button type="button" className={`rr-btn${sel.selStyle === "highlight" ? " is-active" : ""}`} onClick={() => sel.setSelStyle("highlight")}>划线</button>
-            <button type="button" className={`rr-btn${sel.selStyle === "wavy" ? " is-active" : ""}`} onClick={() => sel.setSelStyle("wavy")}>波浪线</button>
-            <button type="button" className={`rr-btn${sel.selStyle === "underline" ? " is-active" : ""}`} onClick={() => sel.setSelStyle("underline")}>下划线</button>
-            <label className="rr-row" style={{ fontSize: 12 }}>
-              <input type="checkbox" checked={sel.selExcerpt} onChange={(e) => sel.setSelExcerpt(e.target.checked)} />摘抄
-            </label>
-            <select className="rr-select" value={sel.selVisibility} onChange={(e) => sel.setSelVisibility(e.target.value as "private" | "space")}>
-              <option value="space">共读可见</option>
-              <option value="private">私密草稿</option>
-            </select>
-          </div>
-          <div className="rr-row">
-            {(Object.keys(HIGHLIGHT_COLORS) as ReadingColorKey[]).map((ck) => (
-              <button key={ck} type="button" aria-label={`颜色 ${HIGHLIGHT_COLORS[ck].label}`} className={`rr-color-dot${sel.selColor === ck ? " is-active" : ""}`} style={{ background: HIGHLIGHT_COLORS[ck].lineLight }} onClick={() => sel.setSelColor(ck)} />
-            ))}
-          </div>
-          <textarea className="rr-textarea" style={{ minHeight: 54 }} value={sel.selNote} onChange={(e) => sel.setSelNote(e.target.value)} placeholder="写下此刻的想法（可选，不会触发模型调用）…" />
-          <div className="rr-actions" style={{ justifyContent: "space-between" }}>
-            <button type="button" className="rr-btn" onClick={sel.startCrossPageSelection}>跨页续选</button>
-            <div className="rr-actions">
-              <button type="button" className="rr-btn" onClick={() => sel.setSelection(null)}>取消</button>
-              <button type="button" className="rr-btn is-primary" disabled={sel.savingSel} onClick={() => void sel.saveSelectionHighlight()}>{sel.savingSel ? "保存中…" : "保存"}</button>
-            </div>
-          </div>
+        <ReaderSelectionBar
+          selection={sel.selection}
+          themeSpec={themeSpec}
+          selStyle={sel.selStyle}
+          onSelectStyle={sel.setSelStyle}
+          selColor={sel.selColor}
+          onSelectColor={sel.setSelColor}
+          selExcerpt={sel.selExcerpt}
+          onToggleExcerpt={sel.setSelExcerpt}
+          selVisibility={sel.selVisibility}
+          onSelectVisibility={sel.setSelVisibility}
+          noteExpanded={sel.noteExpanded}
+          onToggleNoteExpanded={sel.setNoteExpanded}
+          selNote={sel.selNote}
+          onChangeNote={sel.setSelNote}
+          canCrossPage={canCrossPage}
+          savingSel={sel.savingSel}
+          onStartCrossPage={sel.startCrossPageSelection}
+          onCancel={sel.cancelSelection}
+          onSave={() => void sel.saveSelectionHighlight()}
+        />
+      )}
+
+      {sel.saveFeedback && !sel.selection && (
+        <div className="rr-save-toast" role="status" aria-live="polite">
+          <span>{sel.saveFeedback.message}</span>
+          {sel.saveFeedback.undoHighlightId && (
+            <button
+              type="button"
+              className="rr-toast-undo"
+              disabled={sel.undoing}
+              onClick={() => void sel.undoLastHighlight()}
+            >
+              {sel.undoing ? "撤销中…" : "撤销"}
+            </button>
+          )}
+          <button
+            type="button"
+            className="rr-toast-close"
+            aria-label="关闭提示"
+            onClick={sel.dismissSaveFeedback}
+          >
+            ×
+          </button>
         </div>
       )}
     </>

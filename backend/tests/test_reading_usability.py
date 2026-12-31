@@ -1,3 +1,5 @@
+from app.db import connect, tx
+from contextlib import closing
 """共读时继续翻页、调整样式和自由转述的回归。"""
 import json
 
@@ -81,11 +83,23 @@ def test_duplicate_heading_not_required_and_never_marked_read(tmp_path):
     sp = reading_spaces.invite_persona_space(s, book["id"], "p_soren")["id"]
     reading_organizer.acknowledge_organizer_disclosure(s, sp, owner)
     reading_auto_organize.set_auto_organize_enabled(s, sp, owner, True)
+    reading_reader.update_progress(
+        s, sp, owner, chapter_index=0, para_index=1, char_offset=5,
+        read_spans=[[1, 0, 1, 5]], mark_read=True,
+    )
+    assert reading_auto_organize.get_auto_organize_state(s, sp, owner)["counts"]["queued"] == 0
+    assert reading_reader.get_progress(s, sp, owner)["self"]["read_spans"] == [[1, 0, 1, 5]]
+    reading_permissions.record_chapter_opened(s, sp, 0, owner)
+    ver_id = reading_reader.get_chapter(s, sp, 0, owner)["chapter"]["version_id"]
     for end in [4, 5]:
-        reading_reader.update_progress(
-            s, sp, owner, chapter_index=0, para_index=1, char_offset=end,
-            read_spans=[[1, 0, 1, end]], mark_read=True,
-        )
+        with closing(connect(s.db_path)) as conn, tx(conn):
+            reading_organizer.record_engagement(
+                conn, space_id=sp, book_id=book["id"], version_id=ver_id,
+                round_number=1, actor_kind="persona", actor_id="p_soren", engagement_kind="deep_read",
+                target_kind="chapter", target_id="0", chapter_index=0,
+                detail={"paragraphs": 1, "spans": [[1, 0, 1, end]]},
+            )
+            space = reading_permissions.assert_space_access(conn, sp, owner)
+            reading_auto_organize.enqueue_partner_completed_chapters_tx(conn, space, chapter_indices=[0])
         state = reading_auto_organize.get_auto_organize_state(s, sp, owner)
         assert state["counts"]["queued"] == (1 if end == 5 else 0)
-    assert reading_reader.get_progress(s, sp, owner)["self"]["read_spans"] == [[1, 0, 1, 5]]

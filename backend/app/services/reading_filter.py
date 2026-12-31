@@ -242,7 +242,8 @@ class ReadableMaterialFilter:
             return True
         if vis == "private":
             return (
-                item.get("author_kind") == "persona"
+                not self.for_user_sharing
+                and item.get("author_kind") == "persona"
                 and str(item.get("author_id") or "") == self.persona_id
             )
         return False

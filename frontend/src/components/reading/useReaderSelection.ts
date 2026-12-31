@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState, type RefObject } from "react";
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { newIdempotencyKey } from "../../api/client";
 import {
   createReadingHighlight,
   type ReadingColorKey,
@@ -6,108 +7,182 @@ import {
   type ReadingParagraph,
 } from "../../api/reading";
 import { errorMessage } from "../../format";
-import { extractCanonicalQuote } from "../../reading/anchors";
-import { getCodePointOffsetWithinPara } from "./readerDom";
+import {
+  buildSaveFeedbackMessage,
+  loadLastPenStyle,
+  saveLastPenStyle,
+} from "./readerSelectionHelpers";
+import { useSaveFeedbackToast } from "./useSaveFeedbackToast";
+import { useSelectionCapture, type CapturedRange, type PendingRangeStart } from "./useSelectionCapture";
 
-export interface SelectionDraft {
-  startParaIndex: number;
-  startCharOffset: number;
-  endParaIndex: number;
-  endCharOffset: number;
-  quoteText: string;
-}
-
-function findParaElement(node: Node | null): HTMLElement | null {
-  let cur: Node | null = node;
-  while (cur) {
-    if (cur instanceof HTMLElement && cur.dataset.paraIndex !== undefined) return cur;
-    cur = cur.parentNode;
-  }
-  return null;
-}
+export type SelectionDraft = CapturedRange;
 
 export function useReaderSelection({
   spaceId,
+  chapterIndex,
+  pageIndex,
+  canCrossPage,
   defaultSelColor,
   paragraphs,
   paragraphsRef,
+  scrollRef,
   onTurnPage,
+  onRememberColor,
   onHighlightsChanged,
   onError,
 }: {
   spaceId: string;
+  chapterIndex: number;
+  pageIndex: number;
+  canCrossPage: boolean;
   defaultSelColor: ReadingColorKey;
   paragraphs: ReadingParagraph[];
   paragraphsRef: RefObject<ReadingParagraph[]>;
+  scrollRef: RefObject<HTMLDivElement>;
   onTurnPage: (delta: number) => void;
+  onRememberColor?: (color: ReadingColorKey) => void;
   onHighlightsChanged: () => Promise<void>;
   onError: (msg: string | null) => void;
 }) {
   const [selection, setSelection] = useState<SelectionDraft | null>(null);
-  const [pendingRangeStart, setPendingRangeStart] = useState<{ paraIndex: number; charOffset: number; preview: string } | null>(null);
-  const [selStyle, setSelStyle] = useState<ReadingHighlightStyle>("highlight");
+  const [pendingRangeStart, setPendingRangeStart] = useState<PendingRangeStart | null>(null);
+  const [selStyle, setSelStyle] = useState<ReadingHighlightStyle>(() => loadLastPenStyle());
   const [selColor, setSelColor] = useState<ReadingColorKey>(defaultSelColor);
   const [selVisibility, setSelVisibility] = useState<"private" | "space">("space");
-  const [selExcerpt, setSelExcerpt] = useState(true);
+  const [selExcerpt, setSelExcerpt] = useState(false);
+  const [noteExpanded, setNoteExpanded] = useState(false);
   const [selNote, setSelNote] = useState("");
   const [savingSel, setSavingSel] = useState(false);
 
-  useEffect(() => { setSelColor(defaultSelColor); }, [defaultSelColor]);
+  const { saveFeedback, undoing, showToast, dismissSaveFeedback, undoLastHighlight } =
+    useSaveFeedbackToast({ onHighlightsChanged, onError });
 
-  const captureSelection = useCallback(() => {
-    const sel = window.getSelection();
-    if (!sel || sel.isCollapsed || sel.rangeCount === 0) return;
-    const range = sel.getRangeAt(0);
-    const startEl = findParaElement(range.startContainer);
-    const endEl = findParaElement(range.endContainer);
-    if (!startEl || !endEl) return;
-    let sp = Number(startEl.dataset.paraIndex);
-    let ep = Number(endEl.dataset.paraIndex);
-    let so = getCodePointOffsetWithinPara(startEl, range.startContainer, range.startOffset);
-    let eo = getCodePointOffsetWithinPara(endEl, range.endContainer, range.endOffset);
-    if (pendingRangeStart) {
-      sp = pendingRangeStart.paraIndex;
-      so = pendingRangeStart.charOffset;
+  const pendingStartRef = useRef<PendingRangeStart | null>(pendingRangeStart);
+  pendingStartRef.current = pendingRangeStart;
+  const selectionRef = useRef<SelectionDraft | null>(selection);
+  selectionRef.current = selection;
+  const savingSelRef = useRef(false);
+  const pendingSubmitRef = useRef<{ signature: string; key: string } | null>(null);
+  const prevChapterRef = useRef(`${spaceId}:${chapterIndex}`);
+  const prevPageRef = useRef(pageIndex);
+
+  useEffect(() => {
+    setSelColor(defaultSelColor);
+  }, [defaultSelColor]);
+
+  const resetDraft = useCallback(() => {
+    pendingSubmitRef.current = null;
+    setSelection(null);
+    setSelNote("");
+    setSelExcerpt(false);
+    setNoteExpanded(false);
+  }, []);
+
+  useEffect(() => {
+    const key = `${spaceId}:${chapterIndex}`;
+    if (prevChapterRef.current !== key) {
+      prevChapterRef.current = key;
+      resetDraft();
       setPendingRangeStart(null);
     }
-    if (sp > ep || (sp === ep && so > eo)) {
-      [sp, ep] = [ep, sp];
-      [so, eo] = [eo, so];
+  }, [spaceId, chapterIndex, resetDraft]);
+
+  useEffect(() => {
+    if (prevPageRef.current !== pageIndex) {
+      prevPageRef.current = pageIndex;
+      if (selectionRef.current !== null && !savingSelRef.current) {
+        resetDraft();
+      }
     }
-    if (sp === ep && so === eo) return;
-    const quote = extractCanonicalQuote(paragraphsRef.current ?? paragraphs, sp, so, ep, eo);
-    if (!quote.trim()) return;
-    setSelection({ startParaIndex: sp, startCharOffset: so, endParaIndex: ep, endCharOffset: eo, quoteText: quote });
-    setSelNote("");
-  }, [pendingRangeStart, paragraphsRef, paragraphs]);
+  }, [pageIndex, resetDraft]);
+
+  const handleCaptured = useCallback((next: CapturedRange, consumedPending: boolean) => {
+    if (selectionRef.current === null && !consumedPending) {
+      pendingSubmitRef.current = null;
+      setSelNote("");
+      setSelExcerpt(false);
+      setNoteExpanded(false);
+    }
+    setSelection(next);
+  }, []);
+
+  const handleConsumePending = useCallback(() => {
+    setPendingRangeStart(null);
+  }, []);
+
+  const { captureSelection, finishPointerSelection } = useSelectionCapture({
+    paragraphs,
+    paragraphsRef,
+    scrollRef,
+    pendingStartRef,
+    selectionRef,
+    disabledRef: savingSelRef,
+    onCaptured: handleCaptured,
+    onConsumePending: handleConsumePending,
+  });
+
+  const cancelSelection = useCallback(() => {
+    if (savingSelRef.current) return;
+    resetDraft();
+    window.getSelection()?.removeAllRanges();
+  }, [resetDraft]);
+
+  const cancelCrossPageSelection = useCallback(() => {
+    if (savingSelRef.current) return;
+    setPendingRangeStart(null);
+    resetDraft();
+    window.getSelection()?.removeAllRanges();
+  }, [resetDraft]);
 
   async function saveSelectionHighlight() {
-    if (!selection) return;
+    if (!selection || savingSelRef.current) return;
+    const payload = {
+      style: selStyle,
+      color_key: selColor,
+      is_excerpt: selExcerpt,
+      visibility: selVisibility,
+      start_para_index: selection.startParaIndex,
+      start_char_offset: selection.startCharOffset,
+      end_para_index: selection.endParaIndex,
+      end_char_offset: selection.endCharOffset,
+      note_text: selNote.trim(),
+    };
+    const signature = JSON.stringify({ spaceId, ...payload });
+    const idempotencyKey =
+      pendingSubmitRef.current?.signature === signature
+        ? pendingSubmitRef.current.key
+        : newIdempotencyKey();
+    pendingSubmitRef.current = { signature, key: idempotencyKey };
+
+    savingSelRef.current = true;
     setSavingSel(true);
+    const hasNote = Boolean(payload.note_text);
+    const savedExcerpt = payload.is_excerpt;
     try {
-      await createReadingHighlight(spaceId, {
-        style: selStyle,
-        color_key: selColor,
-        is_excerpt: selExcerpt,
-        visibility: selVisibility,
-        start_para_index: selection.startParaIndex,
-        start_char_offset: selection.startCharOffset,
-        end_para_index: selection.endParaIndex,
-        end_char_offset: selection.endCharOffset,
+      const res = await createReadingHighlight(spaceId, {
+        ...payload,
         note_text: selNote,
+        idempotency_key: idempotencyKey,
       });
-      setSelection(null);
+      saveLastPenStyle(payload.style);
+      if (onRememberColor && payload.color_key !== defaultSelColor) onRememberColor(payload.color_key);
+      resetDraft();
       window.getSelection()?.removeAllRanges();
       await onHighlightsChanged();
+      showToast({
+        message: buildSaveFeedbackMessage(hasNote, savedExcerpt),
+        undoHighlightId: res.highlight?.id || null,
+      }, 6000);
     } catch (e) {
       onError(errorMessage(e));
     } finally {
+      savingSelRef.current = false;
       setSavingSel(false);
     }
   }
 
   function startCrossPageSelection() {
-    if (!selection) return;
+    if (!selection || !canCrossPage || savingSelRef.current) return;
     setPendingRangeStart({
       paraIndex: selection.startParaIndex,
       charOffset: selection.startCharOffset,
@@ -121,7 +196,10 @@ export function useReaderSelection({
   return {
     selection, setSelection, pendingRangeStart, setPendingRangeStart,
     selStyle, setSelStyle, selColor, setSelColor, selVisibility, setSelVisibility,
-    selExcerpt, setSelExcerpt, selNote, setSelNote, savingSel,
-    captureSelection, saveSelectionHighlight, startCrossPageSelection,
+    selExcerpt, setSelExcerpt, noteExpanded, setNoteExpanded, selNote, setSelNote,
+    savingSel, saveFeedback, dismissSaveFeedback,
+    undoing, undoLastHighlight,
+    captureSelection, finishPointerSelection, cancelSelection, cancelCrossPageSelection,
+    saveSelectionHighlight, startCrossPageSelection,
   };
 }

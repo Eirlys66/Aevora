@@ -17,7 +17,7 @@ from typing import Any, Callable
 from ..clock import iso_utc, utcnow, utcnow_iso
 from ..config import Settings
 from ..db import connect, tx
-from . import reading_incremental, reading_organize_jobs as jobs, reading_summaries
+from . import reading_auto_organize, reading_incremental, reading_organize_jobs as jobs, reading_summaries
 from .reading_door import get_door_state_conn
 from .reading_permissions import owner_reader
 
@@ -71,25 +71,30 @@ def claim_next_organize_job(
     with closing(connect(settings.db_path)) as conn, tx(conn):
         if get_door_state_conn(conn, persist_expiry=False)["is_locked"]:
             return None
-        cand = conn.execute(
-            """
-            SELECT j.* FROM reading_organize_jobs j
-            JOIN reading_spaces s ON s.id = j.space_id
-            JOIN reading_books b ON b.id = j.book_id
-            WHERE j.status = 'queued'
-              AND NOT EXISTS (SELECT 1 FROM meta WHERE key='persona_paused:' || s.persona_id)
-              AND s.status = 'active'
-              AND s.auto_organize_enabled = 1
-              AND b.deleted_at IS NULL
-              AND j.version_id = b.current_version_id
-              AND j.round_number = s.current_round
-            ORDER BY j.created_at ASC, j.chapter_index ASC
-            LIMIT 1
-            """
-        ).fetchone()
-        if cand is None:
-            return None
-        return jobs.claim_tx(conn, cand, "worker:" + str(worker_id))
+        while True:
+            cand = conn.execute(
+                """
+                SELECT j.* FROM reading_organize_jobs j
+                JOIN reading_spaces s ON s.id = j.space_id
+                JOIN reading_books b ON b.id = j.book_id
+                WHERE j.status = 'queued'
+                  AND NOT EXISTS (SELECT 1 FROM meta WHERE key='persona_paused:' || s.persona_id)
+                  AND s.space_kind = 'coread'
+                  AND s.status = 'active'
+                  AND s.auto_organize_enabled = 1
+                  AND b.deleted_at IS NULL
+                  AND j.version_id = b.current_version_id
+                  AND j.round_number = s.current_round
+                ORDER BY j.created_at ASC, j.chapter_index ASC
+                LIMIT 1
+                """
+            ).fetchone()
+            if cand is None:
+                return None
+            if not reading_auto_organize.has_partner_full_deep_read_tx(conn, dict(cand)):
+                conn.execute("DELETE FROM reading_organize_jobs WHERE id = ? AND status = 'queued'", (cand["id"],))
+                continue
+            return jobs.claim_tx(conn, cand, "worker:" + str(worker_id))
 
 
 def process_claimed_job(
@@ -144,14 +149,15 @@ def run_organize_worker_round(
     force_opt_in_check: bool = True,
     model_fn: Callable[[dict[str, Any], list[dict[str, Any]]], dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
+    if force_opt_in_check and not get_worker_enabled(settings):
+        recover_stale_organize_jobs(settings)
+        return {"ran": 0, "skipped_reason": "disabled", "results": []}
+    reading_auto_organize.reconcile_enabled_spaces_once(settings)
     results: list[dict[str, Any]] = []
     stopped_reason: str | None = None
     for _ in range(max(1, int(max_jobs))):
         # P4B-07: 每次领取下一章任务前复核后台整理开关；已在途请求允许自然完成
         if force_opt_in_check and not get_worker_enabled(settings):
-            if not results:
-                recover_stale_organize_jobs(settings)
-                return {"ran": 0, "skipped_reason": "disabled", "results": []}
             stopped_reason = "disabled"
             break
         job = claim_next_organize_job(settings, worker_id)

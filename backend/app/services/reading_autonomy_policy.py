@@ -308,7 +308,7 @@ def enforce_autonomous_tool_access(
                 raise Forbidden("这本书尚未开启自由阅读许可")
             if action_kind == "write_note" and (not policy["allow_auto_reply"] or not sp["allow_auto_reply"]):
                 raise Forbidden("当前未开启主动回复留言许可")
-            if action_kind in ("write_journal", "leave_bookmark", "add_memorial_item") and (not policy["allow_auto_note"] or not sp["allow_auto_note"]):
+            if action_kind in ("create_highlight", "write_journal", "leave_bookmark", "add_memorial_item") and (not policy["allow_auto_note"] or not sp["allow_auto_note"]):
                 raise Forbidden("当前未开启主动批注或手记许可")
 
         today = local_date_str(policy, moment)

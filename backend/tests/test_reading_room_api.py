@@ -390,3 +390,65 @@ def test_restore_io_error_can_retry_same_zip(reading_client, monkeypatch):
         assert failed.status_code == 503
         assert "重试" in failed.json()["error"]["message"]
     assert client.post(url, files=files).json()["restored"]
+
+
+
+def test_delete_highlight_if_no_replies_atomic_guard(reading_client):
+    from contextlib import closing
+    from app.db import connect, tx
+    from app.services import reading_permissions, reading_threads
+
+    client, settings = reading_client
+    book_res = client.post(
+        "/api/reading/books/import",
+        files={"file": ("undo.txt", "第一章 撤销保护\n\n窗外的星光静静落在纸页上。".encode("utf-8"), "text/plain")},
+        data={"title": "撤销保护测试", "author": "测试"},
+    )
+    assert book_res.status_code == 200
+    book_id = book_res.json()["book"]["id"]
+    space_id = client.post(
+        f"/api/reading/books/{book_id}/spaces/invite",
+        json={"persona_id": "p_soren", "boundary_mode": "accompany"},
+    ).json()["space"]["id"]
+
+    assert client.post(f"/api/reading/spaces/{space_id}/chapters/0/open").status_code == 200
+
+    # 无回复时 if_no_replies=true 正常删除
+    hl1 = client.post(
+        f"/api/reading/spaces/{space_id}/highlights",
+        json={"style": "highlight", "color_key": "brass", "start_para_index": 1, "start_char_offset": 0, "end_para_index": 1, "end_char_offset": 5},
+    ).json()["highlight"]["id"]
+    r1 = client.delete(f"/api/reading/highlights/{hl1}?if_no_replies=true")
+    assert r1.status_code == 200
+    assert r1.json()["deleted"] is True
+
+    # 有未删除回复时 if_no_replies=true 原子拒绝 (409) 并保留划线与回复
+    hl2 = client.post(
+        f"/api/reading/spaces/{space_id}/highlights",
+        json={"style": "wavy", "color_key": "clay", "start_para_index": 1, "start_char_offset": 0, "end_para_index": 1, "end_char_offset": 6},
+    ).json()["highlight"]["id"]
+    reply = reading_threads.add_reply(settings, hl2, reading_permissions.persona_reader("p_soren"), body="我先回了一条")
+    r2 = client.delete(f"/api/reading/highlights/{hl2}?if_no_replies=true")
+    assert r2.status_code == 409
+    assert "已有讨论" in r2.json()["error"]["message"]
+    remaining = client.get(f"/api/reading/spaces/{space_id}/highlights").json()["highlights"]
+    assert any(h["id"] == hl2 for h in remaining)
+    with closing(connect(settings.db_path)) as conn:
+        ann = conn.execute("SELECT deleted_at FROM reading_annotations WHERE id = ?", (reply["id"],)).fetchone()
+        assert ann is not None and ann["deleted_at"] is None
+
+    # 若回复已被软删，if_no_replies=true 可以正常删除
+    with closing(connect(settings.db_path)) as conn, tx(conn):
+        conn.execute("UPDATE reading_annotations SET deleted_at = '2026-12-30T00:00:00Z' WHERE id = ?", (reply["id"],))
+    r3 = client.delete(f"/api/reading/highlights/{hl2}?if_no_replies=true")
+    assert r3.status_code == 200
+
+    # 普通 DELETE（不带 if_no_replies）有回复时仍按既有业务正常删除
+    hl3 = client.post(
+        f"/api/reading/spaces/{space_id}/highlights",
+        json={"style": "underline", "color_key": "sage", "start_para_index": 1, "start_char_offset": 2, "end_para_index": 1, "end_char_offset": 8},
+    ).json()["highlight"]["id"]
+    reading_threads.add_reply(settings, hl3, reading_permissions.persona_reader("p_soren"), body="普通删除测试")
+    r4 = client.delete(f"/api/reading/highlights/{hl3}")
+    assert r4.status_code == 200
+    assert r4.json()["deleted"] is True

@@ -147,7 +147,7 @@ def test_persona_main_model_journal_privacy_and_reading_tools(tmp_path: Path):
 
     # 检查阅读工具集合：10 项，无开门/越权工具
     _, group_tools = daily_builtin_tools.GROUPS["reading"]
-    assert len(group_tools) == 16
+    assert len(group_tools) == 17 and "reading_create_highlight" in group_tools
     assert "reading_write_journal" in group_tools
     assert "reading_list_journals" in group_tools
     assert not any("open_door" in t or "unlock" in t for t in group_tools)

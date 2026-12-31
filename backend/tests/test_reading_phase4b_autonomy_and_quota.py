@@ -239,15 +239,8 @@ def test_p4b_05_organize_loop_auto_consumes_only_when_enabled(tmp_path: Path):
     sp = reading_spaces.invite_persona_space(s, book["book"]["id"], "p_soren")["id"]
     reading_organizer.acknowledge_organizer_disclosure(s, sp, owner_reader("owner"))
     reading_auto_organize.set_auto_organize_enabled(s, sp, owner_reader("owner"), True)
-    ch0 = reading_reader.get_chapter(s, sp, 0, owner_reader("owner"))
-    p0_end = ch0["paragraphs"][-1]
     reading_permissions.record_chapter_opened(s, sp, 0, owner_reader("owner"))
-    reading_reader.update_progress(
-        s, sp, owner_reader("owner"),
-        chapter_index=0, para_index=p0_end["para_index"], char_offset=len(p0_end["text"]),
-        read_spans=[[ch0["paragraphs"][0]["para_index"], 0, p0_end["para_index"], len(p0_end["text"])]],
-        mark_read=True, expected_revision=0,
-    )
+    reading_reader.get_chapter(s, sp, 0, persona_reader("p_soren"))
 
     calls = 0
     def mock_org(_p, _m):

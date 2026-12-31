@@ -55,10 +55,11 @@ def upsert_reading_notification(
             """
             UPDATE reading_notifications
             SET event_count = ?, status = 'unread', preview_hidden = 0,
+                highlight_id = COALESCE(?, highlight_id),
                 latest_actor_label = ?, latest_snippet = ?, updated_at = ?
             WHERE id = ?
             """,
-            (next_count, actor_label[:64], clean_snip, now, existing["id"]),
+            (next_count, highlight_id, actor_label[:64], clean_snip, now, existing["id"]),
         )
         return str(existing["id"])
 

@@ -59,18 +59,22 @@ export default function AutoOrganizeSection({
   return (
     <section className="rr-mem-card rr-mem-stack">
       <div className="rr-mem-row">
-        <strong>读完章节自动整理</strong>
+        <strong>他读完一章后自动整理</strong>
         <label className="rr-mem-toggle">
           <input
             type="checkbox"
             checked={!!state?.enabled}
-            disabled={busy || (!state?.enabled && !ready)}
+            disabled={busy || (!state?.enabled && (!ready || state?.auto_organize_available === false))}
             onChange={(e) => void run(() => setAutoOrganizeEnabled(spaceId, e.target.checked))}
           />
           <span>{state?.enabled ? "已开启" : "已关闭"}</span>
         </label>
       </div>
-      <p className="rr-muted">开启后，你或伙伴各自读完整章就会入队。手动运行或另开后台整理后，会把可读章节发给阅读整理模型，可能产生费用。</p>
+      <p className="rr-muted">
+        {state?.auto_organize_available === false
+          ? "独读空间暂无共读伙伴，可按需手动整理章节。"
+          : "他实际读完整章后，会自动加入整理队列。支持分多次阅读，不受你的阅读进度影响。待整理章节可手动运行，或开启「自动处理待整理章节」后调用已有整理模型，可能产生费用。"}
+      </p>
       {state?.incremental_available && (
         <>
           <label className="rr-mem-toggle">

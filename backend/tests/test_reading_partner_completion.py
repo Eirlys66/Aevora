@@ -1,4 +1,4 @@
-"""精读取文凭据、个人进度和伙伴超前整理的边界。"""
+"""精读取文凭据、个人进度和伙伴超前整理的边界（仅伙伴完整 deep_read 触发）。"""
 import json
 from contextlib import closing
 
@@ -36,23 +36,24 @@ def save(s, sp, ch, start, end, who=PARTNER):
     return reading_reader.update_progress(
         s, sp, who, chapter_index=ch, para_index=p, char_offset=end,
         read_spans=[[p, start, p, end]], mark_read=True,
-    ).get("queued_auto_organize_chapters", [])
+    )
 
 
 def test_no_combining_or_claiming_unread_text(tmp_path):
     s, sp = prepare(tmp_path, length=7000)
     record_chapter_opened(s, sp, 0, USER)
-    assert not save(s, sp, 0, 0, 3000, USER)
-    assert not save(s, sp, 0, 3000, 7000)
+    save(s, sp, 0, 0, 3000, USER)
+    save(s, sp, 0, 3000, 7000, PARTNER)
+    assert queue.get_auto_organize_state(s, sp, USER)["counts"]["queued"] == 0
     first = read(s, sp, 0, from_saved_progress=False)
-    assert not save(s, sp, 0, 0, 3000)
+    assert queue.get_auto_organize_state(s, sp, USER)["counts"]["queued"] == 0
     with closing(connect(s.db_path)) as c, tx(c):
         c.execute("UPDATE reading_processing_records SET created_at='2026-01-01T00:00:00Z' WHERE engagement_kind='deep_read'")
     read(s, sp, 0, start_para_index=first["read_end"]["para_index"],
          start_char_offset=first["read_end"]["char_offset"])
-    assert save(s, sp, 0, 3000, 7000) == [0]
-    assert not save(s, sp, 0, 3000, 7000, USER)
-    assert not save(s, sp, 0, 0, 7000)
+    assert queue.get_auto_organize_state(s, sp, USER)["counts"]["queued"] == 1
+    save(s, sp, 0, 0, 7000, USER)
+    save(s, sp, 0, 0, 7000, PARTNER)
     assert queue.get_auto_organize_state(s, sp, USER)["counts"]["queued"] == 1
 
 
@@ -61,7 +62,7 @@ def test_fifteen_vs_ten_and_reuse(tmp_path):
     for ch in range(10):
         record_chapter_opened(s, sp, ch, USER)
     read(s, sp, 14)
-    save(s, sp, 14, 0, 20)
+    assert queue.get_auto_organize_state(s, sp, USER)["counts"]["queued"] == 1
     calls = []
 
     def model(*args):
@@ -75,8 +76,6 @@ def test_fifteen_vs_ten_and_reuse(tmp_path):
     result = worker.run_organize_worker_round(s, model_fn=model)
     assert result["ran"] == len(calls) == 1
     assert result["results"][0]["status"] == "succeeded"
-    with closing(connect(s.db_path)) as c, tx(c):
-        c.execute("UPDATE reading_progress SET updated_at='2026-01-01T00:00:00Z'")
     assert "FUTURE" in json.dumps(reading_resume.build_resume_context(s, sp, PARTNER))
     assert reading_facts.list_facts_as_of(s, sp, PARTNER)
     assert not reading_summaries.list_chapter_summaries(s, sp, USER)
@@ -91,7 +90,7 @@ def test_fifteen_vs_ten_and_reuse(tmp_path):
     record_chapter_opened(s, sp, 14, USER)
     assert reading_summaries.list_chapter_summaries(s, sp, USER)[0]["summary_text"] == "FUTURE"
     assert reading_facts.list_facts_as_of(s, sp, USER, as_of_chapter=14)
-    assert not save(s, sp, 14, 0, 20, USER)
+    save(s, sp, 14, 0, 20, USER)
     assert not worker.run_organize_worker_round(s, model_fn=model)["ran"]
     assert len(calls) == 1
 
@@ -99,9 +98,10 @@ def test_fifteen_vs_ten_and_reuse(tmp_path):
 def test_owner_first_and_existing_revision(tmp_path):
     s, sp = prepare(tmp_path)
     record_chapter_opened(s, sp, 0, USER)
-    assert save(s, sp, 0, 0, 20, USER) == [0]
+    save(s, sp, 0, 0, 20, USER)
+    assert queue.get_auto_organize_state(s, sp, USER)["counts"]["queued"] == 0
     read(s, sp, 0)
-    assert not save(s, sp, 0, 0, 20)
+    assert queue.get_auto_organize_state(s, sp, USER)["counts"]["queued"] == 1
     res = reading_summaries.generate_chapter_summary(
         s, sp, 0, USER, model_fn=lambda *_: {"content": '{"summary":"first"}'})
     reading_summaries.update_chapter_summary(s, res["summary"]["id"], USER, {"summary_text": "edited"})
@@ -114,16 +114,15 @@ def test_new_wait_after_queued_and_hidden_error(tmp_path):
     from app.services import reading_bookmarks
     s, sp = prepare(tmp_path)
     read(s, sp, 0)
-    save(s, sp, 0, 0, 20)
     record_chapter_opened(s, sp, 0, USER)
     bm = reading_bookmarks.create_bookmark(s, sp, USER, para_index=1, char_offset=10, kind="wait")
     job = worker.claim_next_organize_job(s, "test")
+    assert job is not None
     result = worker.process_claimed_job(s, job, model_fn=lambda *_: pytest.fail("partial summary"))
     assert result["status"] == "failed"
     reading_bookmarks.release_bookmark(s, bm["id"], USER)
     queue.retry_auto_organize_job(s, job["id"], USER, model_fn=lambda *_: {"content": '{"summary":"OK"}'})
     read(s, sp, 1)
-    save(s, sp, 1, 0, 20)
 
     def error(*_):
         raise RuntimeError("FUTURE")
@@ -145,7 +144,6 @@ def test_partial_stage_visible_only_for_opened_sources(tmp_path):
     reading_summaries.update_stage_summary(s, row["id"], USER, {"summary_text": "edited"})
     assert reading_memory_view.inspect_memory(s, sp)["groups"]["stage_summaries"][0]["body"] == "edited"
 
-    # 用户手动整理的实际来源若含未开章，列表、预览和按 ID 编辑均不能跳过检查。
     reading_summaries.generate_chapter_summary(s, sp, 2, USER, model_fn=model)
     mixed = reading_summaries.generate_stage_summary(s, sp, 0, 2, USER, model_fn=model)["summary"]
     assert mixed["missing_chapters"] == [1]

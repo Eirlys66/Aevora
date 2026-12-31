@@ -19,6 +19,7 @@ import hashlib
 import json
 import logging
 import math
+import sqlite3
 import urllib.error
 import urllib.request
 from typing import Any
@@ -526,6 +527,10 @@ def publish_artifact(
             topic = conn.execute(
                 "SELECT id, name FROM daily_topics WHERE id=?", (target_topic_id,)
             ).fetchone()
+            if item["action"] == "create_topic" and topic is not None:
+                raise InvalidArtifact(
+                    f"新建主题目标 {target_topic_id} 已存在，禁止作为新主题重复发布"
+                )
             topic_title = str(topic["name"]) if topic else str(item["proposed_title"] or "主题")
             if topic is None:
                 conn.execute(
@@ -580,6 +585,13 @@ def publish_artifact(
                 conn.execute(
                     "UPDATE daily_topic_digest_revisions SET state='superseded' WHERE id=?",
                     (base_rev,),
+                )
+            if not base_rev and conn.execute(
+                "SELECT 1 FROM daily_topic_digest_revisions WHERE digest_id=? LIMIT 1",
+                (digest_id,),
+            ).fetchone() is not None:
+                raise InvalidArtifact(
+                    f"主题 {target_topic_id} 已有摘要版本但计划单缺少基准版本，禁止覆盖写入 v1"
                 )
             rev_no = prev_no + 1
             conn.execute(
@@ -1149,6 +1161,13 @@ def _mark_failed(
                     (str(exc)[:500], now, item_id),
                 )
                 return
+            if isinstance(exc, sqlite3.IntegrityError):
+                conn.execute(
+                    "UPDATE daily_nightly_plan_items SET status='failed', lease_token=NULL, lease_until=NULL, "
+                    "error_code='IntegrityError', error_detail=?, updated_at=? WHERE id=?",
+                    (str(exc)[:500], now, item_id),
+                )
+                return
             # 落盘失败：产物已暂存，保留 artifact_ready，等下一轮重试发布。
             if isinstance(exc, (OSError, IOError)):
                 conn.execute(
@@ -1157,14 +1176,22 @@ def _mark_failed(
                     (type(exc).__name__, str(exc)[:500], now, item_id),
                 )
                 return
-            # 产物已暂存（发布阶段落盘成功后 DB 发布失败等）：保留 artifact_ready，
-            # 下一轮直接复用已暂存产物重试发布，不再重新调用模型生成摘要。
+            # 产物已暂存（发布阶段非 I/O 失败）：保留 artifact_ready 重试发布，
+            # 但累计 attempts，达到上限后终态 failed，避免确定性错误无限循环。
             if row["status"] == "artifact_ready":
-                conn.execute(
-                    "UPDATE daily_nightly_plan_items SET error_code=?, error_detail=?, "
-                    "updated_at=? WHERE id=?",
-                    (type(exc).__name__, str(exc)[:500], now, item_id),
-                )
+                next_attempts = int(row["attempts"]) + 1
+                if next_attempts >= MAX_ATTEMPTS:
+                    conn.execute(
+                        "UPDATE daily_nightly_plan_items SET status='failed', lease_token=NULL, lease_until=NULL, "
+                        "attempts=?, error_code='retries_exhausted', error_detail=?, updated_at=? WHERE id=?",
+                        (next_attempts, str(exc)[:500], now, item_id),
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE daily_nightly_plan_items SET attempts=?, error_code=?, error_detail=?, "
+                        "updated_at=? WHERE id=?",
+                        (next_attempts, type(exc).__name__, str(exc)[:500], now, item_id),
+                    )
                 return
             if int(row["attempts"]) >= MAX_ATTEMPTS:
                 conn.execute(

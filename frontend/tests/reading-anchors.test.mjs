@@ -123,3 +123,42 @@ test('scroll track records only continuous forward reading spans and never backf
   const res4 = anchors.finalizeScrollTrack(mixedTrack, { chapterIndex: 0, paraIndex: 16, charOffset: 20 }, 1680, 720);
   assert.deepEqual(res4.readSpans, []);
 });
+
+
+test('synthetic preview highlight overlay preserves text, offsets and saved highlights', () => {
+  const text = '窗外🚂列车缓缓驶过灯火通明的站台。';
+  const saved = [{
+    id: 'hl-saved-1',
+    author_kind: 'persona',
+    style: 'underline',
+    color_key: 'sage',
+    start_para_index: 2,
+    start_char_offset: 0,
+    end_para_index: 2,
+    end_char_offset: 6,
+  }];
+  const preview = {
+    id: '__preview__',
+    author_kind: 'user',
+    style: 'wavy',
+    color_key: 'clay',
+    start_para_index: 2,
+    start_char_offset: 3,
+    end_para_index: 2,
+    end_char_offset: 11,
+  };
+  const segs = anchors.segmentParagraphSliceWithHighlights(2, text, 0, [...saved, preview]);
+  assert.equal(segs.map((s) => s.text).join(''), text);
+  assert.equal(segs[0].startCp, 0);
+  assert.equal(segs[segs.length - 1].endCp, anchors.codePointLength(text));
+  // Overlap slice [3, 6) keeps BOTH saved and preview highlight references intact
+  const overlap = segs.find((s) => s.startCp === 3 && s.endCp === 6);
+  assert.ok(overlap);
+  assert.deepEqual(overlap.highlights.map((h) => h.id).sort(), ['__preview__', 'hl-saved-1']);
+  // Saved-only slice [0, 3) untouched
+  const savedOnly = segs.find((s) => s.startCp === 0 && s.endCp === 3);
+  assert.deepEqual(savedOnly.highlights.map((h) => h.id), ['hl-saved-1']);
+  // Preview-only slice [6, 11) cleanly marked
+  const previewOnly = segs.find((s) => s.startCp === 6 && s.endCp === 11);
+  assert.deepEqual(previewOnly.highlights.map((h) => h.id), ['__preview__']);
+});

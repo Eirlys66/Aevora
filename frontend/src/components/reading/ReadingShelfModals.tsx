@@ -11,6 +11,7 @@ import {
 } from "../../api/reading";
 import { errorMessage } from "../../format";
 import ReadingModeSettings, { type ReadingModeValue } from "./ReadingModeSettings";
+import { BookDetailTracesSection } from "./PartnerReadingTracesCard";
 
 export default function ReadingShelfModals({
   personas,
@@ -166,6 +167,7 @@ export default function ReadingShelfModals({
                 if (f && editTarget) void uploadReadingCover(editTarget.id, f).then(onReload).catch((err) => onError(errorMessage(err)));
               }} />
             </label>
+            <BookDetailTracesSection book={editTarget} defaultPersonaId={defaultPersonaId} onError={onError} />
             <div className="rr-actions" style={{ justifyContent: "flex-end" }}>
               <button type="button" className="rr-btn" onClick={onCloseEdit}>取消</button>
               <button type="button" className="rr-btn is-primary" onClick={() => void saveEdit()}>保存</button>

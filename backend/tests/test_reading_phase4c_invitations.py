@@ -95,15 +95,8 @@ def test_p4b07_organize_worker_stops_before_next_chapter_when_disabled(tmp_path:
     reading_organizer.acknowledge_organizer_disclosure(s, sp, owner)
     reading_auto_organize.set_auto_organize_enabled(s, sp, owner, True)
     for ch_idx in (0, 1):
-        ch = reading_reader.get_chapter(s, sp, ch_idx, owner)
-        p_start, p_end = ch["paragraphs"][0], ch["paragraphs"][-1]
         reading_permissions.record_chapter_opened(s, sp, ch_idx, owner)
-        reading_reader.update_progress(
-            s, sp, owner, chapter_index=ch_idx,
-            para_index=p_end["para_index"], char_offset=len(p_end["text"]),
-            read_spans=[[p_start["para_index"], 0, p_end["para_index"], len(p_end["text"])]],
-            mark_read=True,
-        )
+        reading_reader.get_chapter(s, sp, ch_idx, reading_permissions.persona_reader("p_soren"))
     reading_organize_worker.set_worker_enabled(s, True)
 
     seen_states: list[tuple[int, bool]] = []

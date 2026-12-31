@@ -25,6 +25,9 @@ export default function HighlightThreadDrawer({
   const [shared, setShared] = useState(false);
   const [replies, setReplies] = useState<ReadingAnnotation[]>([]);
   const [quote, setQuote] = useState("");
+  const [openingNote, setOpeningNote] = useState("");
+  const [authorKind, setAuthorKind] = useState<"user" | "persona">("user");
+  const [openingCreatedAt, setOpeningCreatedAt] = useState("");
   const [personaId, setPersonaId] = useState<string | null>(null);
   const [threadState, setThreadState] = useState("open");
   const [draft, setDraft] = useState("");
@@ -35,16 +38,20 @@ export default function HighlightThreadDrawer({
 
   const load = useCallback(async () => {
     try {
+      await ensureChapterOpened?.();
       const res = await getHighlightThread(highlightId);
       setShared(res.highlight.visibility === "space");
       setQuote(res.highlight.quote_text);
+      setOpeningNote(res.highlight.note_text || "");
+      setAuthorKind(res.highlight.author_kind);
+      setOpeningCreatedAt(res.highlight.created_at || "");
       setReplies(res.replies);
       setPersonaId(res.space.persona_id);
       setThreadState(res.thread_state);
     } catch (e) {
       onError(errorMessage(e));
     }
-  }, [highlightId, onError]);
+  }, [highlightId, ensureChapterOpened, onError]);
 
   useEffect(() => {
     void load();
@@ -138,6 +145,18 @@ export default function HighlightThreadDrawer({
       </div>
       <blockquote className="rr-quote">{quote}</blockquote>
       <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+        {openingNote.trim() && (
+          <div className="rr-list-item" data-opening-note="true">
+            <div className="rr-meta-row">
+              <span className="rr-badge is-brass">{authorKind === "user" ? "我" : "他"}</span>
+              <span className="rr-badge">批注</span>
+              {openingCreatedAt && (
+                <span>{new Date(openingCreatedAt).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}</span>
+              )}
+            </div>
+            <p style={{ margin: 0, fontSize: 13, whiteSpace: "pre-wrap" }}>{openingNote}</p>
+          </div>
+        )}
         {replies.map((r) => (
           <div key={r.id} className="rr-list-item">
             <div className="rr-meta-row">
@@ -149,7 +168,7 @@ export default function HighlightThreadDrawer({
             <p style={{ margin: 0, fontSize: 13, whiteSpace: "pre-wrap" }}>{r.body}</p>
           </div>
         ))}
-        {replies.length === 0 && <p className="rr-muted">{shared ? "还没有回复，写下你的第一句想法吧。" : "私密划线仅自己可见，可在列表中编辑批注。"}</p>}
+        {replies.length === 0 && <p className="rr-muted">{!shared ? "私密划线仅自己可见，可在列表中编辑批注。" : (openingNote.trim() ? "还没有后续回复，可以直接回应这条批注。" : "还没有批注或回复，写下你的第一句想法吧。")}</p>}
       </div>
 
       {shared && <>

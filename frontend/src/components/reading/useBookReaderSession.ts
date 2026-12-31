@@ -65,6 +65,7 @@ export function useBookReaderSession({
   const [paragraphs, setParagraphs] = useState<ReadingParagraph[]>([]);
   const [highlights, setHighlights] = useState<ReadingHighlight[]>([]);
   const [chapterHighlights, setChapterHighlights] = useState<ReadingHighlight[]>([]);
+  const [chapterPrivateNoteCount, setChapterPrivateNoteCount] = useState(0);
   const [bookmarks, setBookmarks] = useState<ReadingBookmark[]>([]);
   const [prefs, setPrefs] = useState<ReadingPreferences>(DEFAULT_READING_PREFS);
   const [customFonts, setCustomFonts] = useState<ReadingCustomFont[]>([]);
@@ -74,7 +75,7 @@ export function useBookReaderSession({
   const [activeHighlightId, setActiveHighlightId] = useState<string | null>(initialHighlightId ?? null);
   const [flashPara, setFlashPara] = useState<number | null>(initialPara ?? null);
   const [pageIndex, setPageIndex] = useState(0);
-  const [defaultSelColor, setDefaultSelColor] = useState<ReadingColorKey>("brass");
+  const defaultSelColor: ReadingColorKey = prefs.user_highlight_color;
   const [loading, setLoading] = useState(true);
   const [viewportWidth, setViewportWidth] = useState(() => (typeof window !== "undefined" ? window.innerWidth : 1024));
   const [viewportHeight, setViewportHeight] = useState(() => (typeof window !== "undefined" ? window.innerHeight : 768));
@@ -117,11 +118,23 @@ export function useBookReaderSession({
     try { const res = await listReadingBookmarks(spaceId); setBookmarks(res.bookmarks); } catch { /* ignore */ }
   }, [spaceId]);
 
+  const loadToc = useCallback(async () => {
+    try {
+      const tocRes = await getReadingToc(spaceId);
+      setChapters(tocRes.chapters);
+      const cur = tocRes.chapters.find((c) => c.chapter_index === anchorRef.current.chapterIndex);
+      if (cur) setChapterPrivateNoteCount(cur.partner_private_note_count ?? 0);
+    } catch {
+      /* keep existing toc snapshot */
+    }
+  }, [spaceId]);
+
   const loadHighlights = useCallback(async () => {
     try {
       const [allRes, chRes] = await Promise.all([listReadingHighlights(spaceId), getReadingChapter(spaceId, chapterIndex)]);
       setHighlights(allRes.highlights);
       setChapterHighlights(chRes.highlights);
+      setChapterPrivateNoteCount(chRes.chapter.partner_private_note_count ?? 0);
     } catch (e) {
       onError(errorMessage(e));
     }
@@ -139,6 +152,7 @@ export function useBookReaderSession({
     setChapterIndex(chIdx);
     setParagraphs(res.paragraphs);
     setChapterHighlights(res.highlights);
+    setChapterPrivateNoteCount(res.chapter.partner_private_note_count ?? 0);
     hasScrolledRef.current = false;
     needsRestoreRef.current = true;
     const pIdx = targetPara !== undefined ? targetPara : (res.paragraphs[0]?.para_index ?? 0);
@@ -171,7 +185,6 @@ export function useBookReaderSession({
         const prefRes = await getReadingPreferences(bookId || tocRes.space.book_id);
         if (!cancelled && prefsEpochRef.current === 0) {
           setPrefs(prefRes.preferences);
-          setDefaultSelColor(prefRes.preferences.user_highlight_color);
         }
 
         let startChapter = progRes.self?.chapter_index ?? 0;
@@ -270,7 +283,7 @@ export function useBookReaderSession({
     prefs, customFonts, setCustomFonts, progress, partnerProgress, drawer, setDrawer,
     activeHighlightId, setActiveHighlightId, flashPara, pageIndex, pages, paraMap,
     defaultSelColor, loading, scrollRef, anchorRef, paragraphsRef, progressQueue,
-    loadBookmarks, loadHighlights, loadChapter, handleChangePrefs, closeDrawerRestoreAnchor, setAnchor,
+    loadBookmarks, loadHighlights, loadToc, loadChapter, chapterPrivateNoteCount, handleChangePrefs, closeDrawerRestoreAnchor, setAnchor,
     ...nav,
   };
 }

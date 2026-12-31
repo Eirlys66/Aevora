@@ -39,6 +39,11 @@ def _notice(r, item_builder):
         title = f"《{title_book}》等待书签已到达"
         what = "共读伙伴已停在约定的等待书签前。"
         q_target = f"/reading?space={quote(str(r['space_id']))}&book={quote(str(r['book_id']))}&bookmark={quote(str(r['bookmark_id'] or ''))}&notice={quote(str(r['id']))}"
+    elif r["kind"] == "note":
+        cnt = int(r["event_count"] or 1)
+        title = f"《{title_book}》有 {cnt} 条共读新批注"
+        what = "共读伙伴在书页旁留下了新批注，点击后回到书中原句查看。"
+        q_target = f"/reading?space={quote(str(r['space_id']))}&book={quote(str(r['book_id']))}&highlight={quote(str(r['highlight_id'] or ''))}&notice={quote(str(r['id']))}"
     else:
         cnt = int(r["event_count"] or 1)
         title = f"《{title_book}》有 {cnt} 条共读新回复"

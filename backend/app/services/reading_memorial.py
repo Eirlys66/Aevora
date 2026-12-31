@@ -21,6 +21,7 @@ from ..ids import new_id
 from .reading_door import assert_door_open_for_persona
 from .reading_filter import ReadableMaterialFilter
 from .reading_permissions import ReaderIdentity, assert_space_access
+from .reading_traces import partner_traces_for_space_conn
 from .reading_stats import _historical_completion_summary_conn, activity_stats_conn, completion_summaries_conn
 
 VALID_KINDS = frozenset({"favorite_quote", "favorite_character", "first_divergence", "book_review", "one_liner"})
@@ -320,6 +321,7 @@ def get_memorial_page(
         invitations = [dict(r) for r in inv_rows]
 
         _, _, calendar_days = activity_stats_conn(conn, space_id, pid if viewer_reader.kind == "persona" else None)
+        traces = partner_traces_for_space_conn(conn, space_id) if viewer_reader.kind == "user" else None
     return {
         "space_id": space_id,
         "book": {
@@ -335,6 +337,7 @@ def get_memorial_page(
         "items": items,
         "calendar_days": calendar_days,
         "invitations": invitations,
+        "partner_traces": traces,
     }
 
 

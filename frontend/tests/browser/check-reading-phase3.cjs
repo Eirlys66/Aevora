@@ -199,8 +199,8 @@ with closing(connect(db)) as c:
     await page.waitForSelector('text=顾舟在车站以列车员身份与林岚初遇');
     checks.push('stage-summary-ui-ok');
 
-    // 2c. Auto-organize opt-in: default OFF -> enable -> finish ch1 -> fail once -> retry succeeds
-    const toggle = page.locator('.rr-mem-row').filter({hasText: '读完章节自动整理'}).getByRole('checkbox');
+    // 2c. Auto-organize opt-in: default OFF -> enable -> user read queues 0 -> partner read queues 1 -> fail once -> retry succeeds
+    const toggle = page.locator('.rr-mem-row').filter({hasText: '他读完一章后自动整理'}).getByRole('checkbox');
     assert.equal(await toggle.isChecked(), false, 'Auto-organize must default OFF');
     await toggle.click();
     await page.waitForSelector('text=已开启');
@@ -213,6 +213,11 @@ with closing(connect(db)) as c:
       method: 'PUT', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ chapter_index: 1, para_index: p1e.para_index, char_offset: p1e.text.length, read_spans: [[ch1.paragraphs[0].para_index, 0, p1e.para_index, p1e.text.length]], mark_read: true, expected_revision: curProg.revision }),
     });
+    await page.getByRole('tab', { name: '阅读手记' }).click();
+    await page.getByRole('tab', { name: '续读与摘要' }).click();
+    await page.waitForSelector('text=待处理 0');
+    const partnerCh1 = await apiJson(base, `/api/reading/spaces/${sp}/chapters/1?as_persona_id=p-soren`);
+    assert.equal(partnerCh1.status, 200, partnerCh1.text);
     await page.getByRole('tab', { name: '阅读手记' }).click();
     await page.getByRole('tab', { name: '续读与摘要' }).click();
     await page.waitForSelector('text=待处理 1');

@@ -1,4 +1,4 @@
-import { useState, type CSSProperties } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import { previewReadingPartner, type ReadingPartnerPreview } from "../../api/reading";
 import { errorMessage } from "../../format";
 import { FONT_FAMILY_OPTIONS, resolveReadingTheme } from "../../reading/themes";
@@ -36,6 +36,8 @@ export default function BookReaderView({
   const [bookmarkDialogOpen, setBookmarkDialogOpen] = useState(false);
   const [partnerPreview, setPartnerPreview] = useState<ReadingPartnerPreview | null>(null);
   const [unmatchedDismissed, setUnmatchedDismissed] = useState(false);
+  const [annotationMode, setAnnotationMode] = useState(false);
+  useEffect(() => { setAnnotationMode(false); }, [spaceId]);
 
   const customFontFamily = useCustomFontFace(s.prefs.custom_font_id);
   const themeSpec = resolveReadingTheme(s.prefs.theme_key, appTheme);
@@ -89,11 +91,32 @@ export default function BookReaderView({
         {s.space?.space_kind === "coread" && !s.prefs.hide_partner_position && (
           <button type="button" className="rr-btn" onClick={() => void previewReadingPartner(spaceId).then(setPartnerPreview).catch((e) => onError(errorMessage(e)))}>跟到他那里</button>
         )}
-        <button type="button" className={`rr-btn${s.drawer === "toc" ? " is-active" : ""}`} onClick={() => s.setDrawer(s.drawer === "toc" ? null : "toc")}>目录</button>
+        <button type="button" className={`rr-btn${s.drawer === "toc" ? " is-active" : ""}`} onClick={() => {
+          const next = s.drawer === "toc" ? null : "toc";
+          s.setDrawer(next);
+          if (next === "toc") void s.loadToc();
+        }}>目录</button>
         <button type="button" className={`rr-btn${s.drawer === "search" ? " is-active" : ""}`} onClick={() => s.setDrawer(s.drawer === "search" ? null : "search")}>搜索</button>
         <button type="button" className={`rr-btn${s.drawer === "bookmarks" ? " is-active" : ""}`} onClick={() => s.setDrawer(s.drawer === "bookmarks" ? null : "bookmarks")}>书签</button>
         <button type="button" className="rr-btn" onClick={() => setBookmarkDialogOpen(true)}>夹书签</button>
-        <button type="button" className={`rr-btn${s.drawer === "highlights" ? " is-active" : ""}`} onClick={() => s.setDrawer(s.drawer === "highlights" ? null : "highlights")}>批注</button>
+        <button
+          type="button"
+          aria-pressed={annotationMode}
+          title="批注模式 · 进入连续划线与批注"
+          className={`rr-btn rr-pen-btn${annotationMode ? " is-annotating" : ""}`}
+          onClick={() => setAnnotationMode((prev) => !prev)}
+        >
+          <svg className="rr-pen-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M11.6 2.2a1.6 1.6 0 0 1 2.2 2.2L5.6 12.6l-3.2.8.8-3.2L11.6 2.2Z" />
+            <path d="M10.1 3.7l2.2 2.2" />
+          </svg>
+          <span>划线</span>
+        </button>
+        <button type="button" className={`rr-btn${s.drawer === "highlights" ? " is-active" : ""}`} onClick={() => {
+          const next = s.drawer === "highlights" ? null : "highlights";
+          s.setDrawer(next);
+          if (next === "highlights") void s.loadHighlights();
+        }}>批注</button>
         <button type="button" className={`rr-btn${s.drawer === "memory" ? " is-active" : ""}`} onClick={() => s.setDrawer(s.drawer === "memory" ? null : "memory")}>续读</button>
         <button type="button" className={`rr-btn${s.drawer === "settings" ? " is-active" : ""}`} onClick={() => s.setDrawer(s.drawer === "settings" ? null : "settings")}>Aa</button>
       </header>
@@ -142,6 +165,11 @@ export default function BookReaderView({
             activeHighlightId={s.activeHighlightId}
             flashPara={s.flashPara}
             defaultSelColor={s.defaultSelColor}
+            annotationMode={annotationMode}
+            chapterIndex={s.chapterIndex}
+            partnerPrivateNoteCount={s.chapterPrivateNoteCount}
+            onExitAnnotationMode={() => setAnnotationMode(false)}
+            onRememberColor={(color) => void s.handleChangePrefs({ user_highlight_color: color })}
             scrollRef={s.scrollRef}
             paragraphsRef={s.paragraphsRef}
             onScroll={s.handleScroll}
