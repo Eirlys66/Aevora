@@ -166,9 +166,10 @@ export function useReaderSelection({
       });
       saveLastPenStyle(payload.style);
       if (onRememberColor && payload.color_key !== defaultSelColor) onRememberColor(payload.color_key);
+      // Keep the editor visible while the refresh still blocks new selections.
+      await onHighlightsChanged();
       resetDraft();
       window.getSelection()?.removeAllRanges();
-      await onHighlightsChanged();
       showToast({
         message: buildSaveFeedbackMessage(hasNote, savedExcerpt),
         undoHighlightId: res.highlight?.id || null,

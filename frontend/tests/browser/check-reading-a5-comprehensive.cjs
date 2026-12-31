@@ -276,8 +276,26 @@ print(json.dumps({'p_sums': len(res_p.get('recent_chapter_summaries', [])), 'u_c
     await sleep(180);
     assert.equal(await ta.isDisabled(), true, 'A5-02: textarea must be disabled during save');
     assert.equal(await page.getByRole('button', { name: '取消', exact: true }).isDisabled(), true, 'A5-02: cancel must be disabled during save');
+    // Keep the saving state visible until the refreshed highlights can accept a new selection.
+    let releaseRefresh;
+    const refreshGate = new Promise((resolve) => { releaseRefresh = resolve; });
+    const refreshPattern = '**/spaces/*/highlights*';
+    const holdRefresh = async (route) => {
+      if (route.request().method() !== 'GET') return route.fallback();
+      await refreshGate;
+      await route.continue();
+    };
+    await page.route(refreshPattern, holdRefresh);
+    const refreshStarted = page.waitForRequest((req) =>
+      req.method() === 'GET' && new URL(req.url()).pathname.endsWith('/highlights'));
     releaseSave();
+    await refreshStarted;
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+    const lockedDuringRefresh = await ta.isVisible() && await ta.isDisabled();
+    releaseRefresh();
     await page.locator('.rr-selection-bar').waitFor({ state: 'hidden' });
+    await page.unroute(refreshPattern, holdRefresh);
+    assert.ok(lockedDuringRefresh, 'A5: editor must stay visibly locked during refresh');
     let hls = await listHighlights(base, sp);
     assert.equal(hls.length, 1);
     assert.equal(hls[0].note_text, '第一条锁定验证');
