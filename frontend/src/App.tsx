@@ -32,7 +32,7 @@ type AppRoute =
   | { page: "starcore" }
   | { page: "daily-home" }
   | { page: "daily-album" }
-  | { page: "reading"; personaId?: string; spaceId?: string; bookId?: string; para?: number; highlightId?: string; bookmarkId?: string; journalId?: string; noticeId?: string; view?: "shelf" | "excerpts" | "autonomy" | "invitations" | "memorial"; invitationId?: string }
+  | { page: "reading"; personaId?: string; spaceId?: string; bookId?: string; para?: number; highlightId?: string; bookmarkId?: string; journalId?: string; noticeId?: string; view?: "shelf" | "excerpts" | "autonomy" | "invitations" | "memorial" | "bookshop"; invitationId?: string }
   | { page: "daily-persona"; personaId: string; conversationId?: string; messageId?: string; panel?: "models"|"memoryCenter"|"tools"; memoryKind?: "batch"|"topic"; item?:string; settings?:"memory"; packageId?: string; section?: "experiences"; expTab?: "personal"|"shared"|"proposed"|"inactive" }
   | { page: "workspace"; tab: WorkspaceTab; personaId?: string; creationId?: string };
 
@@ -76,7 +76,7 @@ function readRoute(): AppRoute {
       bookmarkId: params.get("bookmark") || undefined,
       journalId: params.get("journal") || undefined,
       noticeId: params.get("notice") || undefined,
-      view: (["shelf", "excerpts", "autonomy", "invitations", "memorial"].includes(params.get("view") || "") ? params.get("view") : undefined) as "shelf" | "excerpts" | "autonomy" | "invitations" | "memorial" | undefined,
+      view: (["shelf", "excerpts", "autonomy", "invitations", "memorial", "bookshop"].includes(params.get("view") || "") ? params.get("view") : undefined) as "shelf" | "excerpts" | "autonomy" | "invitations" | "memorial" | "bookshop" | undefined,
       invitationId: params.get("invitation") || undefined,
     };
   }

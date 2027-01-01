@@ -287,18 +287,42 @@ export interface BookMemoryRow {
   excerpt: string | null;
 }
 
+export interface ReadingResumeSettings {
+  resume_max_chars: number;
+  default_resume_max_chars: number;
+  allowed_options: number[];
+}
+
+export interface BookMemoryCategoryStat {
+  key: string;
+  label: string;
+  candidate_count: number;
+  included_count: number;
+  shortened_count: number;
+  dropped_count: number;
+  status: "完整保留" | "部分缩短" | "部分未带入" | "无可用记忆";
+}
+
 export interface BookMemoryView {
   title: string;
   persona: string;
   round: number;
   reason: string;
+  settings: ReadingResumeSettings;
   groups: Record<string, BookMemoryRow[]>;
   preview: {
     ahead: boolean;
     opened: number;
+    configured_budget: number;
     budget: number;
+    capped_by_model_window: boolean;
+    model_max_input_tokens: number | null;
     size: number;
+    tool_size: number;
     trimmed: boolean;
+    overall_status: "完整保留" | "部分缩短" | "部分未带入" | "无可用记忆";
+    categories: BookMemoryCategoryStat[];
+    has_hidden_in_budget: boolean;
     chapter: number | null;
     bookmarks: string[];
     pending: string[];
@@ -308,3 +332,12 @@ export interface BookMemoryView {
 
 export const inspectBookMemory = (spaceId: string) =>
   request<BookMemoryView>(`/reading/spaces/${encodeURIComponent(spaceId)}/memory-view`);
+
+export const getReadingResumeSettings = () =>
+  request<ReadingResumeSettings>("/reading/resume-settings");
+
+export const updateReadingResumeSettings = (resumeMaxChars: number) =>
+  request<ReadingResumeSettings>("/reading/resume-settings", {
+    method: "PUT",
+    body: JSON.stringify({ resume_max_chars: resumeMaxChars }),
+  });

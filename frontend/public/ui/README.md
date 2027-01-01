@@ -36,3 +36,10 @@ Noto Sans SC Regular（正文／表单）与 Noto Serif SC Regular（标题）�
 2026-12-13 温室花房与列车主题文案补字：上线前扫描确认本轮新增界面文案有 31 个汉字未入字集（温室花房／育苗架／冠层主株／黄铜羊皮纸等）。先读取现有五份子集 cmap 与前端源码取差集，向 Google Fonts subset API 仅发送去重后的 38 个公开字符（不含源码文本、聊天或任何私有文案），Noto Sans SC / Noto Serif SC Regular 各返回一份 TTF 补充子集。`extra-sans.ttf`：11088 字节，SHA256 `41f85704a95a6f59d814dabb3afe016a1b730c4b8ad09941e813312accec97ee`；`extra-serif.ttf`：14180 字节，SHA256 `3ebadf2e537e1886956f2258e6658314ebc87c01d24c63cbc554aa266c7865cb`。unicode-range 仅覆盖补字，原 sans.ttf／serif.ttf／sampling-sans.ttf／memory-* 均不修改，运行时只加载本地文件。`↳⌕▸▾☾✦✧` 与 🌱🌸 等 emoji Noto SC 本身无字形，按原口径回退系统字体。下载 CSS、源地址与校验记录见宿主 audit/20261213-font-glyphs/font-source.json。
 
 2026-12-25 原子记忆卡片日期分组文案补字：扫描确认 `AtomicMemoryPanel.tsx` 新增日期分组星期文案缺少 2 字（`六`、`周`）。按同流程向 Google Fonts subset API 仅发送 `六周` 获取 Noto Sans SC / Noto Serif SC Regular 补充子集。`atomic-sans.ttf`：2124 字节，SHA256 `efcf7501bb1b4d95b07475ce062df1f412672a18d7b4eb1da83f651f7f6ffc85`；`atomic-serif.ttf`：2192 字节，SHA256 `bc4412aa1cab4f461f2bf709033ceeffed8b1112b25712be6d80dc2173f9ffad`。unicode-range 仅覆盖 `U+516D, U+5468`，原字体子集均不修改，运行时只加载本地文件。
+
+### 2027-01-01 沿途书店
+
+用 fontTools 4.69.1 在本地从 Google Fonts 的可变字体提取 Regular 400，补齐书店、导入、书架文案与首批书目所缺的字。保留已有字体，由 `Bookshop.css` 的 `unicode-range` 加载本地 WOFF2。两份字体均采用 [SIL Open Font License 1.1](OFL-sans.txt)，各自的版权声明如下。
+
+- [Noto Sans SC](https://raw.githubusercontent.com/google/fonts/main/ofl/notosanssc/NotoSansSC%5Bwght%5D.ttf) — (c) 2014-2021 Adobe (http://www.adobe.com/), with Reserved Font Name 'Source'. 原文件 SHA256 `a3041811a78c361b1de50f953c805e0244951c21c5bd412f7232ef0d899af0da`。子集 `bookshop-sans.woff2` 共 32 字，SHA256 `a2b10c7ef2c88fedfcba9563cd3267d1d4885a3b02a25881a68282ad6fef6ba0`。
+- [Noto Serif SC](https://raw.githubusercontent.com/google/fonts/main/ofl/notoserifsc/NotoSerifSC%5Bwght%5D.ttf) — (c) 2017-2024 Adobe (http://www.adobe.com/). 原文件 SHA256 `050080d9255a86808f2945bffac582b31ef32bc36411ce29563b4961670c66f9`。子集 `bookshop-serif.woff2` 共 33 字，SHA256 `307d56d430a9c6db97611f17a2446169c50a30447a2704eba268db0b6e05864d`。

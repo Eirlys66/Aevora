@@ -19,6 +19,7 @@ const FEATURE_ENTRIES: FeatureEntry[] = [
   { id: "topicDigest", label: "主题摘要", detail: "查看逐渐积累的主题脉络", group: "memory" },
   { id: "greenhouse", label: "温室花房", detail: "反思心语、自我认知与核心记忆的生长车厢", group: "memory" },
   { id: "album", label: "相册", detail: "回看对话里珍藏的图片", group: "memory" },
+  { id: "bookshop", label: "沿途书店", detail: "看看他想读的书和最近带回来的书", group: "memory" },
   { id: "readingRoom", label: "读书室", detail: "静读、共读与摘抄的阅读车厢", group: "memory" },
   { id: "worldbook", label: "世界书", detail: "人格设定与常驻资料", group: "persona" },
   { id: "userProfile", label: "用户近况", detail: "所有人格共享的近期生活与安排", group: "persona" },
@@ -44,6 +45,7 @@ type HotspotDef = {
 };
 
 const STANDARD_HOTSPOTS: HotspotDef[] = [
+  { id: "bookshop", x: 55, y: 49 },
   { id: "memoryCenter", x: 27.5, y: 45.2 },
   { id: "worldbook", x: 90.5, y: 39.2, align: "right" },
   { id: "greenhouse", x: 13.5, y: 60.2, align: "left" },
@@ -53,6 +55,7 @@ const STANDARD_HOTSPOTS: HotspotDef[] = [
 ];
 
 const DEFAULT_HOTSPOTS: HotspotDef[] = [
+  { id: "bookshop", x: 64, y: 71 },
   { id: "memoryCenter", x: 35, y: 61.5 },
   { id: "worldbook", x: 87, y: 63, align: "right" },
   { id: "greenhouse", x: 14, y: 69.5, align: "left" },
@@ -69,6 +72,7 @@ function FeatureIcon({ id }: { id: DailyPanel }) {
     topicDigest: "M4 5h16M4 10h11M4 15h14M4 20h9",
     greenhouse: "M12 21v-7m0 0c0-4 3.5-7 7-7-0.4 3.8-3 7-7 7Zm0 0c0-3.2-2.6-5.5-5.8-5.8.3 3.2 2.4 5.8 5.8 5.8ZM7 21h10",
     album: "M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Zm0 11 4.5-4.5 3.5 3.5 3-3 5 5M15.5 9.5h.01",
+    bookshop: "M3 4h5v16H3zM9 4h4v16H9zM15 5l4-1 3 15-4 1zM4 8h3m3 8h2",
     readingRoom: "M4 5.5A2.5 2.5 0 0 1 6.5 3H12v17H6.5A2.5 2.5 0 0 0 4 22V5.5Zm16 0A2.5 2.5 0 0 0 17.5 3H12v17h5.5a2.5 2.5 0 0 1 2.5 2V5.5Z",
     worldbook: "M5 4h11a3 3 0 0 1 3 3v13H7a2 2 0 0 0-2 2V4Zm0 15a2 2 0 0 1 2-2h12M9 8h6M9 12h4",
     userProfile: "M5 6h14v12H5V6Zm0 2 7 5 7-5",

@@ -323,6 +323,17 @@ def _record_failed_import_tx(
     return {"status": "failed", "error": error_text, "book": _book_summary_row(conn, row)}
 
 
+def _check_version_target(conn: sqlite3.Connection, book_id: str) -> sqlite3.Row:
+    book = conn.execute("SELECT * FROM reading_books WHERE id = ? AND deleted_at IS NULL", (book_id,)).fetchone()
+    if book is None:
+        raise NotFound("目标书籍不存在")
+    if not conn.execute(
+        "SELECT 1 FROM reading_spaces WHERE book_id=? AND space_kind='solo'", (book_id,),
+    ).fetchone():
+        raise Forbidden("普通导入不能替换伙伴书架的书籍，请另建新书")
+    return book
+
+
 def _persist_new_version_tx(
     conn: sqlite3.Connection,
     *,
@@ -335,9 +346,7 @@ def _persist_new_version_tx(
     href_map: dict[str, str],
     now: str,
 ) -> dict[str, Any]:
-    brow = conn.execute("SELECT * FROM reading_books WHERE id = ? AND deleted_at IS NULL", (book_id,)).fetchone()
-    if brow is None:
-        raise NotFound("目标书籍不存在")
+    brow = _check_version_target(conn, book_id)
     max_v = conn.execute(
         "SELECT COALESCE(MAX(version_number), 0) FROM reading_book_versions WHERE book_id = ?",
         (book_id,),
@@ -380,8 +389,12 @@ def import_book(
     sha = hashlib.sha256(raw).hexdigest()
 
     with closing(connect(settings.db_path)) as conn:
+        if duplicate_action == "new_version" and target_book_id:
+            _check_version_target(conn, target_book_id)
         existing = conn.execute(
-            "SELECT * FROM reading_books WHERE source_sha256 = ? AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 1",
+            "SELECT b.* FROM reading_books b WHERE b.source_sha256 = ? AND b.deleted_at IS NULL "
+            "AND EXISTS (SELECT 1 FROM reading_spaces s WHERE s.book_id=b.id AND s.space_kind='solo') "
+            "ORDER BY b.updated_at DESC LIMIT 1",
             (sha,),
         ).fetchone()
         if existing and duplicate_action == "check":
@@ -422,25 +435,52 @@ def import_book(
                 conn, book_id=book_id, version_id=version_id, sha=sha, source_rel=source_rel,
                 parsed=parsed, res_meta=res_meta, href_map=href_map, now=now,
             )
-        conn.execute(
-            """
-            INSERT INTO reading_books
-                (id, title, author, format, source_sha256, source_filename, source_file_relpath,
-                 current_version_id, cover_relpath, cover_mime_type, owner_status,
-                 category, tags_json, description, import_status, import_error,
-                 txt_encoding, txt_chapter_pattern, visibility, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'want_to_read', ?, ?, ?, 'ready', '', ?, ?, 'private', ?, ?)
-            """,
-            (
-                book_id, (title or parsed.title or fallback_title)[:200],
-                (author if author is not None else parsed.author)[:160],
-                fmt, sha, clean_name[:180], source_rel, version_id, cover_rel, cover_mime,
-                (category or "")[:64], json.dumps(_parse_tags(tags), ensure_ascii=False),
-                (description if description is not None else parsed.description)[:2000],
-                parsed.encoding, parsed.chapter_pattern, now, now,
-            ),
+        insert_new_book_tx(
+            conn, book_id=book_id, version_id=version_id, parsed=parsed, sha=sha, clean_name=clean_name,
+            fmt=fmt, source_rel=source_rel, fallback_title=fallback_title, title=title, author=author,
+            description=description, category=category, tags=tags,
+            resources=(res_meta, href_map, cover_rel, cover_mime), now=now,
         )
-        _insert_version_tx(conn, book_id, version_id, 1, sha, parsed, res_meta, href_map, now)
+        row = conn.execute("SELECT * FROM reading_books WHERE id = ?", (book_id,)).fetchone()
+        return {"status": "created", "book": _book_summary_row(conn, row)}
+
+
+def insert_new_book_tx(
+    conn: sqlite3.Connection, *, book_id: str, version_id: str, parsed: ParsedBook, sha: str,
+    clean_name: str, fmt: str, source_rel: str, fallback_title: str, title: str | None,
+    author: str | None, description: str | None, category: str | None, tags: list[str] | None,
+    resources: tuple[list[dict[str, Any]], dict[str, str], str | None, str | None],
+    now: str, shelf_persona_id: str | None = None,
+) -> None:
+    res_meta, href_map, cover_rel, cover_mime = resources
+    conn.execute(
+        """
+        INSERT INTO reading_books
+            (id, title, author, format, source_sha256, source_filename, source_file_relpath,
+             current_version_id, cover_relpath, cover_mime_type, owner_status,
+             category, tags_json, description, import_status, import_error,
+             txt_encoding, txt_chapter_pattern, visibility, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'want_to_read', ?, ?, ?, 'ready', '', ?, ?, 'private', ?, ?)
+        """,
+        (
+            book_id, (title or parsed.title or fallback_title)[:200],
+            (author if author is not None else parsed.author)[:160],
+            fmt, sha, clean_name[:180], source_rel, version_id, cover_rel, cover_mime,
+            (category or "")[:64], json.dumps(_parse_tags(tags), ensure_ascii=False),
+            (description if description is not None else parsed.description)[:2000],
+            parsed.encoding, parsed.chapter_pattern, now, now,
+        ),
+    )
+    _insert_version_tx(conn, book_id, version_id, 1, sha, parsed, res_meta, href_map, now)
+    if shelf_persona_id:
+        conn.execute(
+            """INSERT INTO reading_spaces
+               (id, book_id, space_kind, persona_id, persona_access_allowed, persona_visible_in_shelf,
+                boundary_mode, allow_ahead, created_at, updated_at)
+               VALUES (?, ?, 'persona_own', ?, 1, 1, 'independent', 1, ?, ?)""",
+            (new_id("rsp"), book_id, shelf_persona_id, now, now),
+        )
+    else:
         conn.execute(
             """
             INSERT INTO reading_spaces
@@ -450,8 +490,6 @@ def import_book(
             """,
             (new_id("rsp"), book_id, now, now),
         )
-        row = conn.execute("SELECT * FROM reading_books WHERE id = ?", (book_id,)).fetchone()
-        return {"status": "created", "book": _book_summary_row(conn, row)}
 
 
 def retry_or_reparse_book(

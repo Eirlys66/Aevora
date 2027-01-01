@@ -117,7 +117,7 @@ def test_resume_ordering_trimming_fallback_and_engagement_kinds(tmp_path: Path):
 
     res = reading_resume.build_resume_context(s, sp, persona_reader("p_soren"), max_chars=900)
     assert res["used_fallback"] is False
-    assert len(res["recent_chapter_summaries"]) <= 5
+    assert len(res["recent_chapter_summaries"]) <= 8
     assert res["engagement_counts"]["organized"] == 8
     assert res["engagement_counts"]["deep_read"] == 1
     assert res["engagement_counts"]["skimmed"] == 2
@@ -145,9 +145,11 @@ def test_persona_main_model_journal_privacy_and_reading_tools(tmp_path: Path):
     assert pj["model_role"] != "reading_processing"
     assert pj["is_generated"] is True
 
-    # 检查阅读工具集合：10 项，无开门/越权工具
+    # 检查阅读工具集合：22 项，无开门/越权工具
     _, group_tools = daily_builtin_tools.GROUPS["reading"]
-    assert len(group_tools) == 17 and "reading_create_highlight" in group_tools
+    assert len(group_tools) == 22 and "reading_create_highlight" in group_tools and "reading_search_books" in group_tools
+    assert {"reading_bookshop", "reading_bring_book", "reading_leave_wish", "reading_recommend_book"} <= group_tools
+    assert group_tools == reading_tools.TOOL_NAMES
     assert "reading_write_journal" in group_tools
     assert "reading_list_journals" in group_tools
     assert not any("open_door" in t or "unlock" in t for t in group_tools)
@@ -243,9 +245,11 @@ def test_memory_view_matches_persona_without_recording_reads(tmp_path: Path):
     data = view(s, sp)
     assert counts() == before
     assert "对方私记" not in json.dumps(data, ensure_ascii=False)
-    assert data["preview"]["trimmed"]
+    assert data["preview"]["configured_budget"] == 16000
+    assert data["preview"]["trimmed"] is False
+    assert data["preview"]["overall_status"] == "完整保留"
     chapters = data["groups"]["recent_chapter_summaries"]
-    assert len(chapters) == 7 and sum(r["candidate"] for r in chapters) == 5
+    assert len(chapters) == 7 and sum(r["candidate"] for r in chapters) == 7
     assert all(not j["excerpt"] for j in data["groups"]["latest_journals"] if j["private"])
     actual = reading_tools.execute_tool(s, "p_soren", "reading_get_context", {"space_id": sp})["resume"]
     assert {r["id"]: r["excerpt"] for r in chapters if r["excerpt"]} == {

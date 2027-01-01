@@ -112,22 +112,22 @@ const checks = [];
       });
       assert.equal(metrics.overflowX, false, `No horizontal overflow on mobile: ${JSON.stringify(metrics)}`);
       assert.equal(metrics.overflowY, false, `No vertical overflow on mobile: ${JSON.stringify(metrics)}`);
-      assert.equal(metrics.hotspots.length, 6);
+      assert.equal(metrics.hotspots.length, 7);
       assert.ok(metrics.hotspots.every((h) => h.insideStage), `Hotspots out of stage: ${JSON.stringify(metrics.hotspots)}`);
       assert.deepEqual(metrics.dock, ['读书室', '主题摘要', '模型配置', '域', '记忆提示词']);
       await page.screenshot({ path: path.join(OUT, 'soren-light-mobile.png') });
       checks.push(`soren-light-mobile OK (${metrics.stageW}x${metrics.stageH})`);
 
-      // Open directory sheet, verify 10 entries, Escape closes sheet only
+      // Open directory sheet, verify 12 entries, Escape closes sheet only
       await page.getByRole('button', { name: '展开全部功能' }).click();
       await page.locator('.fc-sheet').waitFor({ state: 'visible' });
       const cardCount = await page.locator('.fc-card').count();
-      assert.equal(cardCount, 11);
+      assert.equal(cardCount, 12);
       await page.screenshot({ path: path.join(OUT, 'soren-light-sheet.png') });
       await page.keyboard.press('Escape');
       await page.locator('.fc-sheet').waitFor({ state: 'hidden' });
       assert.equal(await page.locator('.fc-root').isVisible(), true, 'Escape closes sheet without closing Function Center');
-      checks.push('directory-sheet-10-items + Escape OK');
+      checks.push('directory-sheet-12-items + Escape OK');
 
       // Click hotspot -> opens Worldbook panel above Function Center
       await page.locator('.fc-hotspot', { hasText: '世界书' }).click();
@@ -161,7 +161,10 @@ const checks = [];
       const { context, page } = await openFunctionCenter('fc-guest', { width: 390, height: 844 }, 'light');
       assert.equal(await page.locator('.fc-title-wrap h2').textContent(), '旅人的车厢');
       assert.equal(await page.locator('.fc-art').getAttribute('src'), '/function-center/default-light.webp');
-      checks.push('fallback-persona-cabin OK');
+      await page.getByRole('button', {name: '沿途书店', exact: true}).click();
+      await page.locator('.shop-page').waitFor();
+      assert.match(page.url(), /view=bookshop&persona=fc-guest/);
+      checks.push('fallback-persona-cabin and bookshop navigation OK');
       await context.close();
     }
 

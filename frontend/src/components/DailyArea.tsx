@@ -1045,6 +1045,7 @@ export default function DailyArea({
   const english = card === "soren" ? "Soren" : card === "astar" ? "Astar" : undefined;
   const name = selectedPersona?.label ?? "日常对话";
   function openFeature(next: DailyPanel) {
+    if (next === "bookshop") { setFunctionsOpen(false); window.location.hash = `/reading?view=bookshop&persona=${encodeURIComponent(personaId)}`; return; }
     if (next === "readingRoom") { setFunctionsOpen(false); window.location.hash = `/reading?persona=${encodeURIComponent(personaId)}`; return; }
     if (next === "models") { void openModels(); return; }
     setPanel(next);

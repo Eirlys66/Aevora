@@ -62,6 +62,8 @@ def test_upgrade_v148_to_v149_idempotent_and_matches_fresh_schema(old_v148: Path
     assert load_upgrade(154).upgrade(old_v148) == "upgraded"
     assert load_upgrade(155).upgrade(old_v148) == "upgraded"
     assert load_upgrade(156).upgrade(old_v148) == "upgraded"
+    assert load_upgrade(157).upgrade(old_v148) == "upgraded"
+    assert load_upgrade(158).upgrade(old_v148) == "upgraded"
     init_db(old_v148)
 
 

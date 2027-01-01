@@ -193,6 +193,9 @@ export function useBookReaderSession({
         if (initialPara !== undefined) {
           const found = tocRes.chapters.find((c) => initialPara >= c.paragraph_start && initialPara < c.paragraph_start + c.paragraph_count);
           if (found) startChapter = found.chapter_index;
+        } else if (!progRes.self) {
+          const firstTextChapter = tocRes.chapters.find((c) => c.char_count > 0);
+          if (firstTextChapter) startChapter = firstTextChapter.chapter_index;
         }
         if (startChapter >= tocRes.chapters.length) startChapter = 0;
         await loadChapter(startChapter, startPara, startOffset);

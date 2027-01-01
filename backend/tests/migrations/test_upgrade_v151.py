@@ -42,6 +42,8 @@ def test_upgrade_v150_to_v151_idempotent_and_matches_fresh_schema(old_v150: Path
     assert load_upgrade(154).upgrade(old_v150) == "upgraded"
     assert load_upgrade(155).upgrade(old_v150) == "upgraded"
     assert load_upgrade(156).upgrade(old_v150) == "upgraded"
+    assert load_upgrade(157).upgrade(old_v150) == "upgraded"
+    assert load_upgrade(158).upgrade(old_v150) == "upgraded"
     fresh = tmp_path / "fresh_v153.db"
     init_db(fresh)
 
@@ -49,7 +51,7 @@ def test_upgrade_v150_to_v151_idempotent_and_matches_fresh_schema(old_v150: Path
     fresh_conn = sqlite3.connect(fresh)
     conn.row_factory = sqlite3.Row
     try:
-        assert conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()["value"] == "156"
+        assert conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()["value"] == "158"
         assert conn.execute("SELECT title FROM reading_books WHERE id='bk_150'").fetchone()["title"] == "长篇测试"
         for tbl in mod.REQUIRED_TABLES:
             old_cols = {r[1]: (r[2], r[3], r[5]) for r in conn.execute(f"PRAGMA table_info({tbl})")}

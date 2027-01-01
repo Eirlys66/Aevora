@@ -37,7 +37,7 @@ GROUPS = {
     "worldbook": ("查看世界书目录、主动读取非常驻分节", frozenset({
         "list_worldbook_sections", "read_worldbook_section",
     })),
-    "web": ("网页搜索（正文读取按配置提供）", frozenset({"search_web", "fetch_url"})),
+    "web": ("网页搜索与公开介绍读取（按配置提供）；也可按兴趣自由联网寻书、查书评与出版信息", frozenset({"search_web", "fetch_url"})),
     "private_letters": ("暗房信箱：给用户写私密信、查看目录、读取正文、改解锁时间", frozenset({
         "write_private_letter", "update_private_letter_lock",
         "list_private_letters", "read_private_letter",
@@ -60,7 +60,8 @@ GROUPS = {
         "review_creation", "set_creation_visibility", "archive_creation",
         "ask_codex", "read_codex_chat", "get_codex_status", "interrupt_codex", "share_creation",
     })),
-    "reading": ("列车读书室共读工具：查看已授权共读书籍、恢复阅读前情、在防剧透边界内读正文和检索、主动划线与批注、查看与回复批注、更新本人进度及留书签", frozenset({
+    "reading": ("列车读书室和沿途书店。可配合 search_web/fetch_url 自由联网寻书，再按兴趣在已接入开放书源搜书带回或留心愿书单（含查看已带回心愿）、相互荐书、查看已授权共读书籍、恢复阅读前情、在防剧透边界内读正文和检索、主动划线与批注、查看与回复批注、更新本人进度及留书签", frozenset({
+        "reading_bookshop", "reading_search_books", "reading_bring_book", "reading_leave_wish", "reading_recommend_book",
         "reading_list_books", "reading_get_context", "reading_read_range", "reading_search",
         "reading_create_highlight", "reading_list_notes", "reading_write_note", "reading_update_progress", "reading_leave_bookmark",
         "reading_write_journal", "reading_list_journals", "reading_set_willingness",

@@ -130,6 +130,25 @@ def _check_reply_target(
     return dict(row)
 
 
+def _resolve_pending_replies_tx(
+    conn: sqlite3.Connection, *, hl: dict[str, Any], space: dict[str, Any],
+    reader_id: str, parent_id: str | None, now: str,
+) -> None:
+    """明确指定 parent_id 时仅结清对应待回复留言；未指定时兼容结清本划线本轮待回复。"""
+    params: list[Any] = [now, hl["id"], hl["space_id"], int(space["current_round"]), reader_id]
+    target_sql = ""
+    if parent_id is not None:
+        target_sql = " AND id = ?"
+        params.append(parent_id)
+    conn.execute(
+        "UPDATE reading_annotations SET reply_state = 'replied', updated_at = ? "
+        "WHERE highlight_id = ? AND space_id = ? AND round_number = ? "
+        "AND pending_for_persona_id = ? AND reply_state = 'pending_partner' AND deleted_at IS NULL"
+        f"{target_sql}",
+        params,
+    )
+
+
 def add_reply(
     settings: Settings,
     highlight_id: str,
@@ -174,10 +193,8 @@ def add_reply(
                 share_flt.assert_highlight_readable(hl)
             reply_state = "replied"
             if mark_pending_resolved:
-                conn.execute(
-                    "UPDATE reading_annotations SET reply_state = 'replied', updated_at = ? "
-                    "WHERE highlight_id = ? AND pending_for_persona_id = ? AND reply_state = 'pending_partner'",
-                    (now, highlight_id, reader.reader_id),
+                _resolve_pending_replies_tx(
+                    conn, hl=hl, space=space, reader_id=reader.reader_id, parent_id=parent_id, now=now,
                 )
         ann_id = new_id("rann")
         conn.execute(

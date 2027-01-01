@@ -47,6 +47,7 @@ BACKUP_TABLES: tuple[str, ...] = (
     "reading_organize_jobs",
     "reading_preferences",
     "reading_recommendations",
+    "reading_bookshop",
     "reading_door_locks",
     "reading_autonomy_policies",
     "reading_autonomy_usage",

@@ -116,6 +116,43 @@ def get_toc(settings: Settings, space_id: str, reader: ReaderIdentity) -> dict[s
         return {"space": _space_meta(conn, space), "chapters": chapters}
 
 
+def resolve_default_chapter_index(settings: Settings, space_id: str, reader: ReaderIdentity) -> int:
+    """无指定章节时：有已保存进度则沿用进度章，否则定位到首个包含文字且可读的章节。"""
+    with closing(connect(settings.db_path)) as conn:
+        space = assert_space_access(conn, space_id, reader)
+        ver_id = space.get("current_version_id")
+        if not ver_id:
+            return 0
+        prog = conn.execute(
+            """
+            SELECT chapter_index FROM reading_progress
+            WHERE space_id = ? AND version_id = ?
+              AND reader_kind = ? AND reader_id = ?
+            """,
+            (space_id, ver_id, reader.kind, reader.reader_id),
+        ).fetchone()
+        if prog is not None:
+            return int(prog["chapter_index"])
+        chapters = [
+            dict(r)
+            for r in conn.execute(
+                """
+                SELECT chapter_index, paragraph_start, paragraph_count, char_count
+                FROM reading_chapters WHERE version_id = ? ORDER BY chapter_index ASC
+                """,
+                (ver_id,),
+            ).fetchall()
+        ]
+        flt = ReadableMaterialFilter.for_persona(conn, space_id, reader.reader_id) if reader.kind == "persona" else None
+        for ch in chapters:
+            if int(ch.get("char_count") or 0) <= 0:
+                continue
+            if flt is None or flt.chapter_readability(ch)[0]:
+                return int(ch["chapter_index"])
+        return 0
+
+
+
 def get_chapter(
     settings: Settings, space_id: str, chapter_index: int, reader: ReaderIdentity,
     *, window: ReadWindow | None = None,

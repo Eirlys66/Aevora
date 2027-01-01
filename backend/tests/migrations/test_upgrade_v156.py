@@ -53,10 +53,13 @@ def test_upgrade_v155_to_v156_and_idempotent(tmp_path: Path) -> None:
 
     fresh_db = tmp_path / "fresh.db"
     init_db(fresh_db)
-    assert SCHEMA_VERSION == "156"
+    assert int(SCHEMA_VERSION) >= 156
 
     with sqlite3.connect(upgraded_db) as c_upg, sqlite3.connect(fresh_db) as c_fresh:
         assert c_upg.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "156"
+        from migration_fixtures import load_upgrade
+        assert load_upgrade(157).upgrade(upgraded_db) == "upgraded"
+        assert load_upgrade(158).upgrade(upgraded_db) == "upgraded"
         assert _schema_signature(c_upg) == _schema_signature(c_fresh)
         assert c_upg.execute("PRAGMA foreign_key_check").fetchall() == []
         assert c_upg.execute("PRAGMA integrity_check").fetchone()[0] == "ok"

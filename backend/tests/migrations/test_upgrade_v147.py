@@ -57,6 +57,8 @@ def test_upgrade_v146_to_v147_idempotent_and_preserves_legacy_rows(old_v146: Pat
     assert load_upgrade(154).upgrade(old_v146) == "upgraded"
     assert load_upgrade(155).upgrade(old_v146) == "upgraded"
     assert load_upgrade(156).upgrade(old_v146) == "upgraded"
+    assert load_upgrade(157).upgrade(old_v146) == "upgraded"
+    assert load_upgrade(158).upgrade(old_v146) == "upgraded"
     init_db(old_v146)
 
 

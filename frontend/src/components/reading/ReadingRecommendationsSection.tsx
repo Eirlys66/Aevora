@@ -78,6 +78,10 @@ export default function ReadingRecommendationsSection({
           {recs.map((rec) => (
             <div key={rec.id} className="rr-list-item" style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap" }}>
               <div>
+                <small className="rr-muted">{rec.from_kind === "persona"
+                  ? (personas.find((p) => p.id === rec.from_id)?.label || "伙伴") + "推荐给你"
+                  : "你推荐给" + (personas.find((p) => p.id === rec.to_id)?.label || "伙伴")}</small>
+                <br />
                 <strong>《{rec.title}》</strong> {rec.reason && <span className="rr-muted">— {rec.reason}</span>}
               </div>
               <div className="rr-row">

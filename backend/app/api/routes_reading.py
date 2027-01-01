@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 
 from ..config import Settings
 from ..errors import InvalidRequest
-from ..services import reading_highlights, reading_import, reading_library, reading_parser, reading_permissions, reading_prefs, reading_reader, reading_spaces
+from ..services import reading_bookshop, reading_highlights, reading_import, reading_library, reading_parser, reading_permissions, reading_prefs, reading_reader, reading_spaces
 from ..services.reading_permissions import owner_reader, persona_reader
 from .deps import settings_dep
 
@@ -141,6 +141,11 @@ def reading_home(persona_id: str | None = Query(None), settings: Settings = Depe
     return reading_library.get_home_summary(settings, persona_id=persona_id)
 
 
+@router.get("/bookshop")
+def bookshop(persona_id: str, settings: Settings = Depends(settings_dep)) -> dict[str, Any]:
+    return reading_bookshop.overview(settings, persona_id)
+
+
 @router.get("/books")
 def list_books(
     scope: str = Query("all"),
@@ -183,6 +188,8 @@ async def import_book(
     chapter_pattern: str | None = Form(None),
     duplicate_action: str = Form("check"),
     target_book_id: str | None = Form(None),
+    shelf_persona_id: str | None = Form(None),
+    wish_id: str | None = Form(None),
     settings: Settings = Depends(settings_dep),
 ) -> dict[str, Any]:
     raw = await file.read(reading_library.MAX_BOOK_FILE_BYTES + 1)
@@ -194,6 +201,16 @@ async def import_book(
             tags = json.loads(tags_json)
         except ValueError:
             tags = [s.strip() for s in tags_json.replace("，", ",").split(",") if s.strip()]
+    if wish_id and not shelf_persona_id:
+        raise InvalidRequest("关联书单时请明确选择收书的伙伴")
+    if shelf_persona_id:
+        if target_book_id or duplicate_action != "check":
+            raise InvalidRequest("放入伙伴书架时不能覆盖已有书籍")
+        return reading_bookshop.bring_book(
+            settings, shelf_persona_id, filename=file.filename or "book.txt", raw=raw,
+            wish_id=wish_id or "", title=title, author=author, category=category, tags=tags,
+            description=description, encoding=encoding, chapter_pattern=chapter_pattern,
+        )
     return reading_import.import_book(
         settings,
         filename=file.filename or "book.txt",

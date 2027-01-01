@@ -185,8 +185,10 @@ def test_first_four_chars_zero_leak_across_all_persona_tools_and_endpoints(tmp_p
     assert audit["svc_get_progress"]["result"]["partner"]["quote_preview"] == ""
     assert audit["svc_get_progress"]["result"]["partner"]["prefix_context"] == ""
     assert audit["svc_get_progress"]["result"]["partner"]["suffix_context"] == ""
-    assert audit["tool_reading_get_context"]["result"]["pending_questions"] == []
-    assert audit["tool_reading_get_context"]["result"]["active_wait_bookmarks"][0]["quote_preview"] == ""
+    assert "pending_questions" not in audit["tool_reading_get_context"]["result"]
+    assert "active_wait_bookmarks" not in audit["tool_reading_get_context"]["result"]
+    assert audit["tool_reading_get_context"]["result"]["resume"]["pending_questions"] == []
+    assert audit["tool_reading_get_context"]["result"]["resume"]["bookmarks"][0].get("quote_preview", "") == ""
     assert audit["tool_reading_search_secret"]["result"]["results"] == []
 
 
@@ -317,7 +319,7 @@ def test_independent_allow_ahead_wait_bookmark_caps_all_persona_entries(tmp_path
     assert secret_ch_title not in raw
     assert entries["notes"]["highlights"] == []
     assert entries["excerpts"] == []
-    assert entries["context"]["pending_questions"] == []
+    assert entries["context"]["resume"]["pending_questions"] == []
     assert entries["search"]["results"] == []
 
     with pytest.raises(Forbidden):
@@ -690,6 +692,9 @@ def test_r2_07_v149_upgrade_legacy_paragraph_progress_never_leaks_long_para_tail
     upg156 = importlib.util.module_from_spec(spec156)
     spec156.loader.exec_module(upg156)
     assert upg156.upgrade(db_file) == "upgraded"
+    from migration_fixtures import load_upgrade
+    assert load_upgrade(157).upgrade(db_file) == "upgraded"
+    assert load_upgrade(158).upgrade(db_file) == "upgraded"
 
     with closing(connect(db_file)) as conn:
         flt_legacy = ReadableMaterialFilter.for_persona(conn, "sp_leg", "p_soren")

@@ -141,6 +141,17 @@ def create_recommendation(
     to_kind: str = "persona",
     to_id: str = "",
 ) -> dict[str, Any]:
+    with closing(connect(settings.db_path)) as conn, tx(conn):
+        return insert_recommendation_tx(
+            conn, title=title, author=author, reason=reason, book_id=book_id,
+            from_kind=from_kind, from_id=from_id, to_kind=to_kind, to_id=to_id,
+        )
+
+
+def insert_recommendation_tx(
+    conn, *, title: str, author: str, reason: str, book_id: str | None,
+    from_kind: str, from_id: str, to_kind: str, to_id: str,
+) -> dict[str, Any]:
     clean_title = (title or "").strip()[:200]
     if not clean_title:
         raise InvalidRequest("推荐书名不能为空")
@@ -150,20 +161,19 @@ def create_recommendation(
         raise InvalidRequest("请选择推荐对象")
     now = utcnow_iso()
     rec_id = new_id("rrec")
-    with closing(connect(settings.db_path)) as conn, tx(conn):
-        if book_id:
-            if not conn.execute("SELECT 1 FROM reading_books WHERE id = ? AND deleted_at IS NULL", (book_id,)).fetchone():
-                raise NotFound("关联书籍不存在")
-        conn.execute(
-            """
-            INSERT INTO reading_recommendations
-                (id, book_id, title, author, reason, from_kind, from_id, to_kind, to_id, status, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
-            """,
-            (rec_id, book_id, clean_title, (author or "")[:160], (reason or "")[:600], from_kind, from_id, to_kind, to_id, now, now),
-        )
-        row = conn.execute("SELECT * FROM reading_recommendations WHERE id = ?", (rec_id,)).fetchone()
-        return dict(row)
+    if book_id:
+        if not conn.execute("SELECT 1 FROM reading_books WHERE id = ? AND deleted_at IS NULL", (book_id,)).fetchone():
+            raise NotFound("关联书籍不存在")
+    conn.execute(
+        """
+        INSERT INTO reading_recommendations
+            (id, book_id, title, author, reason, from_kind, from_id, to_kind, to_id, status, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
+        """,
+        (rec_id, book_id, clean_title, (author or "")[:160], (reason or "")[:600], from_kind, from_id, to_kind, to_id, now, now),
+    )
+    row = conn.execute("SELECT * FROM reading_recommendations WHERE id = ?", (rec_id,)).fetchone()
+    return dict(row)
 
 
 def update_recommendation(settings: Settings, rec_id: str, status: str) -> dict[str, Any]:

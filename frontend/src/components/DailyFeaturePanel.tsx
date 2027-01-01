@@ -44,6 +44,7 @@ const PANEL_TITLES: Record<Exclude<DailyPanel, "models">, string> = {
   cognitionReview: "认知与整理",
   album: "相册",
   readingRoom: "读书室",
+  bookshop: "沿途书店",
 };
 
 export default function DailyFeaturePanel({ panel, personaId, conversationId, conversations, promptKey, initialKind, initialKindExplicit, initialSelection, initialPackageId, initialSection, initialExpTab, onCoreUpdated, registerMemoryGuard, onModels, onOpenPrompts, jumpToMessage, closePanel, onError }: Props) {

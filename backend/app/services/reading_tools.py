@@ -14,9 +14,9 @@ from ..config import Settings
 from ..db import connect
 from ..errors import Forbidden, InvalidRequest, NotFound
 from . import (
-    reading_autonomy_policy, reading_autonomy_wake, reading_bookmarks,
+    reading_autonomy_policy, reading_autonomy_wake, reading_bookmarks, reading_bookshop_tools,
     reading_highlights, reading_invitations, reading_journal, reading_lookup, reading_memorial,
-    reading_persona_highlight, reading_reader, reading_resume, reading_stats, reading_threads,
+    reading_persona_highlight, reading_reader, reading_resume, reading_resume_settings, reading_stats, reading_threads,
 )
 from .reading_door import assert_door_open_for_persona
 from .reading_filter import ReadableMaterialFilter
@@ -34,8 +34,10 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {"type": "function", "function": {
         "name": "reading_get_context",
         "description": (
-            "只传 space_id 恢复位置、等待点和未答留言。可选 chapter_from、chapter_to（从0起含两端）、"
-            "person（人物事实）、keyword（含讨论）切换为书籍记忆查阅，按 next_offset 续查。"
+            "只传 space_id 恢复进度、权限与续读包 resume（内含书签、待回复、章节/阶段摘要、人物事实、批注摘要与手记）。"
+            "可选 kind=bookmarks（活跃书签，不含 quote_preview）、kind=pending_questions（等待本人回复的留言正文与 highlight_id），"
+            "或传 chapter_from/chapter_to（从0起含两端）、person（人物事实）、keyword（含讨论）查阅书籍记忆；"
+            "每次最多 8 条（独立 6000 字预算），按 next_offset 续查。"
             "返回原文位置，仅供本人续读，不向对方透露私密或超前内容。"
         ),
         "parameters": {"type": "object", "properties": {
@@ -47,7 +49,8 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "name": "reading_read_range",
         "description": (
             f"读取已开放章节，普通聊天每次最多{CHAT_READ_MAX_CHARS}字，自主阅读按剩余额度。"
-            "默认从本人保存位置续读，from_saved_progress=false 可回翻。"
+            "不传 chapter_index 时若有已保存进度则沿用进度章，否则自动定位首个包含文字正文的章节（跳过纯图片封面）；"
+            "传入 chapter_index 则严格读取指定章节。默认从本人保存位置续读，from_saved_progress=false 可回翻。"
             "has_more_in_chapter 为真时可按需将 next_cursor 的 para_index、char_offset "
             "分别传给 start_para_index、start_char_offset 续读。取文不自动保存进度。"
         ),
@@ -57,7 +60,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "start_para_index": {"type": "integer", "minimum": 0},
             "start_char_offset": {"type": "integer", "minimum": 0},
             "from_saved_progress": {"type": "boolean"},
-        }, "required": ["space_id", "chapter_index"], "additionalProperties": False},
+        }, "required": ["space_id"], "additionalProperties": False},
     }},
     {"type": "function", "function": {
         "name": "reading_search",
@@ -97,12 +100,12 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     }},
     {"type": "function", "function": {
         "name": "reading_write_note",
-        "description": "在可见划线讨论串下写入回复（仅限当前 space_id 所属划线）。",
+        "description": "在可见划线讨论串下写入回复（仅限当前 space_id 所属划线）。针对某条待回复留言作答时，可传入查询结果中的 id 作为 parent_id，仅将该条标为已回复；不传 parent_id 则按整条讨论串处理。",
         "parameters": {"type": "object", "properties": {
             "space_id": {"type": "string"},
             "highlight_id": {"type": "string"},
             "body": {"type": "string", "minLength": 1, "maxLength": 2000},
-            "parent_id": {"type": "string"},
+            "parent_id": {"type": "string", "description": "可选：要精准回复的那条待回复留言 id。"},
         }, "required": ["space_id", "highlight_id", "body"], "additionalProperties": False},
     }},
     {"type": "function", "function": {
@@ -209,6 +212,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     }},
 ]
 
+TOOL_DEFINITIONS.extend(reading_bookshop_tools.DEFINITIONS)
 TOOL_NAMES = frozenset(t["function"]["name"] for t in TOOL_DEFINITIONS)
 
 
@@ -238,35 +242,46 @@ def _handle_list_books(settings: Settings, persona_id: str, *, autonomy_ctx: dic
         return {"books": books}
 
 
-def _handle_get_context(settings: Settings, persona_id: str, space_id: str, seen) -> dict[str, Any]:
+def _project_progress(prog: dict[str, Any] | None) -> dict[str, Any] | None:
+    """轻量进度投影：保留定位与进度占比，移除重复 ID/上下文预览/已读大数组。"""
+    if not prog:
+        return None
+    out: dict[str, Any] = {
+        "chapter_index": prog.get("chapter_index"),
+        "para_index": prog.get("para_index"),
+        "char_offset": prog.get("char_offset"),
+        "progress_ratio": prog.get("progress_ratio"),
+        "furthest_chapter_index": prog.get("furthest_chapter_index"),
+    }
+    if prog.get("beyond_wait_bookmark"):
+        out["beyond_wait_bookmark"] = True
+    return out
+
+
+def build_get_context_payload(
+    settings: Settings,
+    persona_id: str,
+    space_id: str,
+    *,
+    log_skimmed: bool = True,
+    candidate_ids: set[str] | None = None,
+    stats_out: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """统一组装 reading_get_context 返回体（供工具调用与前端上下文预览共同复用）。"""
     reader = persona_reader(persona_id)
     with closing(connect(settings.db_path)) as conn:
         flt = ReadableMaterialFilter.for_persona(conn, space_id, persona_id)
-        pending_rows = [
-            dict(r)
-            for r in conn.execute(
-                """
-                SELECT a.id, a.highlight_id, a.body, h.quote_text,
-                       h.start_para_index, h.start_char_offset,
-                       h.end_para_index, h.end_char_offset
-                FROM reading_annotations a
-                JOIN reading_highlights h ON h.id = a.highlight_id
-                WHERE a.space_id = ? AND a.round_number = ? AND h.round_number = ? AND h.version_id = ?
-                  AND a.pending_for_persona_id = ?
-                  AND a.reply_state = 'pending_partner' AND a.deleted_at IS NULL
-                  AND h.deleted_at IS NULL AND h.anchor_status!='unmatched'
-                  AND (h.visibility = 'space' OR (h.author_kind = 'persona' AND h.author_id = ?))
-                ORDER BY a.created_at ASC LIMIT 50
-                """,
-                (space_id, flt.round_number, flt.round_number, flt.version_id, persona_id, persona_id),
-            ).fetchall()
-        ]
-        pending = flt.filter_pending_questions(pending_rows)[:20]
-    prog = reading_reader.get_progress(settings, space_id, reader)
-    bms = reading_bookmarks.list_bookmarks(settings, space_id, reader)
-    reading_stats.record_reading_activity(
-        settings, space_id, actor_kind="persona", actor_id=persona_id, engagement_kind="skimmed",
+    prog_raw = reading_reader.get_progress(settings, space_id, reader)
+    effective_budget, budget_meta = reading_resume_settings.resolve_effective_resume_budget(settings, persona_id)
+    resume = reading_resume.build_resume_context(
+        settings, space_id, reader,
+        max_chars=effective_budget, log_skimmed=log_skimmed,
+        candidate_ids=candidate_ids, for_model=True, stats_out=stats_out,
     )
+    if log_skimmed:
+        reading_stats.record_reading_activity(
+            settings, space_id, actor_kind="persona", actor_id=persona_id, engagement_kind="skimmed",
+        )
     result = {
         "space_id": space_id,
         "boundary": {
@@ -276,15 +291,20 @@ def _handle_get_context(settings: Settings, persona_id: str, space_id: str, seen
             "allow_ahead": bool(flt.boundary.get("allow_ahead")),
             "free_reading_enabled": bool(flt.boundary.get("free_reading_enabled")),
             "cap_pos": list(flt.cap_pos) if flt.cap_pos is not None else None,
-            "allowed_spans": [list(s) for s in flt.allowed_spans],
         },
-        "progress": prog,
-        "pending_questions": pending,
-        "active_wait_bookmarks": [b for b in bms if b["kind"] == "wait" and b["status"] in {"active", "partner_arrived", "both_arrived"}],
-        "resume": reading_resume.build_resume_context(settings, space_id, reader, max_chars=reading_resume.PERSONA_RESUME_CHARS),
+        "progress": {
+            "self": _project_progress(prog_raw.get("self")),
+            "partner": _project_progress(prog_raw.get("partner")),
+        },
+        "resume": resume,
     }
+    return result, {**budget_meta, "_scope": reading_lookup.scope(flt)}
+
+
+def _handle_get_context(settings: Settings, persona_id: str, space_id: str, seen) -> dict[str, Any]:
+    result, meta = build_get_context_payload(settings, persona_id, space_id, log_skimmed=True)
     if seen is not None:
-        seen.add(reading_lookup.scope(flt))
+        seen.add(meta["_scope"])
     return result
 
 
@@ -297,7 +317,11 @@ def _handle_read_range(
     autonomy_ctx: dict[str, Any] | None,
 ) -> dict[str, Any]:
     t0 = time.monotonic()
-    ch_idx = int(args.get("chapter_index", 0))
+    raw_ch = args.get("chapter_index")
+    ch_idx = (
+        reading_reader.resolve_default_chapter_index(settings, space_id, persona_reader(persona_id))
+        if raw_ch is None else int(raw_ch)
+    )
     autonomous = bool(gate.get("enforced"))
     limit = int(gate["remaining_chars"]) if autonomous else CHAT_READ_MAX_CHARS
     out = reading_reader.get_chapter(
@@ -481,6 +505,8 @@ def execute_tool(
     reading_contexts: set[tuple[str, str, str, int]] | None = None,
 ) -> dict[str, Any]:
     reader = persona_reader(persona_id)
+    if name in reading_bookshop_tools.NAMES:
+        return reading_bookshop_tools.execute(settings, persona_id, name, args, autonomy_ctx)
     if name == "reading_list_books":
         return _handle_list_books(settings, persona_id, autonomy_ctx=autonomy_ctx)
     if name in {"reading_list_invitations", "reading_send_invitation", "reading_respond_invitation"}:

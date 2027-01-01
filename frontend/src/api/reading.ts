@@ -66,6 +66,7 @@ export interface ReadingSpace {
 }
 
 export interface ReadingBook {
+  arrival?: { source: string; source_name?: string; work_id: string; edition?: string; persona_label: string; received_at: string };
   id: string;
   title: string;
   author: string;
@@ -320,6 +321,8 @@ export function importReadingBook(opts: {
   chapterPattern?: string;
   duplicateAction?: "check" | "reuse" | "new_version" | "create_new";
   targetBookId?: string;
+  shelfPersonaId?: string;
+  wishId?: string;
 }): Promise<{ status: string; book?: ReadingBook; existing_book?: ReadingBook; message?: string; error?: string }> {
   const form = new FormData();
   form.append("file", opts.file);
@@ -331,6 +334,8 @@ export function importReadingBook(opts: {
   if (opts.encoding) form.append("encoding", opts.encoding);
   if (opts.chapterPattern) form.append("chapter_pattern", opts.chapterPattern);
   form.append("duplicate_action", opts.duplicateAction ?? "check");
+  if (opts.shelfPersonaId) form.append("shelf_persona_id", opts.shelfPersonaId);
+  if (opts.wishId) form.append("wish_id", opts.wishId);
   if (opts.targetBookId) form.append("target_book_id", opts.targetBookId);
   return fetchMultipart("/reading/books/import", form);
 }

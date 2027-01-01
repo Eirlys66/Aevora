@@ -40,6 +40,8 @@ def test_upgrade_v152_to_v153_idempotent_and_matches_fresh_schema(old_v152: Path
     assert load_upgrade(154).upgrade(old_v152) == "upgraded"
     assert load_upgrade(155).upgrade(old_v152) == "upgraded"
     assert load_upgrade(156).upgrade(old_v152) == "upgraded"
+    assert load_upgrade(157).upgrade(old_v152) == "upgraded"
+    assert load_upgrade(158).upgrade(old_v152) == "upgraded"
 
     fresh = tmp_path / "fresh_v153.db"
     init_db(fresh)
@@ -48,7 +50,7 @@ def test_upgrade_v152_to_v153_idempotent_and_matches_fresh_schema(old_v152: Path
     fresh_conn = sqlite3.connect(fresh)
     conn.row_factory = sqlite3.Row
     try:
-        assert conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()["value"] == "156"
+        assert conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()["value"] == "158"
         assert conn.execute("SELECT free_reading_enabled FROM reading_spaces WHERE id='sp_152'").fetchone()[0] == 0
         for tbl in ("reading_opened_chapters", "reading_spaces"):
             old_cols = {r[1]: (r[2], r[3], r[5]) for r in conn.execute(f"PRAGMA table_info({tbl})")}

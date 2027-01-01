@@ -61,6 +61,8 @@ def test_upgrade_v147_to_v148_idempotent_and_preserves_rows(old_v147: Path, tmp_
     assert load_upgrade(154).upgrade(old_v147) == "upgraded"
     assert load_upgrade(155).upgrade(old_v147) == "upgraded"
     assert load_upgrade(156).upgrade(old_v147) == "upgraded"
+    assert load_upgrade(157).upgrade(old_v147) == "upgraded"
+    assert load_upgrade(158).upgrade(old_v147) == "upgraded"
     init_db(old_v147)
 
 

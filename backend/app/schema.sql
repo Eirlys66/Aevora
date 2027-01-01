@@ -3238,3 +3238,22 @@ CREATE TABLE IF NOT EXISTS reading_completion_records (
     evidence_note TEXT NOT NULL DEFAULT '',
     UNIQUE (space_id, round_number, reader_kind, reader_id)
 );
+
+-- 沿途书店 · 一张书单可关联一次本地带回，来源只由服务端写入
+CREATE TABLE IF NOT EXISTS reading_bookshop (
+    id TEXT PRIMARY KEY,
+    persona_id TEXT NOT NULL REFERENCES daily_personas(id) ON DELETE CASCADE,
+    title TEXT NOT NULL DEFAULT '',
+    author TEXT NOT NULL DEFAULT '',
+    edition TEXT NOT NULL DEFAULT '',
+    reason TEXT NOT NULL DEFAULT '',
+    url_hint TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT '' CHECK (source = '' OR (length(source) <= 64 AND source NOT GLOB '*[^a-z0-9_-]*')),
+    work_id TEXT NOT NULL DEFAULT '',
+    book_id TEXT REFERENCES reading_books(id) ON DELETE SET NULL,
+    created_at TEXT NOT NULL,
+    received_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_reading_bookshop_persona ON reading_bookshop(persona_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_reading_bookshop_book ON reading_bookshop(book_id);

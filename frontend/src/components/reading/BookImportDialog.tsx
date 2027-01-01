@@ -1,3 +1,5 @@
+import type { DailyPersona } from "../../api/personas";
+import type { BookWish } from "../../api/readingBookshop";
 import { useState } from "react";
 import {
   importReadingBook,
@@ -10,13 +12,20 @@ import { errorMessage } from "../../format";
 export default function BookImportDialog({
   onClose,
   onImported,
+  personas = [],
+  recipient,
+  wish,
 }: {
+  personas?: DailyPersona[];
+  recipient?: DailyPersona;
+  wish?: BookWish;
   onClose: () => void;
-  onImported: (book: ReadingBook) => void;
+  onImported: (book: ReadingBook, status?: string) => void;
 }) {
+  const [target, setTarget] = useState(recipient?.id || "");
   const [file, setFile] = useState<File | null>(null);
   const [title, setTitle] = useState("");
-  const [author, setAuthor] = useState("");
+  const [author, setAuthor] = useState(wish?.author || "");
   const [category, setCategory] = useState("");
   const [tagsText, setTagsText] = useState("");
   const [encoding, setEncoding] = useState("");
@@ -48,7 +57,7 @@ export default function BookImportDialog({
     setDuplicateBook(null);
     setErr(null);
     if (picked) {
-      setTitle(picked.name.replace(/\.(epub|txt)$/i, ""));
+      setTitle(wish?.title || picked.name.replace(/\.(epub|txt)$/i, ""));
       if (picked.name.toLowerCase().endsWith(".txt")) {
         void runPreview(picked);
       }
@@ -69,6 +78,8 @@ export default function BookImportDialog({
         tags,
         encoding: isTxt ? encoding || undefined : undefined,
         chapterPattern: isTxt ? chapterPattern.trim() || undefined : undefined,
+        shelfPersonaId: target || undefined,
+        wishId: wish?.id,
         duplicateAction: action,
         targetBookId: action === "new_version" ? duplicateBook?.id : undefined,
       });
@@ -81,7 +92,7 @@ export default function BookImportDialog({
         if (res.book) onImported(res.book);
         return;
       }
-      if (res.book) onImported(res.book);
+      if (res.book) onImported(res.book, res.status);
       onClose();
     } catch (e) {
       setErr(errorMessage(e));
@@ -94,10 +105,24 @@ export default function BookImportDialog({
     <div className="rr-modal-scrim" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <section className="rr-modal" role="dialog" aria-modal="true" aria-label="导入书籍">
         <header className="rr-modal-head">
-          <h2>导入书籍</h2>
+          <h2>{wish ? "替他带回来" : "导入书籍"}</h2>
           <button type="button" className="rr-btn is-icon" onClick={onClose} aria-label="关闭">×</button>
         </header>
-        <p className="rr-muted">支持 EPUB 与 TXT。默认新导入书籍仅自己可见，可稍后邀请人格建立独立共读空间。</p>
+        {wish && (
+          <div className="shop-wish-echo">
+            <strong>回应心愿{wish.title ? `：《${wish.title}》` : ""}</strong>
+            {wish.reason && <p>{wish.reason}</p>}
+          </div>
+        )}
+        {recipient ? <p className="rr-muted">放到{recipient.label}的书架 · {wish?.title || wish?.reason || "从本地选书"}</p> : (
+          <label className="rr-field">放到哪个书架
+            <select className="rr-select" disabled={busy} value={target} onChange={(e) => { setTarget(e.target.value); setDuplicateBook(null); }}>
+              <option value="">我的书架（仅自己可见）</option>
+              {personas.map((p) => <option key={p.id} value={p.id}>{p.label}的书架</option>)}
+            </select>
+          </label>
+        )}
+        {target && <small className="rr-muted">对方可以阅读这本书。不会自动开读或发送邀请。</small>}
         <label className="rr-field">
           选择文件（.epub / .txt）
           <input
@@ -179,7 +204,7 @@ export default function BookImportDialog({
         <div className="rr-actions" style={{ justifyContent: "flex-end" }}>
           <button type="button" className="rr-btn" onClick={onClose}>取消</button>
           <button type="button" className="rr-btn is-primary" disabled={!file || busy} onClick={() => void submit("check")}>
-            {busy ? "处理中…" : "导入书籍"}
+            {busy ? "处理中…" : target ? "放到他的书架" : "导入书籍"}
           </button>
         </div>
       </section>

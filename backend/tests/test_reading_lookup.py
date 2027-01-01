@@ -37,20 +37,20 @@ def test_first_resume_only_and_no_organizer(tmp_path):
     assert first["resumed_from_saved_progress"]
     assert first["read_start"]["char_offset"] == 2
     hint = json.dumps(first["resume_hint"], ensure_ascii=False)
-    assert "尚未回答" in hint and "记下的想法" in hint and len(hint) <= 1000
+    assert "尚未回答" in hint and "记下的想法" in hint and len(hint) <= 1500
     assert "resume_hint" not in call(s, sp, seen, chapter_index=0)
     assert "resume_hint" not in call(s, sp, set(), chapter_index=0, start_para_index=1)
     assert "resume_hint" not in call(s, sp, set(), chapter_index=0, from_saved_progress=False)
     other = set()
     ctx = call(s, sp, other, "reading_get_context")
-    assert ctx["resume"]["fallback_excerpts"] and ctx["pending_questions"]
+    assert ctx["resume"]["fallback_excerpts"] and ctx["resume"]["pending_questions"]
     assert "resume_hint" not in call(s, sp, other, chapter_index=0)
     assert "resume_hint" in call(s, sp, set(), chapter_index=0)
 
 
 def test_range_person_thread_and_small_pages(tmp_path):
     s, sp, hid = discussion(tmp_path)
-    for i in range(7):
+    for i in range(10):
         reply(s, hid, f"寻找车票{i}")
     reading_threads.add_reply(s, hid, USER, body="车票PRIVATE", visibility="private")
     record_chapter_opened(s, sp, 1, USER)
@@ -68,11 +68,11 @@ def test_range_person_thread_and_small_pages(tmp_path):
     assert "身份1" not in json.dumps(result, ensure_ascii=False)
     assert lookup(s, sp, chapter_from=1, chapter_to=1, keyword="故事")["items"][0]["chapter_index"] == 1
     page = lookup(s, sp, keyword="车票")
-    assert 0 < len(page["items"]) <= 5 and page["next_offset"]
+    assert 0 < len(page["items"]) <= 8 and page["next_offset"]
     items = page["items"] + lookup(s, sp, keyword="车票", offset=page["next_offset"])["items"]
-    assert len({i["id"] for i in items}) == 7 and "PRIVATE" not in json.dumps(items)
+    assert len({i["id"] for i in items}) == 10 and "PRIVATE" not in json.dumps(items)
     assert all(i["highlight_id"] == hid and i["author_kind"] == "user" for i in items)
-    assert len(json.dumps(page, ensure_ascii=False)) <= 3000
+    assert len(json.dumps(page, ensure_ascii=False, separators=(",", ":"))) <= 6000
     with pytest.raises(InvalidRequest):
         lookup(s, sp, chapter_from=3, chapter_to=2)
 

@@ -211,7 +211,7 @@ let browser;
   const center = page.getByRole('dialog', { name: '功能中心', exact: true }); await expect(center).toBeVisible();
   assert.deepEqual(
     (await center.locator('.fc-hotspot, .fc-dock-pill').allTextContents()).map((t) => t.trim()).sort(),
-    ['用户近况', '世界书', '相册', '工具包', '模型配置', '域', '读书室', '记忆提示词', '记忆总览', '主题摘要', '温室花房'].sort(),
+    ['用户近况', '世界书', '相册', '工具包', '模型配置', '域', '读书室', '沿途书店', '记忆提示词', '记忆总览', '主题摘要', '温室花房'].sort(),
   );
   await expect(center.getByRole('button', {name:/^记忆总览/})).toBeVisible();
   await expect(center.getByRole('button', {name:/^记忆提示词/})).toBeVisible();

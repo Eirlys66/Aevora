@@ -3,6 +3,7 @@ import { listReadingBooks, type ReadingHighlight } from "../../api/reading";
 import { openReadingNotification } from "../../api/readingCoread";
 import { errorMessage } from "../../format";
 import { useTheme } from "../../ui/useTheme";
+import BookshopView from "./BookshopView";
 import BookReaderView from "./BookReaderView";
 import ExcerptNotebookView from "./ExcerptNotebookView";
 import InvitationLedgerView from "./InvitationLedgerView";
@@ -12,7 +13,7 @@ import ReadingShelfView from "./ReadingShelfView";
 import type { ReaderDrawerKind } from "./ReaderDrawers";
 import "./ReadingRoom.css";
 
-type Mode = "shelf" | "reader" | "excerpts" | "autonomy" | "invitations" | "memorial";
+type Mode = "shelf" | "reader" | "excerpts" | "autonomy" | "invitations" | "memorial" | "bookshop";
 
 export default function ReadingRoomShell({
   personaId,
@@ -35,7 +36,7 @@ export default function ReadingRoomShell({
   initialBookmarkId?: string;
   initialJournalId?: string;
   initialNoticeId?: string;
-  initialView?: "shelf" | "excerpts" | "autonomy" | "invitations" | "memorial";
+  initialView?: "shelf" | "excerpts" | "autonomy" | "invitations" | "memorial" | "bookshop";
   initialInvitationId?: string;
   onBack: () => void;
 }) {
@@ -78,6 +79,7 @@ export default function ReadingRoomShell({
       setTargetJournalId(undefined);
       setInitialDrawer("bookmarks");
     }
+    if (initialView === "bookshop") { setMode("bookshop"); return; }
     if (initialView === "memorial") { setMode("memorial"); return; }
     if (initialView === "invitations" || initialInvitationId) { setMode("invitations"); return; }
     if (initialSpaceId) {
@@ -124,6 +126,13 @@ export default function ReadingRoomShell({
     syncHash(nextSpaceId, nextBookId);
   }, [syncHash]);
 
+  const openSection = (section: Exclude<Mode, "reader" | "shelf">) => {
+    const params = new URLSearchParams({ view: section });
+    if (personaId) params.set("persona", personaId);
+    window.history.replaceState(null, "", `#/reading?${params}`);
+    setMode(section);
+  };
+
   const backToShelf = useCallback(() => {
     setMode("shelf");
     setSpaceId(null);
@@ -142,13 +151,14 @@ export default function ReadingRoomShell({
           <button type="button" className="rr-btn is-icon" onClick={onBack} aria-label="返回">←</button>
           <div className="rr-topbar-title">
             <h1>列车读书室</h1>
-            <small>{mode === "excerpts" ? "摘抄本" : mode === "autonomy" ? "自主阅读与额度" : mode === "invitations" ? "共读邀请簿" : mode === "memorial" ? "我们读过的书" : "静读与共读车厢"}</small>
+            <small>{mode === "bookshop" ? "沿途书店" : mode === "excerpts" ? "摘抄本" : mode === "autonomy" ? "自主阅读与额度" : mode === "invitations" ? "共读邀请簿" : mode === "memorial" ? "我们读过的书" : "静读与共读车厢"}</small>
           </div>
-          <button type="button" className={`rr-btn${mode === "shelf" ? " is-active" : ""}`} onClick={() => setMode("shelf")}>书架</button>
-          <button type="button" className={`rr-btn${mode === "excerpts" ? " is-active" : ""}`} onClick={() => setMode("excerpts")}>摘抄本</button>
-          <button type="button" className={`rr-btn${mode === "invitations" ? " is-active" : ""}`} onClick={() => setMode("invitations")}>共读邀请簿</button>
-          <button type="button" className={`rr-btn${mode === "memorial" ? " is-active" : ""}`} onClick={() => setMode("memorial")}>我们读过的书</button>
-          <button type="button" className={`rr-btn${mode === "autonomy" ? " is-active" : ""}`} onClick={() => setMode("autonomy")}>自主阅读与额度</button>
+          <button type="button" className={`rr-btn${mode === "shelf" ? " is-active" : ""}`} onClick={backToShelf}>书架</button>
+          <button type="button" className={`rr-btn${mode === "bookshop" ? " is-active" : ""}`} onClick={() => openSection("bookshop")}>沿途书店</button>
+          <button type="button" className={`rr-btn${mode === "excerpts" ? " is-active" : ""}`} onClick={() => openSection("excerpts")}>摘抄本</button>
+          <button type="button" className={`rr-btn${mode === "invitations" ? " is-active" : ""}`} onClick={() => openSection("invitations")}>共读邀请簿</button>
+          <button type="button" className={`rr-btn${mode === "memorial" ? " is-active" : ""}`} onClick={() => openSection("memorial")}>我们读过的书</button>
+          <button type="button" className={`rr-btn${mode === "autonomy" ? " is-active" : ""}`} onClick={() => openSection("autonomy")}>自主阅读与额度</button>
         </header>
       )}
 
@@ -162,11 +172,18 @@ export default function ReadingRoomShell({
         </div>
       )}
 
+      {mode === "bookshop" && (
+        <BookshopView
+          personaId={personaId}
+          onPersonaChange={(id) => window.location.replace(`#/reading?${new URLSearchParams({ view: "bookshop", persona: id })}`)}
+          onOpen={openSpace}
+        />
+      )}
       {mode === "shelf" && (
         <ReadingShelfView
           personaId={personaId}
           onOpenSpace={openSpace}
-          onOpenExcerpts={() => setMode("excerpts")}
+          onOpenExcerpts={() => openSection("excerpts")}
           onError={setError}
         />
       )}

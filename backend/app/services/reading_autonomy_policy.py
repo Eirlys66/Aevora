@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from contextlib import closing
+from contextlib import closing, nullcontext
 from datetime import datetime, timezone
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -244,7 +244,7 @@ def get_quota_status(
                        s.free_reading_enabled, s.allow_auto_note, s.allow_auto_reply, s.persona_reading_state
                 FROM reading_spaces s
                 JOIN reading_books b ON b.id = s.book_id
-                WHERE s.persona_id = ? AND s.space_kind = 'coread' AND s.status = 'active'
+                WHERE s.persona_id = ? AND s.space_kind IN ('coread','persona_own') AND s.status = 'active'
                   AND s.persona_access_allowed = 1 AND b.deleted_at IS NULL
                 ORDER BY s.updated_at DESC
                 """,
@@ -278,13 +278,15 @@ def enforce_autonomous_tool_access(
     action_kind: str,
     autonomy_ctx: dict[str, Any] | None,
     now: datetime | None = None,
+    connection: sqlite3.Connection | None = None,
 ) -> dict[str, Any]:
     """在自然/预约自主唤醒回合内执行权限、时段与额度上限检查；普通对话不额外拦截。"""
     if not autonomy_ctx or not autonomy_ctx.get("is_autonomous_wake"):
         return {"enforced": False}
     moment = (now or utcnow()).astimezone(timezone.utc)
     sess_key = str(autonomy_ctx.get("session_key") or "")
-    with closing(connect(settings.db_path)) as conn:
+    # 需要在写入时复核的调用方传入本次事务的连接，仍由调用方负责关闭。
+    with (nullcontext(connection) if connection is not None else closing(connect(settings.db_path))) as conn:
         door = assert_door_open_for_persona(conn)
         policy = get_policy_conn(conn, settings, persona_id)
         if not policy["enabled"]:

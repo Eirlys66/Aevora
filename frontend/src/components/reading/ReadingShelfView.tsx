@@ -68,7 +68,7 @@ export default function ReadingShelfView({
     try {
       const [h, b, r, ps] = await Promise.all([
         getReadingHome(personaId),
-        listReadingBooks({ scope: scope === "mine" ? "all" : scope, personaId, status: statusFilter || undefined, q: q.trim() || undefined, category: categoryFilter.trim() || undefined }),
+        listReadingBooks({ scope, personaId, status: statusFilter || undefined, q: q.trim() || undefined, category: categoryFilter.trim() || undefined }),
         listReadingRecommendations(),
         listDailyPersonas().catch(() => [] as DailyPersona[]),
       ]);
@@ -179,12 +179,18 @@ export default function ReadingShelfView({
                           <span key={cs.id} className="rr-badge is-brass">共读·{cs.persona_label || "人格"}</span>
                         ))
                       ) : (
-                        <span className="rr-badge">仅自己可见</span>
+                        <span className="rr-badge">{book.arrival ? book.arrival.persona_label + "的书" : "仅自己可见"}</span>
                       )}
                       {book.tags.slice(0, 2).map((t) => <span key={t} className="rr-badge">#{t}</span>)}
                     </div>
                   </div>
                 </div>
+                {book.arrival && (
+                  <details className="rr-muted" style={{ overflowWrap: "anywhere" }}>
+                    <summary>来源 · {[book.arrival.source === "local" ? "你从本地带回" : `${book.arrival.persona_label}从${book.arrival.source_name || (book.arrival.source === "en_wikisource" ? "英文维基文库" : book.arrival.source === "thoth_oa" ? "Thoth 开放专著" : "中文维基文库")}带回`, book.arrival.edition].filter(Boolean).join(" · ")}</summary>
+                    {book.description && <p style={{ whiteSpace: "pre-line" }}>{book.description}</p>}
+                  </details>
+                )}
                 {book.import_status === "failed" && book.import_error && (
                   <p className="rr-muted" style={{ color: "var(--rr-danger)", margin: 0 }}>{book.import_error}</p>
                 )}
@@ -235,7 +241,7 @@ export default function ReadingShelfView({
         />
       </div>
 
-      {importOpen && <BookImportDialog onClose={() => setImportOpen(false)} onImported={() => void loadAll()} />}
+      {importOpen && <BookImportDialog personas={personas} onClose={() => setImportOpen(false)} onImported={() => void loadAll()} />}
       {letterBook && <SendInvitationModal fixedBookId={letterBook.id} fixedPersonaId={personaId || undefined} onClose={() => setLetterBook(null)} onSent={() => void loadAll()} />}
 
 

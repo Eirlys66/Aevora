@@ -62,6 +62,16 @@ def _book_summary_row(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, A
         if vrow:
             ver = dict(vrow)
     book["version"] = ver
+    arrival = conn.execute(
+        """SELECT r.source,r.work_id,r.edition,r.received_at,p.label AS persona_label FROM reading_bookshop r
+           JOIN daily_personas p ON p.id=r.persona_id WHERE r.book_id=?
+           ORDER BY r.received_at,r.work_id!='' DESC,r.rowid LIMIT 1""", (book_id,),
+    ).fetchone()
+    if arrival:
+        from .reading_bookshop_source import source_display_name
+        arr = dict(arrival)
+        arr["source_name"] = source_display_name(arr.get("source") or "")
+        book["arrival"] = arr
 
     spaces = [
         dict(s)
@@ -181,7 +191,9 @@ def list_books(
         where.append("b.deleted_at IS NOT NULL")
     else:
         where.append("b.deleted_at IS NULL")
-        if scope == "coread":
+        if scope == "mine":
+            where.append("EXISTS (SELECT 1 FROM reading_spaces s WHERE s.book_id=b.id AND s.space_kind='solo')")
+        elif scope == "coread":
             where.append(
                 "EXISTS (SELECT 1 FROM reading_spaces s WHERE s.book_id = b.id "
                 "AND s.space_kind = 'coread' AND s.status = 'active' AND (? IS NULL OR s.persona_id = ?))"

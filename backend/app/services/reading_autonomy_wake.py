@@ -51,15 +51,19 @@ def build_reading_wake_context(settings: Settings, persona_id: str, *, now: date
     status = get_quota_status(settings, persona_id, now=now)
     policy = status["policy"]
     free_books = [s for s in status["eligible_spaces"] if s["free_reading_enabled"]]
-    if not free_books:
+    if not policy["enabled"]:
         return ""
     if status["door"]["is_locked"]:
         return "【列车读书室】当前处于关门暂停状态，暂不阅读（已有阅读念头或待办可继续保留）。"
-    if not policy["enabled"]:
-        return ""
     reason = status["block_reason"]
     if reason != "ok":
         return f"【列车读书室】本次自主阅读暂不可用（原因：{reason}），无需读取，可保留念头待下次再看。"
+    if not free_books:
+        return (
+            "【沿途书店（完全可选）】目前书架上暂未开启自由阅读的书；"
+            "若此刻恰好有兴趣，也可自由联网寻书、逛沿途书店或看看心愿书单，"
+            "也可以完全不去（输出 [NO_ACTION]）。"
+        )
 
     shelved_count = 0
     with closing(connect(settings.db_path)) as conn:
@@ -119,7 +123,7 @@ def build_reading_wake_context(settings: Settings, persona_id: str, *, now: date
         lines.append("分享提示：主人当前关闭了「日常聊天主动提及」，本次自主阅读的进展与感想请留在读书室内，不要主动在日常对话里提起。")
     lines.append(
         "提示：阅读属于自主生活的一部分。你可以按此刻意愿读一读、只看看新留言、"
-        "用 reading_set_willingness 暂搁/搁置、记个念头或待办，也可以完全不读（输出 [NO_ACTION]）；"
+        "用 reading_set_willingness 暂搁/搁置、按兴趣联网找书/逛沿途书店/看看心愿书单、记个念头或待办，也可以完全不读（输出 [NO_ACTION]）；"
         "不要求每次打开书都留批注或手记。"
     )
     return "\n".join(lines)

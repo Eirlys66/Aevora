@@ -77,7 +77,7 @@ def test_reading_tools_deferred_and_three_interactions_and_starcore_merge(tmp_pa
     # 3. 人格通过工具读取上下文与搜索（无法搜到未读剧透）并回复两次 -> 星核按线程合并为 1 条
     assert reading_tools.execute_tool(s, "p_soren", "reading_list_books", {})["books"][0]["space_id"] == sp
     ctx = reading_tools.execute_tool(s, "p_soren", "reading_get_context", {"space_id": sp})
-    assert len(ctx["pending_questions"]) == 1
+    assert len(ctx["resume"]["pending_questions"]) == 1
     # 第四期按章开放：第 0 章已开放，可检索本章；未开放章节仍不可检索
     assert len(reading_tools.execute_tool(s, "p_soren", "reading_search", {"space_id": sp, "query": "妹妹寄来的"})["results"]) >= 1
     reading_tools.execute_tool(s, "p_soren", "reading_write_note", {"space_id": sp, "highlight_id": hl["id"], "body": "我觉得他在等一个承诺。"})

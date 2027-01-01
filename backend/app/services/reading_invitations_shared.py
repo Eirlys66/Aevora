@@ -442,11 +442,11 @@ def _ensure_coread_space_tx(conn: sqlite3.Connection, book_id: str, persona_id: 
       绝不恢复撤权前的超前或自由阅读权限。
     """
     existing = conn.execute(
-        "SELECT id, status, persona_access_allowed FROM reading_spaces WHERE book_id = ? AND persona_id = ?",
+        "SELECT id, space_kind, status, persona_access_allowed FROM reading_spaces WHERE book_id = ? AND persona_id = ?",
         (book_id, persona_id),
     ).fetchone()
     if existing:
-        if existing["status"] == "active" and int(existing["persona_access_allowed"] or 0) == 1:
+        if existing["space_kind"] == "coread" and existing["status"] == "active" and int(existing["persona_access_allowed"] or 0) == 1:
             return str(existing["id"])
         conn.execute(
             "UPDATE reading_spaces SET space_kind = 'coread', status = 'active', persona_access_allowed = 1, "

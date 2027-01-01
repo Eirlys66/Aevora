@@ -256,9 +256,16 @@ def test_p3_05_36_chapter_layered_resume_budget_and_synced_sources(tmp_path: Pat
     )
     reading_threads.add_reply(s, hl["id"], owner_reader("owner"), body="这里埋了伏笔吗？", interaction_mode="leave_for_partner")
 
+    from app.services import reading_resume_settings
+    reading_resume_settings.update_resume_settings(s, 8000)
+    ctx_8k = reading_tools.execute_tool(s, "p_soren", "reading_get_context", {"space_id": sp})
+    assert len(json.dumps(ctx_8k["resume"], ensure_ascii=False, separators=(",", ":"))) <= 8000
+    assert len(ctx_8k["resume"]["stage_summaries"]) >= 1
+    assert len(ctx_8k["resume"]["recent_chapter_summaries"]) >= 3
+    reading_resume_settings.update_resume_settings(s, 16000)
     ctx = reading_tools.execute_tool(s, "p_soren", "reading_get_context", {"space_id": sp})
     resume = ctx["resume"]
-    assert len(json.dumps(resume, ensure_ascii=False)) <= 3000
+    assert len(json.dumps(resume, ensure_ascii=False, separators=(",", ":"))) <= 16000
     assert len(resume["stage_summaries"]) >= 1
     assert len(resume["recent_chapter_summaries"]) >= 3
     assert len(resume["latest_journals"]) == 1

@@ -15,6 +15,7 @@ from ..services import (
     reading_memory_view,
     reading_organizer,
     reading_resume,
+    reading_resume_settings,
     reading_summaries,
 )
 from ..services.reading_permissions import owner_reader
@@ -92,6 +93,10 @@ class RereadRequest(BaseModel):
     confirm: bool = False
 
 
+class ResumeSettingsUpdateRequest(BaseModel):
+    resume_max_chars: int
+
+
 @router.get("/spaces/{space_id}/organizer")
 def api_get_organizer_status(space_id: str, settings: Settings = Depends(get_settings)) -> dict[str, Any]:
     return reading_organizer.get_organizer_status(settings, space_id)
@@ -107,10 +112,23 @@ def api_memory_view(space_id: str, settings: Settings = Depends(get_settings)) -
     return reading_memory_view.inspect_memory(settings, space_id)
 
 
+@router.get("/resume-settings")
+def api_get_resume_settings(settings: Settings = Depends(get_settings)) -> dict[str, Any]:
+    return reading_resume_settings.get_resume_settings(settings)
+
+
+@router.put("/resume-settings")
+def api_update_resume_settings(
+    body: ResumeSettingsUpdateRequest,
+    settings: Settings = Depends(get_settings),
+) -> dict[str, Any]:
+    return reading_resume_settings.update_resume_settings(settings, body.resume_max_chars)
+
+
 @router.get("/spaces/{space_id}/resume")
 def api_get_resume(
     space_id: str,
-    max_chars: int = Query(default=4000, ge=400, le=12000),
+    max_chars: int | None = Query(default=None, ge=400, le=24000),
     settings: Settings = Depends(get_settings),
 ) -> dict[str, Any]:
     return reading_resume.build_resume_context(settings, space_id, owner_reader("owner"), max_chars=max_chars)

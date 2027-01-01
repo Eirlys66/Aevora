@@ -117,7 +117,7 @@ def test_full_bidirectional_flow_and_merged_note_notifications(isolated_settings
         s, hl1["id"], USER, body="我也喜欢那盏灯。", interaction_mode="leave_for_partner",
     )
     ctx = reading_tools.execute_tool(s, "p_soren", "reading_get_context", {"space_id": sp})
-    assert any(q["highlight_id"] == hl1["id"] for q in ctx["pending_questions"])
+    assert any(q["highlight_id"] == hl1["id"] for q in ctx["resume"]["pending_questions"])
     reading_tools.execute_tool(
         s, "p_soren", "reading_write_note",
         {"space_id": sp, "highlight_id": hl1["id"], "body": "那我们以后每晚都留一盏。"},

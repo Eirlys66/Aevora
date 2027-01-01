@@ -61,6 +61,9 @@ def test_upgrade_v154_to_v155_and_idempotent(tmp_path: Path) -> None:
         upg156 = importlib.util.module_from_spec(spec156)
         spec156.loader.exec_module(upg156)
         assert upg156.upgrade(upgraded_db) == "upgraded"
+        from migration_fixtures import load_upgrade
+        assert load_upgrade(157).upgrade(upgraded_db) == "upgraded"
+        assert load_upgrade(158).upgrade(upgraded_db) == "upgraded"
         assert _schema_signature(c_upg) == _schema_signature(c_fresh)
         assert c_upg.execute("PRAGMA foreign_key_check").fetchall() == []
         assert c_upg.execute("PRAGMA integrity_check").fetchone()[0] == "ok"

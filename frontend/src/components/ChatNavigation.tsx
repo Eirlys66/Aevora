@@ -1,7 +1,7 @@
 import type { DailyConversation, DailyHomeCard } from "../api";
 import { ChatAvatar, ChatIcon, ChatOverlay } from "./ChatChrome";
 
-export type DailyPanel = "userProfile" | "greenhouse" | "memoryPrompts" | "memoryCenter" | "worldbook" | "models" | "tools" | "domains" | "topicDigest" | "reflectionReview" | "cognitionReview" | "album" | "readingRoom";
+export type DailyPanel = "userProfile" | "greenhouse" | "memoryPrompts" | "memoryCenter" | "worldbook" | "models" | "tools" | "domains" | "topicDigest" | "reflectionReview" | "cognitionReview" | "album" | "readingRoom" | "bookshop";
 const modeLabels = { retain: "保留整理", idle: "空闲整理", manual: "手动整理" };
 
 export function ConversationDrawer({ name, english, card, conversations, activeId, loading, onSelect, onManage, onCreate, onFunctions, onSettings, onClose }: {

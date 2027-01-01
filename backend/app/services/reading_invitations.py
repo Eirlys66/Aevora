@@ -57,7 +57,7 @@ def preview_invitation(settings: Settings, *, book_id: str, persona_id: str) -> 
             raise NotFound("未找到目标人格")
         _, snapshot = _build_book_snapshot(conn, book_id)
         existing = conn.execute(
-            "SELECT id, status FROM reading_spaces WHERE book_id = ? AND persona_id = ?",
+            "SELECT id, status FROM reading_spaces WHERE book_id = ? AND persona_id = ? AND space_kind='coread'",
             (book_id, persona_id),
         ).fetchone()
         prev_cnt = conn.execute(
